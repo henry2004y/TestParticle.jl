@@ -141,15 +141,11 @@ function solve(
         prob::TraceProblem, alg::SciMLBase.AbstractODEAlgorithm,
         ensemblealg::BasicEnsembleAlgorithm;
         trajectories::Int = 1,
-        seed::Union{Nothing, Integer} = nothing,
         safetycopy::Bool = false,
         kwargs...
     )
-    ensemble_prob = EnsembleProblem(
-        prob; prob_func = prob.prob_func, safetycopy
-    )
-
-    return solve(ensemble_prob, alg, ensemblealg; trajectories, seed, kwargs...)
+    ensemble_prob = EnsembleProblem(prob; prob_func = prob.prob_func, safetycopy)
+    return solve(ensemble_prob, alg, ensemblealg; trajectories, kwargs...)
 end
 
 const _GCModel = Union{GuidingCenter, RelativisticGuidingCenter}
@@ -186,12 +182,6 @@ end
         typeof(p), typeof(f), typeof(prob_func),
     }(f, u0, tspan, p, prob_func)
 end
-
-@inline _gc_ode_problem(
-    u0::SVector{5, T}, tspan::Tuple{T, T}, p,
-    f::AbstractODEFunction = _GC_ODE_FUNC,
-    prob_func = DEFAULT_PROB_FUNC
-) where {T} = _gc_ode_problem(GuidingCenter, u0, tspan, p, f, prob_func)
 
 function _gc_initial_dt(prob::TraceProblem{M}, ::Type{T}) where {M <: _GCModel, T}
     q2m = prob.p.q2m
@@ -246,17 +236,15 @@ function solve(
     end
 
     default_f = _gc_default_func(M)
-    default_eqs = _equations(M)
     ode_prob = if prob.u0 isa SVector{5, T} && prob.tspan isa Tuple{T, T} &&
             prob.f === default_f
         prob
     else
-        tspan = prob.tspan isa Tuple{T, T} ? prob.tspan :
-            (T(prob.tspan[1]), T(prob.tspan[2]))
-        p = prob.tspan isa Tuple{T, T} ? prob.p : _promote_p(T, prob.p)
-        f = prob.f.f in default_eqs ? default_f :
+        # The constructor already promoted `p` and a float `tspan` to `T`.
+        tspan = (T(prob.tspan[1]), T(prob.tspan[2]))
+        f = prob.f.f in _equations(M) ? default_f :
             ODEFunction{false, FullSpecialize}(prob.f.f)
-        _gc_ode_problem(M, SVector{5, T}(prob.u0), tspan, p, f, prob.prob_func)
+        _gc_ode_problem(M, SVector{5, T}(prob.u0), tspan, prob.p, f, prob.prob_func)
     end
 
     cb_out = _isoutside_callback(isoutside)

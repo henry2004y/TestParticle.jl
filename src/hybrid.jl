@@ -174,7 +174,7 @@ function init_gc_integrator(
         xv::SVector{5, T}, tspan, p, dt, alg::AdaptiveHybrid
     ) where {T}
     gc_alg = alg.gc_alg === nothing ? default_gc_alg() : alg.gc_alg
-    prob = _gc_ode_problem(xv, (T(tspan[1]), T(tspan[2])), p)
+    prob = _gc_ode_problem(GuidingCenter, xv, (T(tspan[1]), T(tspan[2])), p)
     return SciMLBase.__init(
         prob, gc_alg;
         dt = T(dt), abstol = alg.abstol, reltol = alg.reltol, maxiters = alg.maxiters,

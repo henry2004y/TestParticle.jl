@@ -9,7 +9,8 @@ import TestParticle: TraceProblem, FullOrbit, RelativisticOrbit, AdaptiveHybrid,
     get_x, get_magnetic_properties, _promote_p,
     _gc_to_full, _gc_state_at_switch, _gc_switch_state_checked,
     init_gc_integrator, reinit_gc_integrator!, gc_step!,
-    is_time_dependent, _foreach_chunk, ODE_DEFAULT_ISOUTOFDOMAIN, DEFAULT_PROB_FUNC
+    is_time_dependent, _foreach_chunk, ODE_DEFAULT_ISOUTOFDOMAIN, DEFAULT_PROB_FUNC,
+    _isoutside_callback
 
 using BorisPushers
 import BorisPushers: AbstractBoris, Boris, AdaptiveBoris, MultistepBoris,
@@ -18,9 +19,9 @@ import BorisPushers: AbstractBoris, Boris, AdaptiveBoris, MultistepBoris,
     SavingPlan, use_saveat, saveat_reached, saveat_interpolate, _span_direction
 
 using SciMLBase: AbstractODEProblem, BasicEnsembleAlgorithm,
-    DiscreteCallback, EnsembleProblem, EnsembleSolution, EnsembleContext,
+    EnsembleProblem, EnsembleSolution, EnsembleContext,
     FullSpecialize, LinearInterpolation, ODEProblem, ReturnCode,
-    build_solution, isadaptive, terminate!, EnsembleSerial, EnsembleThreads
+    build_solution, isadaptive, EnsembleSerial, EnsembleThreads
 import SciMLBase: solve
 
 using LinearAlgebra: norm, ⋅, ×
@@ -176,18 +177,6 @@ function _boris_check_limits(prob::BorisProblem, dt, alg, maxiters)
     return
 end
 
-function _boris_callback(isoutside::F) where {F}
-    isoutside === ODE_DEFAULT_ISOUTOFDOMAIN && return nothing
-
-    condition = (u, t, integrator) -> isoutside(u, integrator.p, t)
-    affect! = function (integrator)
-        integrator.u = integrator.uprev
-        return terminate!(integrator)
-    end
-
-    return DiscreteCallback(condition, affect!)
-end
-
 function SciMLBase.solve(
         prob::TraceProblem, alg::AbstractBoris;
         saveat = (),
@@ -207,7 +196,7 @@ function SciMLBase.solve(
     _boris_check_limits(prob, step, alg, maxiters)
 
     ode_prob = _boris_problem(prob)
-    callback = _boris_callback(isoutside)
+    callback = _isoutside_callback(isoutside)
 
     return if isempty(saveat)
         solve(

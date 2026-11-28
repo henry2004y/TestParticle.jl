@@ -10,7 +10,7 @@ using SciMLBase: AbstractODEProblem, AbstractODEFunction, AbstractODESolution, R
     EnsembleThreads, EnsembleSerial, EnsembleDistributed, EnsembleSplitThreads,
     DEFAULT_SPECIALIZATION, FullSpecialize, ODEFunction, ODEProblem, remake,
     LinearInterpolation, build_solution,
-    DiscreteCallback, terminate!, EnsembleContext, isadaptive
+    DiscreteCallback, terminate!, EnsembleContext, isadaptive, DEFAULT_PROB_FUNC
 import SciMLBase
 import SciMLBase: solve
 using Random: default_rng, AbstractRNG, Xoshiro

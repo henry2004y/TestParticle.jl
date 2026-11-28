@@ -1,7 +1,5 @@
 abstract type AbstractField{itd} <: Function end
 
-const DEFAULT_PROB_FUNC(prob, ctx) = prob
-
 """
     FullOrbit, RelativisticOrbit, Canonical, RelativisticCanonical,
     GuidingCenter, RelativisticGuidingCenter
