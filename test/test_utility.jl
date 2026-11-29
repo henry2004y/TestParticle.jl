@@ -287,15 +287,17 @@ end
             @test itpsph(ptsph, 0.0) == itpsph(ptsph)
         end
 
-        @testset "Mixed Precision Error" begin
+        @testset "Mixed precision" begin
             x32 = range(0.0f0, 1.0f0, length = 11)
             # Field in Float32 SVectors
             B32 = [SA[Float32(sin(2π * xi)), 0.0f0, 0.0f0] for xi in x32, yi in x32, zi in x32]
             # Grid in Float64
             x64 = range(0.0, 1.0, length = 11)
 
-            # Should work for order=1
-            @test_nowarn build_interpolator(B32, x64, x64, x64, 1, FillExtrap(NaN))
+            for order in (1, 3)
+                itp = build_interpolator(B32, x64, x64, x64, order, FillExtrap(NaN))
+                @test itp(SA[0.2, 0.5, 0.5]) ≈ SA[sinpi(0.4), 0.0, 0.0] atol = 1.0e-5
+            end
 
             # Should throw ArgumentError for order=2 (unsupported order)
             @test_throws ArgumentError build_interpolator(B32, x64, x64, x64, 2, FillExtrap(NaN))
@@ -446,6 +448,11 @@ end
 
         # Point (1.0, 4.0, 9.0) -> 1+2+3=6
         @test Afunc_nu(SA[1.0, 4.0, 9.0]) ≈ 6.0
+
+        # Cubic interpolation reproduces a trilinear field on nonuniform axes
+        A_lin = [i + 2j + 3k for i in x_nu, j in y_nu, k in z_nu]
+        Afunc_cubic = build_interpolator(RectilinearGrid, A_lin, x_nu, y_nu, z_nu, 3)
+        @test Afunc_cubic(SA[2.0, 3.0, 5.0]) ≈ 23.0
     end
 
     @testset "Time-dependent field interpolation" begin

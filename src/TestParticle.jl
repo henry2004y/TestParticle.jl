@@ -14,7 +14,7 @@ using SciMLBase: AbstractODEProblem, AbstractODEFunction, AbstractODESolution, R
 import SciMLBase
 import SciMLBase: solve
 using Random: default_rng, AbstractRNG, Xoshiro
-using StaticArrays: SVector, SA, StaticArray, SMatrix
+using StaticArrays: SVector, SA, StaticArray, StaticVector, SMatrix
 import ForwardDiff
 import DiffResults
 using ChunkSplitters: index_chunks

@@ -146,10 +146,6 @@ end
 @inline (g::GPUGrid{3, SphericalCoords})(xu::AbstractVector) = g((xu[1], xu[2], xu[3]))
 
 @inline (g::GPUGrid)(x::Real, xs::Real...) = g((x, xs...))
-@inline (g::GPUGrid)(xu::Union{AbstractVector, Tuple}, t) = g(xu)
-
-@inline _to_cartesian(res::SVector{3}, θ, ϕ) = sph2cartvec(res[1], res[2], res[3], θ, ϕ)
-@inline _to_cartesian(res, θ, ϕ) = res
 
 _gpu_coords(::FieldInterpolator) = CartesianCoords{(1, 2, 3)}()
 _gpu_coords(::FieldInterpolator2D) = CartesianCoords{(1, 2)}()
