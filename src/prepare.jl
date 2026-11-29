@@ -132,54 +132,17 @@ function prepare(;
 end
 
 """
-    PotentialField(;
-        phi = nothing, A = nothing, grad_phi = nothing, grad_A = nothing, erased = false
-    )
-
-Scalar potential `phi(x[, t])` and vector potential `A(x[, t])` for canonical tracing;
-`nothing` is an absent potential. Gradients that are not given are computed with
-`ForwardDiff`. `grad_A(x[, t])[i, j]` is ``∂A_j/∂x_i``, so that `grad_A * v` is
-``∇(\\mathbf{A} ⋅ \\mathbf{v})`` at fixed ``\\mathbf{v}``. `erased` applies to `A` and
-a given `grad_phi` only.
-"""
-function PotentialField(;
+    prepare_canonical(;
         phi = nothing, A = nothing, grad_phi = nothing, grad_A = nothing,
-        erased::Bool = false
+        species = Proton, q = nothing, m = nothing, c = c
     )
-    # `ErasedFunction` holds 3-vector fields; scalar `phi` and matrix `grad_A` stay plain.
-    f_phi, f_A = prepare_field(phi), prepare_field(A; erased)
-    return PotentialField(
-        f_phi, f_A, _grad_phi(grad_phi, f_phi; erased), _grad_A(grad_A, f_A)
-    )
-end
 
-_grad_phi(g, phi; erased) = prepare_field(g; erased)
-_grad_phi(::Nothing, ::ZeroField; erased) = ZeroField()
-_grad_phi(::Nothing, phi; erased) =
-    (x, t) -> SVector{3}(ForwardDiff.gradient(r -> phi(r, t), x))
-
-_grad_A(g, A) = prepare_field(g)
-_grad_A(::Nothing, ::ZeroField) = ZeroField()
-_grad_A(::Nothing, A) =
-    (x, t) -> SMatrix{3, 3}(ForwardDiff.jacobian(r -> A(r, t), x)')
-
-"""
-    prepare(pf::PotentialField; species = Proton, q = nothing, m = nothing, c = c)
-
-Return parameters `(; q, m, c, pf)` for `TraceCanonicalProblem`.
-"""
-function prepare(
-        pf::PotentialField; species = Proton, q = nothing, m = nothing, c = c
-    )
-    q = @something q species.q
-    m = @something m species.m
-    return (; q, m, c, pf)
-end
-
-"""
-    prepare_canonical(; phi = nothing, A = nothing, grad_phi = nothing, grad_A = nothing, kwargs...)
-
-[`PotentialField`](@ref) and [`prepare`](@ref) in one call, for `TraceCanonicalProblem`.
+Return parameters `(; q, m, c, pf)` for `TraceCanonicalProblem`, with the
+[`PotentialField`](@ref) `pf` of scalar potential `phi(x[, t])` and vector potential
+`A(x[, t])`; `nothing` is an absent potential. Gradients that are not given are computed
+with `ForwardDiff`. `grad_A(x[, t])[i, j]` is ``∂A_j/∂x_i``, so that `grad_A * v` is
+``∇(\\mathbf{A} ⋅ \\mathbf{v})`` at fixed ``\\mathbf{v}``. `q` and `m` override
+`species`.
 
 # Examples
 ```jldoctest
@@ -187,9 +150,7 @@ julia> A(x) = SA[0.0, 1.0e-8 * x[1], 0.0];
 
 julia> p = prepare_canonical(; A, species = Proton);
 
-julia> x0 = SA[0.0, 0.0, 0.0]; v0 = SA[0.0, 1.0, 0.0];
-
-julia> u0 = TestParticle.velocity_to_canonical(x0, v0, p);
+julia> u0 = TestParticle.velocity_to_canonical(SA[0.0, 0.0, 0.0, 0.0, 1.0, 0.0], p);
 
 julia> prob = TraceCanonicalProblem(u0, (0.0, 1.0), p);
 
@@ -202,8 +163,26 @@ julia> isapprox(sol.u[end][5], u0[5]; rtol = 1.0e-9)
 true
 ```
 """
-prepare_canonical(;
-    phi = nothing, A = nothing, grad_phi = nothing, grad_A = nothing,
-    erased::Bool = false, kw...
-) =
-    prepare(PotentialField(; phi, A, grad_phi, grad_A, erased); kw...)
+function prepare_canonical(;
+        phi = nothing, A = nothing, grad_phi = nothing, grad_A = nothing,
+        species = Proton, q = nothing, m = nothing, c = c
+    )
+    q = @something q species.q
+    m = @something m species.m
+    return (; q, m, c, pf = PotentialField(; phi, A, grad_phi, grad_A))
+end
+
+function PotentialField(; phi = nothing, A = nothing, grad_phi = nothing, grad_A = nothing)
+    f_phi, f_A = prepare_field(phi), prepare_field(A)
+    return PotentialField(f_phi, f_A, _grad_phi(grad_phi, f_phi), _grad_A(grad_A, f_A))
+end
+
+_grad_phi(g, phi) = prepare_field(g)
+_grad_phi(::Nothing, ::ZeroField) = ZeroField()
+_grad_phi(::Nothing, phi) =
+    (x, t) -> SVector{3}(ForwardDiff.gradient(r -> phi(r, t), x))
+
+_grad_A(g, A) = prepare_field(g)
+_grad_A(::Nothing, ::ZeroField) = ZeroField()
+_grad_A(::Nothing, A) =
+    (x, t) -> SMatrix{3, 3}(ForwardDiff.jacobian(r -> A(r, t), x)')

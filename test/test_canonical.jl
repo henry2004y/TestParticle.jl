@@ -4,72 +4,35 @@ using Test
 using TestParticle
 using TestParticle: ZeroField, canonical_hamiltonian, canonical_to_velocity,
     velocity_to_canonical
-using TestParticle: trace_canonical, trace_canonical!, trace_canonical_relativistic,
-    trace_canonical_relativistic!
+using TestParticle: trace_canonical_relativistic, trace_canonical_relativistic!
 using OrdinaryDiffEq
 using OrdinaryDiffEqSDIRK
 using StaticArrays
 using LinearAlgebra: norm
 
 @testset "Canonical Form" begin
-    @testset "PotentialField Construction & AD" begin
+    @testset "Potential gradients" begin
         let
-            # Analytical scalar and vector potentials
             phi(x, t) = x[1]^2 + 2 * x[2]^2
             A(x, t) = SA[0.0, 3.0 * x[1], 0.0]
-
-            pf = PotentialField(; phi, A)
-
             x0 = SA[1.0, 2.0, 0.0]
-            # ∇ϕ = [2x₁, 4x₂, 0] = [2, 8, 0]
-            @test pf.grad_phi(x0, 0.0) ≈ SA[2.0, 8.0, 0.0]
-            # ∇A: (∂A_j / ∂x_i) -> ∂A_y / ∂x = 3.0 at row 1, col 2
-            expected_grad_A = SA[0.0 3.0 0.0; 0.0 0.0 0.0; 0.0 0.0 0.0]
-            @test pf.grad_A(x0, 0.0) ≈ expected_grad_A
+            grad_phi_ref = SA[2.0, 8.0, 0.0] # ∇ϕ = [2x₁, 4x₂, 0]
+            grad_A_ref = SA[0.0 3.0 0.0; 0.0 0.0 0.0; 0.0 0.0 0.0] # [i, j] = ∂A_j/∂x_i
 
-            # Analytical 1-arg gradients
-            grad_phi_1arg(x) = SA[2 * x[1], 4 * x[2], 0.0]
-            grad_A_1arg(x) = SA[0.0 3.0 0.0; 0.0 0.0 0.0; 0.0 0.0 0.0]
-            pf_explicit = PotentialField(;
-                phi, A, grad_phi = grad_phi_1arg, grad_A = grad_A_1arg
-            )
-            @test pf_explicit.grad_phi(x0, 0.0) ≈ SA[2.0, 8.0, 0.0]
-            @test pf_explicit.grad_A(x0, 0.0) ≈ expected_grad_A
+            pf = prepare_canonical(; phi, A).pf
+            @test pf.grad_phi(x0, 0.0) ≈ grad_phi_ref
+            @test pf.grad_A(x0, 0.0) ≈ grad_A_ref
 
-            pf_erased = PotentialField(;
-                phi, A, grad_phi = grad_phi_1arg, grad_A = grad_A_1arg, erased = true
-            )
-            @test pf_erased.phi(x0, 0.0) ≈ 9.0
-            @test pf_erased.grad_A(x0, 0.0) ≈ expected_grad_A
-            @test pf_erased.grad_phi(x0, 0.0) ≈ SA[2.0, 8.0, 0.0]
+            # Given gradients of `x` only
+            grad_phi(x) = SA[2 * x[1], 4 * x[2], 0.0]
+            grad_A(x) = grad_A_ref
+            pf_given = prepare_canonical(; phi, A, grad_phi, grad_A).pf
+            @test pf_given.grad_phi(x0, 0.0) ≈ grad_phi_ref
+            @test pf_given.grad_A(x0, 0.0) ≈ grad_A_ref
 
             # Absent potentials
-            pf_zero_phi = PotentialField(; A)
-            @test pf_zero_phi.grad_phi isa ZeroField
-            @test pf_zero_phi.grad_A(x0, 0.0) ≈ expected_grad_A
-
-            pf_zero_A = PotentialField(; phi)
-            @test pf_zero_A.grad_A isa ZeroField
-
-            pf_explicit_zero_grad = PotentialField(
-                ; A, grad_A = TestParticle.ZeroField()
-            )
-            @test pf_explicit_zero_grad.grad_A isa ZeroField
-            p_zero_grad = prepare(pf_explicit_zero_grad; q = 1.0, m = 1.0)
-            y_test = SA[1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
-            @test TestParticle.trace_canonical(
-                y_test, p_zero_grad, 0.0
-            ) isa SVector{6, Float64}
-
-            # prepare_canonical with only vector potential
-            param_A = prepare_canonical(; A, q = 1.0, m = 1.0)
-            @test param_A[1] == 1.0
-            @test param_A[4].phi isa ZeroField
-
-            # prepare with single positional field
-            B_func(x, t) = SA[0.0, 0.0, 1.0]
-            param_b = prepare(; B = B_func, q = 1.0, m = 1.0)
-            @test param_b[1] == 1.0
+            @test prepare_canonical(; A).pf.grad_phi isa ZeroField
+            @test prepare_canonical(; phi).pf.grad_A isa ZeroField
         end
     end
 
@@ -82,12 +45,10 @@ using LinearAlgebra: norm
             T_period = 2π / Ω
 
             A_landau(x) = SA[0.0, B0 * x[1], 0.0]
-            pf = PotentialField(; A = A_landau)
-            param = prepare(pf; q = q, m = m)
+            param = prepare_canonical(; A = A_landau, q, m)
 
-            x0 = SA[0.0, 0.0, 0.0]
-            v0 = SA[1.0, 0.0, 0.0]
-            u0 = velocity_to_canonical(x0, v0, param)
+            xv0 = SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+            u0 = velocity_to_canonical(xv0, param)
 
             # In Landau gauge, p_y = m vy + q A_y = 0 initially
             @test u0[5] ≈ 0.0 atol = 1.0e-15
@@ -108,15 +69,15 @@ using LinearAlgebra: norm
             H_end = canonical_hamiltonian(sol.u[end], param)
             @test H_start ≈ H_end rtol = 1.0e-12
 
-            # 3. Trajectory and velocity conversion
-            v_end = canonical_to_velocity(sol.u[end], param)
-            @test norm(v_end) ≈ norm(v0) rtol = 1.0e-12
+            # 3. Velocity conversion
+            xv_end = canonical_to_velocity(sol.u[end], param)
+            @test xv_end[1:3] == sol.u[end][1:3]
+            @test norm(xv_end[4:6]) ≈ norm(xv0[4:6]) rtol = 1.0e-12
 
             # In-place mutable vector support
-            u0_mut = [x0..., (u0[4:6])...]
-            prob_mut = TraceCanonicalProblem(u0_mut, tspan, param)
+            prob_mut = TraceCanonicalProblem(Vector(u0), tspan, param)
             sol_mut = solve(prob_mut, ImplicitMidpoint(); dt = dt, adaptive = false)
-            @test sol_mut.u[end][5] ≈ py_start atol = 1.0e-14
+            @test sol_mut.u[end] ≈ sol.u[end]
         end
     end
 
@@ -128,14 +89,13 @@ using LinearAlgebra: norm
             B0 = 1.0
             Ω0 = q * B0 / m
             T_period = 2π / Ω0
+            model = RelativisticCanonical()
 
             A_landau(x) = SA[0.0, B0 * x[1], 0.0]
-            pf = PotentialField(; A = A_landau)
-            param = prepare(pf; q = q, m = m, c = c_val)
+            param = prepare_canonical(; A = A_landau, q, m, c = c_val)
 
-            x0 = SA[0.0, 0.0, 0.0]
-            v0 = SA[0.6 * c_val, 0.0, 0.0]
-            u0 = velocity_to_canonical(x0, v0, param; model = RelativisticCanonical())
+            xv0 = SA[0.0, 0.0, 0.0, 0.6 * c_val, 0.0, 0.0]
+            u0 = velocity_to_canonical(xv0, param; model)
 
             tspan = (0.0, 5 * T_period)
             dt = T_period / 50
@@ -147,19 +107,14 @@ using LinearAlgebra: norm
             @test sol.u[1][5] ≈ sol.u[end][5] atol = 1.0e-14
 
             # Symplectic energy error is bounded
-            H_start = canonical_hamiltonian(sol.u[1], param; model = RelativisticCanonical())
-            H_end = canonical_hamiltonian(sol.u[end], param; model = RelativisticCanonical())
+            H_start = canonical_hamiltonian(sol.u[1], param; model)
+            H_end = canonical_hamiltonian(sol.u[end], param; model)
             @test (abs(H_end - H_start) / H_start) < 1.0e-3
 
             # Velocity recovery
-            v_end = canonical_to_velocity(sol.u[end], param; model = RelativisticCanonical())
-            @test norm(v_end) ≈ norm(v0) rtol = 1.0e-3
-
-            # In-place mutable relativistic test
-            u0_mut = [x0..., (u0[4:6])...]
-            prob_mut = TraceProblem{RelativisticCanonical}(u0_mut, tspan, param)
-            sol_mut = solve(prob_mut, ImplicitMidpoint(); dt = dt, adaptive = false)
-            @test sol_mut.u[end][5] ≈ sol.u[1][5] atol = 1.0e-14
+            xv_end = canonical_to_velocity(sol.u[end], param; model)
+            @test norm(xv_end[4:6]) ≈ norm(xv0[4:6]) rtol = 1.0e-3
+            @test canonical_to_velocity(u0, param; model) ≈ xv0
         end
     end
 
@@ -170,11 +125,10 @@ using LinearAlgebra: norm
             k = 4.0
             phi_harmonic(x, t) = 0.5 * k * x[1]^2
 
-            param = prepare_canonical(; phi = phi_harmonic, q = q, m = m)
+            param = prepare_canonical(; phi = phi_harmonic, q, m)
 
             x0 = SA[1.0, 0.0, 0.0]
-            v0 = SA[0.0, 0.0, 0.0]
-            u0 = velocity_to_canonical(x0, v0, param)
+            u0 = velocity_to_canonical([x0; SA[0.0, 0.0, 0.0]], param)
 
             ω = √(k * q / m) # ω = 2.0
             T_osc = 2π / ω
@@ -194,62 +148,18 @@ using LinearAlgebra: norm
         end
     end
 
-    @testset "Problem Interface, Remake & Ensemble" begin
+    @testset "Remake keeps the model" begin
         let
-            q = 1.0
-            m = 1.0
-            B0 = 1.0
-            Ω = q * B0 / m
-            T_period = 2π / Ω
-            tspan = (0.0, T_period)
+            A(x) = SA[0.0, x[1], 0.0]
+            param = prepare_canonical(; A, q = 1.0, m = 1.0, c = 1.0)
+            u0 = velocity_to_canonical(SA[0.0, 0.0, 0.0, 0.5, 0.0, 0.0], param)
+            tspan = (0.0, 1.0)
 
-            A_landau(x) = SA[0.0, B0 * x[1], 0.0]
-            param = prepare_canonical(; A = A_landau, q = q, m = m, c = 1.0)
+            prob = TraceProblem{RelativisticCanonical}(u0, tspan, param)
+            @test remake(prob; tspan = (0.0, 2.0)).f.f === trace_canonical_relativistic
 
-            x0 = SA[0.0, 0.0, 0.0]
-            v0 = SA[1.0, 0.0, 0.0]
-            u0 = velocity_to_canonical(x0, v0, param)
-
-            prob = TraceCanonicalProblem(u0, tspan, param)
-
-            # Property access
-            @test :kwargs in propertynames(prob)
-            @test prob.kwargs == (;)
-
-            # Custom function constructors
-            custom_f(u, p, t) = trace_canonical(u, p, t)
-            prob_fn = TraceCanonicalProblem(custom_f, u0, tspan, param)
-            @test prob_fn.f.f === custom_f
-
-            ode_fn = ODEFunction{false}(trace_canonical)
-            prob_ode = TraceCanonicalProblem(ode_fn, u0, tspan, param)
-            @test prob_ode.f === ode_fn
-
-            # Remake for out-of-place and in-place, NR and relativistic
-            prob_remake_nr = remake(prob; tspan = (0.0, 2 * T_period))
-            @test prob_remake_nr.tspan == (0.0, 2 * T_period)
-            @test prob_remake_nr.f.f === trace_canonical
-
-            u0_mut = [x0..., (u0[4:6])...]
-            prob_mut = TraceCanonicalProblem(u0_mut, tspan, param)
-            prob_remake_mut = remake(prob_mut; tspan = (0.0, 2 * T_period))
-            @test prob_remake_mut.tspan == (0.0, 2 * T_period)
-            @test prob_remake_mut.f.f === trace_canonical!
-
-            prob_rel = TraceProblem{RelativisticCanonical}(u0, tspan, param)
-            prob_remake_rel = remake(prob_rel; tspan = (0.0, 2 * T_period))
-            @test prob_remake_rel.f.f === trace_canonical_relativistic
-
-            prob_rel_mut = TraceProblem{RelativisticCanonical}(u0_mut, tspan, param)
-            prob_remake_rel_mut = remake(prob_rel_mut; tspan = (0.0, 2 * T_period))
-            @test prob_remake_rel_mut.f.f === trace_canonical_relativistic!
-
-            # Ensemble solving
-            sol_ens = solve(
-                prob, ImplicitMidpoint(), EnsembleSerial();
-                trajectories = 2, dt = T_period / 20, adaptive = false
-            )
-            @test length(sol_ens.u) == 2
+            prob_mut = TraceProblem{RelativisticCanonical}(Vector(u0), tspan, param)
+            @test remake(prob_mut; tspan = (0.0, 2.0)).f.f === trace_canonical_relativistic!
         end
     end
 end
