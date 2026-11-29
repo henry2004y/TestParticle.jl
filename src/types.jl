@@ -57,8 +57,8 @@ end
 """
     PotentialField{TP, TA, TGP, TGA}
 
-A representation of scalar potential `phi` and vector potential `A`,
-along with optional spatial gradient functions `grad_phi` and `grad_A`.
+Scalar potential `phi`, vector potential `A` and their gradients `grad_phi` and `grad_A`:
+the field `pf` of the parameters from [`prepare_canonical`](@ref).
 """
 struct PotentialField{TP, TA, TGP, TGA}
     phi::TP

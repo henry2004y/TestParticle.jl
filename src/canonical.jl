@@ -34,24 +34,26 @@ trace_canonical_relativistic(y, p, t) = _trace_canonical(y, RelativisticCanonica
 trace_canonical_relativistic!(dy, y, p, t) =
     _store!(dy, @inline trace_canonical_relativistic(y, p, t))
 
-function velocity_to_canonical(
-        x0::AbstractVector, v0::AbstractVector, p; model = Canonical(), t = 0.0
-    )
-    x = SA[x0[1], x0[2], x0[3]]
-    v = SA[v0[1], v0[2], v0[3]]
-    return vcat(x, _velocity_to_kinetic(v, model, p) + p.q * _eval_field(eltype(x), p.pf.A, x, t))
+"""
+    velocity_to_canonical(xv, p; model = Canonical(), t = 0.0)
+
+Canonical state `[x..., p...]` of the state `xv = [x..., v...]`, with `p` from
+[`prepare_canonical`](@ref). [`canonical_to_velocity`](@ref) is the inverse.
+"""
+function velocity_to_canonical(xv::AbstractVector, p; model = Canonical(), t = 0.0)
+    x = get_x(xv)
+    p_kin = _velocity_to_kinetic(get_v(xv), model, p)
+    return vcat(x, p_kin + p.q * _eval_field(eltype(x), p.pf.A, x, t))
 end
 
-function canonical_to_velocity(
-        x::AbstractVector, p_can::AbstractVector, p; model = Canonical(), t = 0.0
-    )
-    x_vec = SA[x[1], x[2], x[3]]
-    p_vec = SA[p_can[1], p_can[2], p_can[3]]
-    return _kinetic_to_velocity(_kinetic_momentum(x_vec, p_vec, p, t), model, p)
-end
+"""
+    canonical_to_velocity(u, p; model = Canonical(), t = 0.0)
 
+State `[x..., v...]` of the canonical state `u = [x..., p...]`.
+"""
 function canonical_to_velocity(u::AbstractVector, p; model = Canonical(), t = 0.0)
-    return canonical_to_velocity(get_x(u), get_v(u), p; model, t)
+    x = get_x(u)
+    return vcat(x, _kinetic_to_velocity(_kinetic_momentum(x, get_v(u), p, t), model, p))
 end
 
 function canonical_hamiltonian(u::AbstractVector, p, t = 0.0; model = Canonical())

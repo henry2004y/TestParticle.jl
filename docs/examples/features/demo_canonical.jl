@@ -44,7 +44,7 @@ using LinearAlgebra: norm
 using CairoMakie
 CairoMakie.activate!(type = "png") #hide
 
-# ## PotentialField & Non-Relativistic Landau Gauge
+# ## Non-Relativistic Landau Gauge
 #
 # In a uniform magnetic field $\mathbf{B} = (0, 0, B_0)$, we choose the Landau gauge
 # $\mathbf{A} = (0, B_0 x, 0)$. Because the Hamiltonian does not depend on $y$ ($\partial_y H = 0$),
@@ -56,15 +56,14 @@ B0 = 1.0
 Ω = q * B0 / m
 T_period = 2π / Ω
 
-## Define the vector potential; ForwardDiff automatically computes ∇A
+## Define the vector potential; ForwardDiff computes ∇A
 A_landau(x) = SA[0.0, B0 * x[1], 0.0]
-pf = PotentialField(; A = A_landau)
-param_can = prepare(pf; q = q, m = m)
+param_can = prepare_canonical(; A = A_landau, q, m)
 
 ## Initial condition: particle starting at origin moving in x direction
 x0 = SA[0.0, 0.0, 0.0]
 v0 = SA[1.0, 0.0, 0.0]
-u0_can = velocity_to_canonical(x0, v0, param_can)
+u0_can = velocity_to_canonical([x0; v0], param_can)
 
 t_end = 20 * T_period
 tspan = (0.0, t_end)
@@ -113,8 +112,10 @@ fig1
 
 c_val = 1.0
 v0_rel = SA[0.6 * c_val, 0.0, 0.0]
-param_can_rel = prepare(pf; q = q, m = m, c = c_val)
-u0_can_rel = velocity_to_canonical(x0, v0_rel, param_can_rel; model = RelativisticCanonical())
+param_can_rel = prepare_canonical(; A = A_landau, q, m, c = c_val)
+u0_can_rel = velocity_to_canonical(
+    [x0; v0_rel], param_can_rel; model = RelativisticCanonical()
+)
 
 prob_can_rel = TraceProblem{RelativisticCanonical}(u0_can_rel, tspan, param_can_rel)
 sol_can_rel = solve(prob_can_rel, ImplicitMidpoint(); dt = dt, adaptive = false)

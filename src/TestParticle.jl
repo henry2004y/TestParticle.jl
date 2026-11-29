@@ -29,7 +29,7 @@ import Adapt
 import Base: +, -, *, /
 import LinearAlgebra: ×
 
-export prepare, prepare_canonical, PotentialField
+export prepare, prepare_canonical
 export Particle, Proton, Electron, Positron
 export TraceProblem, TraceCanonicalProblem, TraceGCProblem, solve
 export FullOrbit, RelativisticOrbit, Canonical, RelativisticCanonical,
@@ -47,7 +47,7 @@ export build_interpolator
 export EnsembleProblem, EnsembleSerial, EnsembleThreads, EnsembleDistributed,
     EnsembleSplitThreads, remake, DiscreteCallback, TerminateOutside
 
-public ReturnCode, Field, ErasedField, ZeroField,
+public ReturnCode, Field, ErasedField, ZeroField, PotentialField,
     CartesianGrid, RectilinearGrid, StructuredGrid,
     c, Rₑ, BMoment_Earth, eV,
     get_gc, get_gc_velocity,
