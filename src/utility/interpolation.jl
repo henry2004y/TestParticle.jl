@@ -34,23 +34,11 @@ struct FieldInterpolator{T, S <: InterpSpec} <: AbstractFieldInterpolator
     spec::S
 end
 
-@inline @inbounds function (fi::FieldInterpolator)(xu)
-    return fi.itp((xu[1], xu[2], xu[3]))
-end
+@inline (fi::FieldInterpolator)(xu) = fi.itp((xu[1], xu[2], xu[3]))
 
-@inline function (fi::FieldInterpolator)(xu, t)
-    return fi(xu)
-end
-
-@inline @inbounds function jacobian(fi::FieldInterpolator, xu)
-    # partial derivatives: (df/dx, df/dy, df/dz)
-    grads = gradient(fi.itp, (xu[1], xu[2], xu[3]))
-    # For a vector field f = [f1, f2, f3], each grad is an SVector{3}
-    return hcat(grads...) # J_ij = ∂fi/∂xj
-end
-
-Adapt.adapt_structure(to, fi::FieldInterpolator) =
-    FieldInterpolator(Adapt.adapt(to, fi.itp), Adapt.adapt(to, fi.spec))
+# J_ij = ∂f_i/∂x_j
+@inline jacobian(fi::FieldInterpolator, xu) =
+    hcat(gradient(fi.itp, (xu[1], xu[2], xu[3]))...)
 
 """
     FieldInterpolator2D{T, S}
@@ -62,14 +50,7 @@ struct FieldInterpolator2D{T, S <: InterpSpec} <: AbstractFieldInterpolator
     spec::S
 end
 
-@inline @inbounds function (fi::FieldInterpolator2D)(xu)
-    # 2D interpolation usually involves x and y
-    return fi.itp((xu[1], xu[2]))
-end
-
-@inline function (fi::FieldInterpolator2D)(xu, t)
-    return fi(xu)
-end
+@inline (fi::FieldInterpolator2D)(xu) = fi.itp((xu[1], xu[2]))
 
 # Like `ForwardDiff.jacobian`, columns follow the components of `xu`; those the field
 # does not span are zero.
@@ -78,9 +59,6 @@ end
     z = zero(∂[1])
     return hcat(ntuple(j -> j <= 2 ? ∂[j] : z, Val(N))...)
 end
-
-Adapt.adapt_structure(to, fi::FieldInterpolator2D) =
-    FieldInterpolator2D(Adapt.adapt(to, fi.itp), Adapt.adapt(to, fi.spec))
 
 """
     FieldInterpolator1D{T, S}
@@ -93,13 +71,7 @@ struct FieldInterpolator1D{T, S <: InterpSpec} <: AbstractFieldInterpolator
     dir::Int
 end
 
-@inline @inbounds function (fi::FieldInterpolator1D)(xu)
-    return fi.itp(xu[fi.dir])
-end
-
-@inline function (fi::FieldInterpolator1D)(xu, t)
-    return fi(xu)
-end
+@inline (fi::FieldInterpolator1D)(xu) = fi.itp(xu[fi.dir])
 
 @inline function jacobian(fi::FieldInterpolator1D, xu::StaticVector{N}) where {N}
     ∂ = deriv1(fi.itp)(xu[fi.dir])
@@ -107,12 +79,7 @@ end
     return hcat(ntuple(j -> j == fi.dir ? ∂ : z, Val(N))...)
 end
 
-Adapt.adapt_structure(to, fi::FieldInterpolator1D) =
-    FieldInterpolator1D(Adapt.adapt(to, fi.itp), Adapt.adapt(to, fi.spec), fi.dir)
-
-function jacobian(f, x)
-    return ForwardDiff.jacobian(f, x)
-end
+jacobian(f, x) = ForwardDiff.jacobian(f, x)
 
 """
     SphericalFieldInterpolator{T, S}
@@ -125,23 +92,21 @@ struct SphericalFieldInterpolator{T, S <: InterpSpec} <: AbstractFieldInterpolat
 end
 
 @inline function (fi::SphericalFieldInterpolator)(xu)
-    rθϕ = cart2sph(xu)
-    res = fi.itp(rθϕ)
-    if length(res) > 1
-        # Convert vector result from spherical to Cartesian basis
-        Br, Bθ, Bϕ = res
-        return @inbounds sph2cartvec(Br, Bθ, Bϕ, rθϕ[2], rθϕ[3])
-    else
-        return res
-    end
+    r, θ, ϕ = cart2sph(xu)
+    return _to_cartesian(fi.itp((r, θ, ϕ)), θ, ϕ)
 end
 
-@inline function (fi::SphericalFieldInterpolator)(xu, t)
-    return fi(xu)
-end
+# A vector result has spherical components (Br, Bθ, Bϕ).
+@inline _to_cartesian(res::SVector{3}, θ, ϕ) = sph2cartvec(res[1], res[2], res[3], θ, ϕ)
+@inline _to_cartesian(res, θ, ϕ) = res
 
-Adapt.adapt_structure(to, fi::SphericalFieldInterpolator) =
-    SphericalFieldInterpolator(Adapt.adapt(to, fi.itp), Adapt.adapt(to, fi.spec))
+# Static fields ignore time.
+@inline (fi::AbstractFieldInterpolator)(xu, t) = fi(xu)
+
+Adapt.@adapt_structure FieldInterpolator
+Adapt.@adapt_structure FieldInterpolator2D
+Adapt.@adapt_structure FieldInterpolator1D
+Adapt.@adapt_structure SphericalFieldInterpolator
 
 function _cardinal_interp(grids::Tuple, A, coeffs, bc, extrap, store)
     itp = cardinal_interp(grids, A; coeffs, bc, extrap, store)
