@@ -344,8 +344,9 @@ end
 
 # Preallocated per-thread active-slab slot and flat LRU snapshot cache avoid heap
 # allocations on both L1 slab hits and L1/L2 switches when `F` is stored inline.
+# Only tasks on the slot's thread access it, without yielding mid-access.
 mutable struct _ThreadSlot{T, F}
-    @atomic idx::Int
+    idx::Int
     idx2::Int
     t1::T
     t2::T
@@ -373,21 +374,7 @@ function _lru_get!(cache::_LRUCache, idx::Int)
     return 0
 end
 
-function _invalidate_slots!(
-        slots::Vector{_ThreadSlot{T, F}}, evicted_idx::Int
-    ) where {T, F}
-    @inbounds for s in slots
-        idx = @atomic :acquire s.idx
-        if idx != 0 && (idx == evicted_idx || s.idx2 == evicted_idx)
-            @atomic :release s.idx = 0
-        end
-    end
-    return nothing
-end
-
-function _lru_put!(
-        cache::_LRUCache{F}, idx::Int, field, slots::Vector{_ThreadSlot{T, F}}
-    ) where {T, F}
+function _lru_put!(cache::_LRUCache, idx::Int, field)
     victim = 1
     min_stamp = typemax(Int)
     @inbounds for k in eachindex(cache.idxs)
@@ -402,8 +389,6 @@ function _lru_put!(
             victim = k
         end
     end
-    evicted = @inbounds cache.idxs[victim]
-    evicted != 0 && _invalidate_slots!(slots, evicted)
     t = cache.tick + 1
     cache.tick = t
     @inbounds begin
@@ -552,7 +537,7 @@ function _LazyTimeInterpolator(
         cache_size, zeros(Int, cache_size), Vector{F}(undef, cache_size),
         zeros(Int, cache_size), 0
     )
-    _lru_put!(cache, 1, f1, slots)
+    _lru_put!(cache, 1, f1)
     return LazyTimeInterpolator{T, F, typeof(loader), typeof(t_grid), typeof(bc)}(
         t_grid, t_first, t_last, t_end, loader, bc,
         slots, nslots - 1, cache, ReentrantLock()
@@ -643,11 +628,12 @@ end
 end
 
 @inline function _eval_slab(::_OpDerivT, sel, slot::_ThreadSlot, x, t)
+    inv_dt = slot.inv_dt
     @inbounds begin
         f1 = _select(sel, slot.fields[1])
         f2 = _select(sel, slot.fields[2])
     end
-    return (f2(x) - f1(x)) * slot.inv_dt
+    return (f2(x) - f1(x)) * inv_dt
 end
 
 @inline _eval_single(::_OpValue, sel, field, x) = _select(sel, field)(x)
@@ -698,9 +684,8 @@ end
 end
 
 function _fetch_slab!(
-        itp::LazyTimeInterpolator{T, F}, slot::_ThreadSlot{T, F},
-        idx::Int, idx2::Int, t1::T, t2::T
-    ) where {T, F}
+        itp::LazyTimeInterpolator{T}, idx::Int, idx2::Int, t1::T, t2::T
+    ) where {T}
     lock(itp.lock)
     try
         # Promote cached endpoints before loading missing ones so cache_size = 2 never
@@ -709,13 +694,14 @@ function _fetch_slab!(
         p2 = _lru_get!(itp.cache, idx2)
         if p1 == 0
             f1 = itp.loader(idx)
-            p1 = _lru_put!(itp.cache, idx, f1, itp.slots)
+            p1 = _lru_put!(itp.cache, idx, f1)
         end
         if p2 == 0
             f2 = itp.loader(idx2)
-            p2 = _lru_put!(itp.cache, idx2, f2, itp.slots)
+            p2 = _lru_put!(itp.cache, idx2, f2)
         end
-        @atomic :release slot.idx = 0
+        # Not before: the task may migrate at the lock or in the loader.
+        slot = _current_slot(itp)
         @inbounds begin
             slot.fields[1] = itp.cache.fields[p1]
             slot.fields[2] = itp.cache.fields[p2]
@@ -724,19 +710,17 @@ function _fetch_slab!(
         slot.t1 = t1
         slot.t2 = t2
         slot.inv_dt = inv(t2 - t1)
-        @atomic :release slot.idx = idx
+        slot.idx = idx
         return slot
     finally
         unlock(itp.lock)
     end
 end
 
-@inline function _get_slab!(
-        itp::LazyTimeInterpolator, slot::_ThreadSlot, idx::Int, idx2::Int
-    )
+@inline function _get_slab!(itp::LazyTimeInterpolator, idx::Int, idx2::Int)
     t1 = @inbounds itp.times[idx]
     t2 = @inbounds itp.times[idx2]
-    return _fetch_slab!(itp, slot, idx, idx2, t1, t2)
+    return _fetch_slab!(itp, idx, idx2, t1, t2)
 end
 
 @inline function _get_single_field!(
@@ -755,7 +739,7 @@ function _get_single_field_locked!(itp::LazyTimeInterpolator, idx::Int)
         p = _lru_get!(itp.cache, idx)
         if p == 0
             field = itp.loader(idx)
-            p = _lru_put!(itp.cache, idx, field, itp.slots)
+            p = _lru_put!(itp.cache, idx, field)
         end
         return @inbounds itp.cache.fields[p]
     finally
@@ -774,7 +758,7 @@ function _eval_lazy_slow(
         return _eval_single(op, sel, _get_single_field!(itp, slot, slot_idx, n), x)
     end
     idx = tv == itp.t_last ? length(itp.times) - 1 : _find_slab_index(itp.times, tv)
-    _fetch = _get_slab!(itp, slot, idx, idx + 1)
+    _fetch = _get_slab!(itp, idx, idx + 1)
     return _eval_slab(op, sel, _fetch, x, t)
 end
 
@@ -791,7 +775,7 @@ function _eval_lazy_slow(
     t_q = t_clamped == tv ? t : zero(t) + t_clamped
     tv_q = ForwardDiff.value(t_q)
     idx = tv_q == itp.t_last ? length(itp.times) - 1 : _find_slab_index(itp.times, tv_q)
-    _fetch = _get_slab!(itp, slot, idx, idx + 1)
+    _fetch = _get_slab!(itp, idx, idx + 1)
     return _eval_slab(op, sel, _fetch, x, t_q)
 end
 
@@ -818,10 +802,10 @@ function _eval_lazy_slow(
         return _eval_slab(op, sel, slot, x, t_q)
     end
     _fetch = if itp.bc isa PeriodicBC{:exclusive} && tv_q >= itp.t_last
-        _fetch_slab!(itp, slot, length(itp.times), 1, itp.t_last, itp.t_end)
+        _fetch_slab!(itp, length(itp.times), 1, itp.t_last, itp.t_end)
     else
         idx = _find_slab_index(itp.times, tv_q)
-        _get_slab!(itp, slot, idx, idx + 1)
+        _get_slab!(itp, idx, idx + 1)
     end
     return _eval_slab(op, sel, _fetch, x, t_q)
 end
@@ -829,7 +813,7 @@ end
 @inline function _eval_lazy(op, sel, itp::LazyTimeInterpolator, x, t)
     tv = ForwardDiff.value(t)
     slot = _current_slot(itp)
-    slot_idx = @atomic :acquire slot.idx
+    slot_idx = slot.idx
     if isnan(tv)
         return _eval_fill_oob(op, sel, _get_single_field!(itp, slot, slot_idx, 1), x, NaN)
     end
