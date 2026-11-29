@@ -287,15 +287,17 @@ end
             @test itpsph(ptsph, 0.0) == itpsph(ptsph)
         end
 
-        @testset "Mixed Precision Error" begin
+        @testset "Mixed precision" begin
             x32 = range(0.0f0, 1.0f0, length = 11)
             # Field in Float32 SVectors
             B32 = [SA[Float32(sin(2π * xi)), 0.0f0, 0.0f0] for xi in x32, yi in x32, zi in x32]
             # Grid in Float64
             x64 = range(0.0, 1.0, length = 11)
 
-            # Should work for order=1
-            @test_nowarn build_interpolator(B32, x64, x64, x64, 1, FillExtrap(NaN))
+            for order in (1, 3)
+                itp = build_interpolator(B32, x64, x64, x64, order, FillExtrap(NaN))
+                @test itp(SA[0.2, 0.5, 0.5]) ≈ SA[sinpi(0.4), 0.0, 0.0] atol = 1.0e-5
+            end
 
             # Should throw ArgumentError for order=2 (unsupported order)
             @test_throws ArgumentError build_interpolator(B32, x64, x64, x64, 2, FillExtrap(NaN))

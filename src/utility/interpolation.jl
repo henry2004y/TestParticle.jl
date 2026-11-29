@@ -108,59 +108,60 @@ Adapt.@adapt_structure FieldInterpolator2D
 Adapt.@adapt_structure FieldInterpolator1D
 Adapt.@adapt_structure SphericalFieldInterpolator
 
-function _cardinal_interp(grids::Tuple, A, coeffs, bc, extrap, store)
-    itp = cardinal_interp(grids, A; coeffs, bc, extrap, store)
-    itp.data isa Array && return itp
+# Component-first vector data, of size `(3, size...)`, is viewed as an array of `SVector{3}`.
+function _field_values(A::AbstractArray, naxes::Int)
+    ndims(A) == naxes && return A
+    ndims(A) == naxes + 1 && size(A, 1) == 3 &&
+        return reinterpret(reshape, SVector{3, eltype(A)}, A)
+    throw(ArgumentError("Field data of size $(size(A)) does not fit $naxes grid axes."))
+end
 
+# A number fills every component of a static array.
+_fill_like(::Type{V}, val::Number) where {V <: StaticArray} =
+    V(ntuple(_ -> val, Val(length(V))))
+_fill_like(::Type{V}, val) where {V} = convert(V, val)
+
+# TestParticle takes one boundary policy per axis; FastInterpolations separates the
+# spline boundary condition (`PeriodicBC`) from the extrapolation mode.
+_spline_bc(policy) = policy isa AbstractExtrap ? NoBC() : policy
+_extrap(policy) = policy isa AbstractExtrap ? policy : NoExtrap()
+
+function _cardinal_interp(grids, A; store, kwargs...)
+    itp = cardinal_interp(grids, A; store, kwargs...)
+    (length(grids) == 1 || _itp_data(itp) isa Array) && return itp
     @warn "FastInterpolations cannot evaluate ND cardinal interpolation with " *
         "aliased non-Array data; falling back to owned storage." maxlog = 1
-    return cardinal_interp(
-        grids, A; coeffs, bc, extrap, store = StorePolicy()
-    )
+    return cardinal_interp(grids, A; kwargs..., store = StorePolicy())
 end
 
-@inline function _cardinal_interp(grid, A, coeffs, bc, extrap, store)
-    return cardinal_interp(grid, A; coeffs, bc, extrap, store)
-end
-
-function _fastinterp(
-        grids, A, order, bc_or_extrap, coeffs = OnTheFly();
-        store::StorePolicy = StorePolicy()
+function _fastinterp(grids::Tuple, A, order, bc, coeffs; store)
+    order in (0, 1, 3) || throw(
+        ArgumentError(
+            "Interpolation order $order is not supported. Supported orders are 0, 1, and 3."
+        )
     )
-    axes = grids isa Tuple ? grids : (grids,)
-    for g in axes
+    # FastInterpolations does not check the nodes, and misordered ones give wrong values.
+    for g in grids
         length(g) >= 2 && all(isfinite, g) && all(d -> d > zero(d), diff(g)) ||
             throw(ArgumentError("Grid nodes must be finite and strictly increasing."))
     end
-    policies = bc_or_extrap isa Tuple ? bc_or_extrap : map(Returns(bc_or_extrap), axes)
-    length(policies) == length(axes) ||
+    values = _field_values(A, length(grids))
+    policies = bc isa Tuple ? bc : map(Returns(bc), grids)
+    length(policies) == length(grids) ||
         throw(ArgumentError("Provide one boundary policy per grid axis."))
-    policies = map(policies) do policy
-        if policy isa FillExtrap && policy.fill_value isa Number
-            T = eltype(A)
-            value = T <: SVector ? T(ntuple(_ -> policy.fill_value, length(T))) :
-                T(policy.fill_value)
-            return FillExtrap(value)
-        end
-        return policy
+    # FastInterpolations requires the fill value in the data's element type.
+    policies = map(policies) do p
+        p isa FillExtrap ? FillExtrap(_fill_like(eltype(values), p.fill_value)) : p
     end
-    bcs = map(p -> p isa AbstractExtrap ? NoBC() : p, policies)
-    extrap = map(p -> p isa AbstractExtrap ? p : NoExtrap(), policies)
-    bc_val = grids isa Tuple ? bcs : only(bcs)
-    extrap_val = grids isa Tuple ? extrap : only(extrap)
-
-    itp = if order == 1
-        linear_interp(grids, A; bc = bc_val, extrap = extrap_val, store)
-    elseif order == 3
-        _cardinal_interp(grids, A, coeffs, bc_val, extrap_val, store)
-    elseif order == 0
-        constant_interp(grids, A; bc = bc_val, extrap = extrap_val, store)
+    kwargs = (; bc = map(_spline_bc, policies), extrap = map(_extrap, policies), store)
+    itp = if order == 0
+        constant_interp(grids, values; kwargs...)
+    elseif order == 1
+        linear_interp(grids, values; kwargs...)
     else
-        throw(ArgumentError("Interpolation order $order is not supported. Supported orders are 0, 1, and 3."))
+        _cardinal_interp(grids, values; coeffs, kwargs...)
     end
-    axes = grids isa Tuple ? grids : (grids,)
-    spec = InterpSpec(map(_own_grid, axes), policies, order)
-    return itp, spec
+    return itp, InterpSpec(map(_own_grid, grids), policies, order)
 end
 
 # Not public API: FastInterpolations has no accessor for the stored node values.
@@ -203,37 +204,7 @@ _fill_value(::Tuple{}, ::Type{V}) where {V} = _nan_fill(V)
 _fill_value(bcs::Tuple, ::Type{V}) where {V} = first(bcs) isa FillExtrap ?
     _fill_value(first(bcs), V) : _fill_value(Base.tail(bcs), V)
 
-function _fill_value(bc::FillExtrap, ::Type{V}) where {V}
-    val = bc.fill_value
-    val isa V && return val
-    val isa Number || return _nan_fill(V)
-    return V <: SVector ? V(ntuple(_ -> val, length(V))) : V(val)
-end
-
-function _check_interpolation_consistency(A, grids, order)
-    order < 3 && return
-
-    T = eltype(A)
-    # Get the underlying element type if it's an SVector
-    Tv = T <: SVector ? eltype(T) : T
-
-    # Get the promoted type of coordinates from all grids
-    Td = promote_type(map(eltype, grids)...)
-
-    # FastInterpolations ND kernels for non-scalar values (like SVector)
-    # strictly require value types to match the promoted grid type.
-    if ndims(A) > 1 && T <: SVector && Tv != Td
-        throw(
-            ArgumentError(
-                "High-order interpolation (order >= 3) in FastInterpolations requires " *
-                    "field data type to match the promoted type of grid coordinates. " *
-                    "Found data type $Tv and grid type $Td. " *
-                    "Please convert your field data to $Td or your grids to $Tv."
-            )
-        )
-    end
-    return
-end
+_fill_value(bc::FillExtrap, ::Type{V}) where {V} = _fill_like(V, bc.fill_value)
 
 """
     build_interpolator(A, grids::Tuple; bc, order=1, gridtype=CartesianGrid, kwargs...)
@@ -288,27 +259,33 @@ end
     build_interpolator(CartesianGrid, A, grid1, args...; kwargs...)
 
 function build_interpolator(
-        ::Type{<:CartesianGrid}, A::AbstractArray{T, 4},
+        ::Type{<:CartesianGrid}, A::AbstractArray,
         gridx::AbstractVector, gridy::AbstractVector, gridz::AbstractVector,
         order::Int = 1, bc = FillExtrap(NaN);
         coeffs = OnTheFly(), store::StorePolicy = StorePolicy()
-    ) where {T}
-    @assert size(A, 1) == 3 "Incompatible 3D force field and grid!"
-    As = reinterpret(reshape, SVector{3, T}, A)
-    return build_interpolator(
-        CartesianGrid, As, gridx, gridy, gridz, order, bc; coeffs, store
     )
+    itp, spec = _fastinterp((gridx, gridy, gridz), A, order, bc, coeffs; store)
+    return FieldInterpolator(itp, spec)
 end
 
 function build_interpolator(
-        ::Type{<:CartesianGrid}, A::AbstractArray{T, 3},
-        gridx::AbstractVector, gridy::AbstractVector, gridz::AbstractVector,
+        ::Type{<:CartesianGrid}, A::AbstractArray,
+        gridx::AbstractVector, gridy::AbstractVector,
         order::Int = 1, bc = FillExtrap(NaN);
         coeffs = OnTheFly(), store::StorePolicy = StorePolicy()
-    ) where {T}
-    _check_interpolation_consistency(A, (gridx, gridy, gridz), order)
-    itp, spec = _fastinterp((gridx, gridy, gridz), A, order, bc, coeffs; store)
-    return FieldInterpolator(itp, spec)
+    )
+    itp, spec = _fastinterp((gridx, gridy), A, order, bc, coeffs; store)
+    return FieldInterpolator2D(itp, spec)
+end
+
+function build_interpolator(
+        ::Type{<:CartesianGrid}, A::AbstractArray, gridx::AbstractVector,
+        order::Int = 1, bc = FillExtrap(NaN);
+        dir = 1, coeffs = OnTheFly(), store::StorePolicy = StorePolicy()
+    )
+    dir in 1:3 || throw(ArgumentError("dir must be 1, 2, or 3."))
+    itp, spec = _fastinterp((gridx,), A, order, bc, coeffs; store)
+    return FieldInterpolator1D(itp, spec, dir)
 end
 
 # FastInterpolations handles nonuniform axes in every supported order.
@@ -316,24 +293,11 @@ build_interpolator(::Type{<:RectilinearGrid}, args...; kwargs...) =
     build_interpolator(CartesianGrid, args...; kwargs...)
 
 function build_interpolator(
-        ::Type{<:StructuredGrid}, A::AbstractArray{T, 4},
+        ::Type{<:StructuredGrid}, A::AbstractArray,
         gridr, gridθ, gridϕ, order::Int = 1,
         bc = (FillExtrap(NaN), FillExtrap(NaN), PeriodicBC(check = false));
         coeffs = OnTheFly(), store::StorePolicy = StorePolicy()
-    ) where {T}
-    @assert size(A, 1) == 3 "Incompatible 3D force field and grid!"
-    As = reinterpret(reshape, SVector{3, T}, A)
-    return build_interpolator(
-        StructuredGrid, As, gridr, gridθ, gridϕ, order, bc; coeffs, store
     )
-end
-
-function build_interpolator(
-        ::Type{<:StructuredGrid}, A::AbstractArray{T, 3},
-        gridr, gridθ, gridϕ, order::Int = 1,
-        bc = (FillExtrap(NaN), FillExtrap(NaN), PeriodicBC(check = false));
-        coeffs = OnTheFly(), store::StorePolicy = StorePolicy()
-    ) where {T}
     r_min = minimum(gridr)
     θ_min, θ_max = extrema(gridθ)
     ϕ_min, ϕ_max = extrema(gridϕ)
@@ -371,49 +335,8 @@ function build_interpolator(
     end
     isapprox(period, oftype(float(period), 2π)) ||
         throw(ArgumentError("Longitude period must be 2π."))
-    _check_interpolation_consistency(A, (gridr, gridθ, gridϕ), order)
     itp, spec = _fastinterp((gridr, gridθ, gridϕ), A, order, bc, coeffs; store)
     return SphericalFieldInterpolator(itp, spec)
-end
-
-function build_interpolator(
-        ::Type{<:CartesianGrid}, A,
-        gridx::AbstractVector, gridy::AbstractVector,
-        order::Int = 1, bc = FillExtrap(NaN);
-        coeffs = OnTheFly(), store::StorePolicy = StorePolicy()
-    )
-    if eltype(A) <: SVector
-        @assert ndims(A) == 2 "Incompatible 2D force field and grid! " *
-            "Expected 2D array of SVectors."
-        As = A
-    else
-        @assert size(A, 1) == 3 && ndims(A) == 3 "Incompatible 2D force field and grid!"
-        As = reinterpret(reshape, SVector{3, eltype(A)}, A)
-    end
-
-    _check_interpolation_consistency(As, (gridx, gridy), order)
-    itp, spec = _fastinterp((gridx, gridy), As, order, bc, coeffs; store)
-    return FieldInterpolator2D(itp, spec)
-end
-
-function build_interpolator(
-        ::Type{<:CartesianGrid}, A, gridx::AbstractVector,
-        order::Int = 1, bc = FillExtrap(NaN);
-        dir = 1, coeffs = OnTheFly(), store::StorePolicy = StorePolicy()
-    )
-    if eltype(A) <: SVector
-        @assert ndims(A) == 1 "Incompatible 1D force field and grid! " *
-            "Expected 1D array of SVectors."
-        As = A
-    else
-        @assert size(A, 1) == 3 && ndims(A) == 2 "Incompatible 1D force field and grid!"
-        As = reinterpret(reshape, SVector{3, eltype(A)}, A)
-    end
-
-    dir in 1:3 || throw(ArgumentError("dir must be 1, 2, or 3."))
-    _check_interpolation_consistency(As, (gridx,), order)
-    itp, spec = _fastinterp(gridx, As, order, bc, coeffs; store)
-    return FieldInterpolator1D(itp, spec, dir)
 end
 
 
@@ -697,13 +620,6 @@ end
 @inline _select(::_ComponentSel{K}, f) where {K} = getfield(f, K)
 @inline _lincomb(y1, y2, w) = (one(w) - w) * y1 + w * y2
 
-@inline function _fill_value_for(v::V, fill_val) where {V <: StaticArray}
-    fill_val isa V && return fill_val
-    E = eltype(V)
-    el = fill_val isa Number ? E(fill_val) : E(NaN)
-    return V(ntuple(_ -> el, Val(length(V))))
-end
-
 @inline function _eval_slab(::_OpValue, sel, slot::_ThreadSlot, x, t)
     w = (t - slot.t1) * slot.inv_dt
     @inbounds begin
@@ -739,17 +655,17 @@ end
 @inline _eval_single(::_OpDerivT, sel, field, x) = zero(_select(sel, field)(x))
 
 @inline function _eval_fill_oob(::_OpValue, sel, field, x, fill_val)
-    return _fill_value_for(_select(sel, field)(x), fill_val)
+    return _fill_like(typeof(_select(sel, field)(x)), fill_val)
 end
 
 @inline function _eval_fill_oob(::_OpJacobian, sel, field, x, fill_val)
     sample = jacobian(_select(sel, field), x)
-    return any(isnan, fill_val) ? _fill_value_for(sample, NaN) : zero(sample)
+    return any(isnan, fill_val) ? _fill_like(typeof(sample), NaN) : zero(sample)
 end
 
 @inline function _eval_fill_oob(::_OpDerivT, sel, field, x, fill_val)
     sample = _select(sel, field)(x)
-    return any(isnan, fill_val) ? _fill_value_for(sample, NaN) : zero(sample)
+    return any(isnan, fill_val) ? _fill_like(typeof(sample), NaN) : zero(sample)
 end
 
 @inline function _current_slot(itp::LazyTimeInterpolator)
