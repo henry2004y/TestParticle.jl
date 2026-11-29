@@ -71,9 +71,12 @@ end
     return fi(xu)
 end
 
-@inline @inbounds function jacobian(fi::FieldInterpolator2D, xu)
-    grads = gradient(fi.itp, (xu[1], xu[2]))
-    return hcat(grads...)
+# Like `ForwardDiff.jacobian`, columns follow the components of `xu`; those the field
+# does not span are zero.
+@inline function jacobian(fi::FieldInterpolator2D, xu::StaticVector{N}) where {N}
+    ∂ = gradient(fi.itp, (xu[1], xu[2]))
+    z = zero(∂[1])
+    return hcat(ntuple(j -> j <= 2 ? ∂[j] : z, Val(N))...)
 end
 
 Adapt.adapt_structure(to, fi::FieldInterpolator2D) =
@@ -98,9 +101,10 @@ end
     return fi(xu)
 end
 
-@inline @inbounds function jacobian(fi::FieldInterpolator1D, xu)
-    # deriv1 returns a viewer that evaluates to the derivative
-    return hcat(deriv1(fi.itp)(xu[fi.dir]))
+@inline function jacobian(fi::FieldInterpolator1D, xu::StaticVector{N}) where {N}
+    ∂ = deriv1(fi.itp)(xu[fi.dir])
+    z = zero(∂)
+    return hcat(ntuple(j -> j == fi.dir ? ∂ : z, Val(N))...)
 end
 
 Adapt.adapt_structure(to, fi::FieldInterpolator1D) =

@@ -32,21 +32,23 @@ ramp_field(i, j, k = 0) = SA[Float64(i), Float64(j), Float64(k)]
         itp = build_interpolator(CartesianGrid, A, x, y, 1, FillExtrap(NaN))
         f = TP.Field(itp)
 
-        pos = SA[0.5, 0.5]
-        # Bfunc is called as f(xu, t), where xu may be 2D or 3D; the 2D
-        # interpolator only reads xu[1] and xu[2].
-        @test TP.jacobian(f, pos, 0.0) ≈ TP.ForwardDiff.jacobian(r -> f(r, 0.0), pos)
+        # The interpolator only reads xu[1] and xu[2]; xu may also be a 3D position.
+        for pos in (SA[0.5, 0.5], SA[0.5, 0.5, 0.5])
+            @test TP.jacobian(f, pos, 0.0) ≈ TP.ForwardDiff.jacobian(r -> f(r, 0.0), pos)
+        end
     end
 
     @testset "1D Jacobian" begin
         x = range(0, 1, length = 5)
         A = [ramp_field(i, 0) for i in 1:5]
 
-        itp = build_interpolator(CartesianGrid, A, x, 1, FillExtrap(NaN); dir = 1)
-        f = TP.Field(itp)
-
-        pos = SA[0.5]
-        @test TP.jacobian(f, pos, 0.0) ≈ TP.ForwardDiff.jacobian(r -> f(r, 0.0), pos)
+        for dir in 1:3
+            itp = build_interpolator(CartesianGrid, A, x, 1, FillExtrap(NaN); dir)
+            f = TP.Field(itp)
+            for pos in (SA[0.5, 0.5, 0.5], SA[0.5, 0.5, 0.5][SOneTo(dir)])
+                @test TP.jacobian(f, pos, 0.0) ≈ TP.ForwardDiff.jacobian(r -> f(r, 0.0), pos)
+            end
+        end
     end
 
     @testset "LazyTimeInterpolator derivatives" begin
