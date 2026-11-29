@@ -311,37 +311,9 @@ function build_interpolator(
     return FieldInterpolator(itp, spec)
 end
 
-function build_interpolator(
-        ::Type{<:RectilinearGrid}, A::AbstractArray{T, 4},
-        gridx::AbstractVector, gridy::AbstractVector, gridz::AbstractVector,
-        order::Int = 1, bc = FillExtrap(NaN);
-        store::StorePolicy = StorePolicy()
-    ) where {T}
-    @assert size(A, 1) == 3 "Incompatible 3D force field and grid!"
-    As = reinterpret(reshape, SVector{3, T}, A)
-    return build_interpolator(
-        RectilinearGrid, As, gridx, gridy, gridz, order, bc; store
-    )
-end
-
-function build_interpolator(
-        ::Type{<:RectilinearGrid}, A::AbstractArray{T, 3},
-        gridx::AbstractVector, gridy::AbstractVector, gridz::AbstractVector,
-        order::Int = 1, bc = FillExtrap(NaN);
-        store::StorePolicy = StorePolicy()
-    ) where {T}
-    if order != 1
-        throw(
-            ArgumentError(
-                "RectilinearGrid (CartesianNonUniform) only supports " *
-                    "order=1 (Linear) interpolation."
-            )
-        )
-    end
-
-    itp, spec = _fastinterp((gridx, gridy, gridz), A, order, bc; store)
-    return FieldInterpolator(itp, spec)
-end
+# FastInterpolations handles nonuniform axes in every supported order.
+build_interpolator(::Type{<:RectilinearGrid}, args...; kwargs...) =
+    build_interpolator(CartesianGrid, args...; kwargs...)
 
 function build_interpolator(
         ::Type{<:StructuredGrid}, A::AbstractArray{T, 4},

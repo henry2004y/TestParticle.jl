@@ -446,6 +446,11 @@ end
 
         # Point (1.0, 4.0, 9.0) -> 1+2+3=6
         @test Afunc_nu(SA[1.0, 4.0, 9.0]) ≈ 6.0
+
+        # Cubic interpolation reproduces a trilinear field on nonuniform axes
+        A_lin = [i + 2j + 3k for i in x_nu, j in y_nu, k in z_nu]
+        Afunc_cubic = build_interpolator(RectilinearGrid, A_lin, x_nu, y_nu, z_nu, 3)
+        @test Afunc_cubic(SA[2.0, 3.0, 5.0]) ≈ 23.0
     end
 
     @testset "Time-dependent field interpolation" begin
