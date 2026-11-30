@@ -42,7 +42,7 @@ writes an environment-local override and does not modify the packaged
 
 ```bash
 # from bindings/python
-python -m juliapkg add TestParticle --dev --path ..
+python -m juliapkg add TestParticle --dev --path ../..
 python -m juliapkg add BorisPushers --dev --path ../../lib/BorisPushers
 # if the CLI is unavailable: pip install "juliapkg[cli]"
 ```

@@ -247,7 +247,7 @@ reduces construction time and memory but does not change interpolation throughpu
 `PreCompute()` could trade additional memory for faster queries, but it is not yet
 supported for TestParticle's ND cardinal interpolation.
 
-!!! note "Status in FastInterpolations v0.4.19"
+!!! note "Status in FastInterpolations v0.4.20"
     `PreCompute()` is available for the global natural cubic spline (`CubicInterp`) in ND. However, it is **not yet supported** for the local Hermite cubic spline (`CardinalInterp`, i.e. `order = 3` in TestParticle) in ND. Constructing such an interpolator with `coeffs = PreCompute()` raises an `ArgumentError`, so `OnTheFly()` remains the only option for cubic interpolation in TestParticle.
 
 ```@repl interp

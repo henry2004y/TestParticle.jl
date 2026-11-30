@@ -12,7 +12,7 @@ StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 BorisPushers = {path = "../BorisPushers"}
 
 [compat]
-BorisPushers = "0.2"
+BorisPushers = "0.2, 0.3"
 PrecompileTools = "1"
 StaticArrays = "1"
 julia = "1.11"
