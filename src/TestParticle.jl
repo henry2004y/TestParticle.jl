@@ -37,7 +37,7 @@ export FullOrbit, RelativisticOrbit, Canonical, RelativisticCanonical,
 export trace!, trace_relativistic!, trace, trace_relativistic,
     trace_canonical!, trace_canonical,
     trace_canonical_relativistic!, trace_canonical_relativistic,
-    trace_gc!, trace_gc_relativistic!, trace_gc_relativistic,
+    trace_gc!, trace_gc, trace_gc_relativistic!, trace_gc_relativistic,
     trace_gc_drifts!, trace_gc_flr!, trace_gc_exb!
 export AdaptiveHybrid
 export vdf_backward_trace, vdf_forward_trace

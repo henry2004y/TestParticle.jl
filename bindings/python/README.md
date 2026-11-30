@@ -41,11 +41,11 @@ writes an environment-local override and does not modify the packaged
 
 ```bash
 # from bindings/python
-python -m juliapkg add TestParticle --dev --path ..
+python -m juliapkg add TestParticle --dev --path ../..
 python -m juliapkg add BorisPushers --dev --path ../../lib/BorisPushers
 # if the CLI is unavailable: pip install "juliapkg[cli]"
 # or equivalently, without the CLI extra:
-python -c "from juliapkg import add; add('TestParticle', uuid='953b605b-f162-4481-8f7f-a191c2bb40e3', dev=True, path='..')"
+python -c "from juliapkg import add; add('TestParticle', uuid='953b605b-f162-4481-8f7f-a191c2bb40e3', dev=True, path='../..')"
 python -c "from juliapkg import add; add('BorisPushers', uuid='1e8b2ed2-ea1c-4b6e-b3f5-67c29d6bd197', dev=True, path='../../lib/BorisPushers')"
 ```
 

@@ -91,10 +91,10 @@ jl.seval(
 # convenience exports, including the ``Particle`` type and the ``Proton`` /
 # ``Electron`` constants used by the string-based ``species="proton"`` lookup.
 #
-# The Julia environment is resolved from ``juliapkg.json`` by UUID only (no
-# pinned version), so the available API may drift. If a name is absent we emit
-# a warning Functions ending with ``!`` in Julia are exposed with the ``_b``
-# suffix (e.g. ``trace!`` is ``trace_b``).
+# The Julia environment is resolved from ``juliapkg.json`` (pinned to
+# compatible TestParticle/BorisPushers releases). If a re-exported name is
+# absent we emit a warning. Functions ending with ``!`` in Julia are exposed
+# with the ``_b`` suffix (e.g. ``trace!`` is ``trace_b``).
 # ---------------------------------------------------------------------------
 _REEXPORTS = [
     ("SVector", "SVector"),
@@ -529,7 +529,7 @@ def trace_gc(
     return [GCTraceResult(t, u, save_fields, save_work) for t, u in zip(ts_py, us_py)]
 
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 __all__ = [
     "jl",
