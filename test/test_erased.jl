@@ -91,7 +91,7 @@ const TP = TestParticle
             @test !(adapted.field_function isa TP.ErasedFunction)
             @test adapted.field_function === B_func
 
-            struct MockBackend <: KernelAbstractions.GPU end
+            struct MockBackend <: KernelAbstractions.Backend end
             adapted_gpu = BorisPushers.adapt_field_to_gpu(field, MockBackend())
             @test !(adapted_gpu.field_function isa TP.ErasedFunction)
             @test adapted_gpu.field_function === B_func
