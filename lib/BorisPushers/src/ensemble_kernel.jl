@@ -40,6 +40,12 @@ end
 
 function _pin_array!(backend::Backend, a::AbstractArray)
     backend isa CPU && return a
+    if isdefined(KA, :pagelock!)
+        try
+            KA.pagelock!(backend, a) === nothing && return a
+        catch
+        end
+    end
     m = parentmodule(typeof(backend))
     while true
         if isdefined(m, :pin)
@@ -895,7 +901,8 @@ function _prepare_ensemble_solve(
     end
 
     n_particles = trajectories
-    xv_current = KA.zeros(backend, T, n_particles, 6)
+    xv_current = backend isa CPU ? zeros(T, n_particles, 6) :
+        KA.zeros(backend, T, n_particles, 6)
     is_cpu_accessible = xv_current isa Array
 
     xv_init = if u0 !== nothing
