@@ -14,8 +14,12 @@ struct GPUUniformAxis{T, B}
     bc::B
 end
 
+# `GPUGrid.fill` holds the fill value once, so axes only carry a 0-byte tag.
+_axis_bc_tag(::FillExtrap) = FillExtrap(nothing)
+_axis_bc_tag(bc) = bc
+
 function GPUUniformAxis(x0::T, dx::T, n::Integer, bc) where {T}
-    return GPUUniformAxis(x0, inv(dx), Int32(n), x0 + T(n - 1) * dx, bc)
+    return GPUUniformAxis(x0, inv(dx), Int32(n), x0 + T(n - 1) * dx, _axis_bc_tag(bc))
 end
 
 """
@@ -33,7 +37,9 @@ struct GPUNonUniformAxis{T, V <: AbstractVector{T}, B}
 end
 
 GPUNonUniformAxis(coords::AbstractVector, bc) =
-    GPUNonUniformAxis(coords, first(coords), last(coords), Int32(length(coords)), bc)
+    GPUNonUniformAxis(
+    coords, first(coords), last(coords), Int32(length(coords)), _axis_bc_tag(bc)
+)
 
 Adapt.@adapt_structure GPUNonUniformAxis
 
@@ -100,39 +106,51 @@ end
     return (i, clamp(w, zero(T), one(T)))
 end
 
-@inline function _axis_eval(ax::GPUUniformAxis{T}, val::Real) where {T}
+@inline function _axis_bc(
+        ax::Union{GPUUniformAxis{T}, GPUNonUniformAxis{T}}, val::Real
+    ) where {T}
     v = T(val)
-    isnan(v) && return (Int32(1), zero(T), true)
-    v_adj, out = _apply_extrap(v, ax.x0, ax.xmax, ax.bc)
-    out && return (Int32(1), zero(T), true)
-    fv = clamp((v_adj - ax.x0) * ax.inv_dx, zero(T), T(ax.n - Int32(1)))
-    i0 = min(unsafe_trunc(Int32, fv), ax.n - Int32(2))
-    w = fv - T(i0)
-    return (i0 + Int32(1), w, false)
+    isnan(v) && return (v, true)
+    return _apply_extrap(v, ax.x0, ax.xmax, ax.bc)
 end
 
-@inline function _axis_eval(ax::GPUNonUniformAxis{T}, val::Real) where {T}
-    v = T(val)
-    isnan(v) && return (Int32(1), zero(T), true)
-    v_adj, out = _apply_extrap(v, ax.x0, ax.xmax, ax.bc)
+@inline function _axis_cell(ax::GPUUniformAxis{T}, v_adj::T) where {T}
+    fv = clamp((v_adj - ax.x0) * ax.inv_dx, zero(T), T(ax.n - Int32(1)))
+    i0 = min(unsafe_trunc(Int32, fv), ax.n - Int32(2))
+    return (i0 + Int32(1), fv - T(i0))
+end
+
+@inline function _axis_cell(ax::GPUNonUniformAxis{T}, v_adj::T) where {T}
+    return _search_bracket(ax.coords, v_adj, ax.n)
+end
+
+@inline function _axis_eval(
+        ax::Union{GPUUniformAxis{T}, GPUNonUniformAxis{T}}, val::Real
+    ) where {T}
+    v_adj, out = _axis_bc(ax, val)
     out && return (Int32(1), zero(T), true)
-    i, w = _search_bracket(ax.coords, v_adj, ax.n)
+    i, w = _axis_cell(ax, v_adj)
     return (i, w, false)
 end
 
 # Lerps along the last remaining axis, prepending its corner index to `I`, so that the
-# innermost lerps pair values adjacent in memory.
+# innermost lerps pair values adjacent in memory. Adding `1` (rather than `Int32(1)`)
+# promotes each axis index to `Int` once so GPU array indexing avoids redundant extensions
+# and stays within the 64-register occupancy tier.
 @inline _multilinear(data, ::Tuple{}, ::Tuple{}, I...) = @inbounds data[I...]
 @inline function _multilinear(data, i::Tuple, w::Tuple, I...)
     lo = _multilinear(data, Base.front(i), Base.front(w), i[end], I...)
-    hi = _multilinear(data, Base.front(i), Base.front(w), i[end] + Int32(1), I...)
+    hi = _multilinear(data, Base.front(i), Base.front(w), i[end] + 1, I...)
     return _lerp(lo, hi, w[end])
 end
 
+# Check boundaries before locating cells so cell indices and weights do not stay live
+# across per-axis out-of-bounds branches (which otherwise spills registers to local memory).
 @inline function _interpolate(g::GPUGrid{N}, q::NTuple{N, Real}) where {N}
-    cells = map(_axis_eval, g.axes, q)
-    any(c -> c[3], cells) && return g.fill
-    return _multilinear(g.data, map(c -> c[1], cells), map(c -> c[2], cells))
+    bcs = map(_axis_bc, g.axes, q)
+    any(last, bcs) && return g.fill
+    cells = map(_axis_cell, g.axes, map(first, bcs))
+    return _multilinear(g.data, map(first, cells), map(last, cells))
 end
 
 @inline (g::GPUGrid{N, <:CartesianCoords})(q::NTuple{N, Real}) where {N} = _interpolate(g, q)
@@ -162,7 +180,10 @@ function _to_gpu_axis(g::AbstractVector, backend, bc)
         all(i -> abs(g[i] - (x0 + (i - 1) * dx)) <= sqrt(eps(T)) * abs(dx), 1:n)
     uniform && return GPUUniformAxis(x0, dx, n, bc)
     coords = collect(T, g)
-    return GPUNonUniformAxis(Adapt.adapt(backend, coords), first(coords), last(coords), Int32(n), bc)
+    return GPUNonUniformAxis(
+        Adapt.adapt(backend, coords), first(coords), last(coords),
+        Int32(n), _axis_bc_tag(bc)
+    )
 end
 
 function _to_gpu_grid(
