@@ -23,16 +23,22 @@ module ScalingCommon
 
 using TestParticle
 using BorisPushers
+import KernelAbstractions as KA
 using StaticArrays
 using Statistics
 using Printf
 using DelimitedFiles
 
-export ScalingPoint, CSV_HEADER, N_PARTICLES, N_STEPS, N_SAMPLES, throughput,
-    make_problem, measure, speedups, write_points, read_points, merge_points, progress
+export ScalingPoint, CSV_HEADER, N_PARTICLES, N_STEPS, N_SAMPLES, N_WARMUP,
+    DT, TSPAN, SAVEAT, throughput, make_problem, make_initial_states,
+    measure, measure_kernel, reclaim_device!, speedups,
+    write_points, read_points, merge_points, progress
 
 # An exported-but-empty variable counts as unset rather than as a parse error.
-env_int(name, default) = (v = strip(get(ENV, name, "")); isempty(v) ? default : parse(Int, v))
+function env_int(name, default)
+    v = strip(get(ENV, name, ""))
+    return isempty(v) ? default : parse(Int, v)
+end
 
 const N_PARTICLES = env_int("TP_N_PARTICLES", 16_384)
 # Sized so that the 128-thread point lands near 3 s and the 1-thread baseline near
@@ -68,8 +74,29 @@ function make_problem()
     return TraceProblem(stateinit, TSPAN, param; prob_func)
 end
 
+"""
+    make_initial_states(n_particles::Int; offset::Int = 0, T = Float64) -> Matrix{T}
+
+Build the `(n_particles, 6)` bulk initial-state matrix matching `prob_func` for
+`sim_id = offset + 1 .. offset + n_particles`, used by `EnsembleKernel` raw-output runs.
+"""
+function make_initial_states(
+        n_particles::Int; offset::Int = 0, T::Type{<:AbstractFloat} = Float64
+    )
+    states = Matrix{T}(undef, n_particles, 6)
+    @inbounds for i in 1:n_particles
+        states[i, 1] = zero(T)
+        states[i, 2] = zero(T)
+        states[i, 3] = zero(T)
+        states[i, 4] = T(((offset + i) / 1000.0) * 1.0e5)
+        states[i, 5] = zero(T)
+        states[i, 6] = zero(T)
+    end
+    return states
+end
+
 # Millions of particle-steps per second.
-throughput(t_s) = N_PARTICLES * N_STEPS / (t_s * 1.0e6)
+throughput(t_s, n_particles::Int = N_PARTICLES) = n_particles * N_STEPS / (t_s * 1.0e6)
 
 """
     ScalingPoint
@@ -125,40 +152,120 @@ function progress(msg::AbstractString)
     return nothing
 end
 
+function reclaim_device!(backend)
+    GC.gc()
+    if !(backend isa KA.CPU) && isdefined(Main, :CUDA)
+        try
+            Main.CUDA.reclaim()
+        catch
+        end
+    end
+    return nothing
+end
+
 """
-    measure(ensemblealg, prob) -> (; median, min, max)
+    measure(ensemblealg, prob; n_particles = N_PARTICLES) -> (; median, min, max)
 
 Timing over `N_SAMPLES` runs: the median wall time in seconds plus the fastest and slowest
 repetition. Two untimed runs come first: a small
 one with `N_WARMUP` trajectories that compiles the solver on every worker, then one at the
-full `N_PARTICLES` size. Without the second, the first timed sample is also the first time
+full `n_particles` size. Without the second, the first timed sample is also the first time
 the process handles the whole ensemble, and it can come out twice as slow as the rest,
 which biases the median. Every sample is reported as it finishes, since one sample of the
 default problem takes minutes.
 """
-function measure(ensemblealg, prob)
-    progress(@sprintf("  warmup: %d trajectories (compile)", N_WARMUP))
-    solve(prob, Boris(), ensemblealg; trajectories = N_WARMUP, dt = DT, saveat = SAVEAT)
+function measure(ensemblealg, prob; n_particles::Int = N_PARTICLES)
+    n_warm = min(N_WARMUP, n_particles)
+    progress(@sprintf("  warmup: %d trajectories (compile)", n_warm))
+    solve(prob, Boris(), ensemblealg; trajectories = n_warm, dt = DT, saveat = SAVEAT)
     warmup_s = @elapsed solve(
-        prob, Boris(), ensemblealg; trajectories = N_PARTICLES, dt = DT, saveat = SAVEAT
+        prob, Boris(), ensemblealg; trajectories = n_particles, dt = DT, saveat = SAVEAT
     )
     progress(
-        @sprintf("  warmup: %d trajectories, %.3f s, discarded", N_PARTICLES, warmup_s)
+        @sprintf("  warmup: %d trajectories, %.3f s, discarded", n_particles, warmup_s)
     )
     samples = Vector{Float64}(undef, N_SAMPLES)
     for i in eachindex(samples)
         GC.gc()
         samples[i] = @elapsed solve(
             prob, Boris(), ensemblealg;
-            trajectories = N_PARTICLES, dt = DT, saveat = SAVEAT
+            trajectories = n_particles, dt = DT, saveat = SAVEAT
         )
         progress(
             @sprintf(
                 "  sample %d/%d: %.3f s (%.2f M particle-steps/s)",
-                i, N_SAMPLES, samples[i], throughput(samples[i])
+                i, N_SAMPLES, samples[i], throughput(samples[i], n_particles)
             )
         )
     end
+    t = median(samples)
+    progress(
+        @sprintf(
+            "  median: %.3f s (range %.3f to %.3f)",
+            t, minimum(samples), maximum(samples)
+        )
+    )
+    return (; median = t, min = minimum(samples), max = maximum(samples))
+end
+
+"""
+    measure_kernel(backend, prob; n_particles = N_PARTICLES, raw = false,
+                   saveat = SAVEAT, save_start = !raw, pin = nothing)
+
+Time `EnsembleKernel(backend)` with the same compile + full-size warmup protocol as
+[`measure`](@ref). When `raw = true`, passes a bulk `u0` matrix and `raw_output = true`.
+"""
+function measure_kernel(
+        backend, prob;
+        n_particles::Int = N_PARTICLES, raw::Bool = false,
+        saveat = SAVEAT, save_start::Bool = !raw, pin::Union{Nothing, Bool} = nothing
+    )
+    n_warm = min(N_WARMUP, n_particles)
+    save_everystep = false
+    kw_warm = raw ? (;
+            u0 = make_initial_states(n_warm), raw_output = true, save_start, pin,
+        ) : (;)
+    kw_full = raw ? (;
+            u0 = make_initial_states(n_particles), raw_output = true, save_start, pin,
+        ) : (;)
+
+    progress(@sprintf("  warmup: %d trajectories (compile)", n_warm))
+    solve(
+        prob, Boris(), backend;
+        trajectories = n_warm, dt = DT, saveat, save_everystep, kw_warm...
+    )
+    KA.synchronize(backend)
+    reclaim_device!(backend)
+
+    warmup_s = @elapsed begin
+        solve(
+            prob, Boris(), backend;
+            trajectories = n_particles, dt = DT, saveat, save_everystep, kw_full...
+        )
+        KA.synchronize(backend)
+    end
+    progress(
+        @sprintf("  warmup: %d trajectories, %.3f s, discarded", n_particles, warmup_s)
+    )
+
+    samples = Vector{Float64}(undef, N_SAMPLES)
+    for i in eachindex(samples)
+        reclaim_device!(backend)
+        samples[i] = @elapsed begin
+            solve(
+                prob, Boris(), backend;
+                trajectories = n_particles, dt = DT, saveat, save_everystep, kw_full...
+            )
+            KA.synchronize(backend)
+        end
+        progress(
+            @sprintf(
+                "  sample %d/%d: %.3f s (%.2f M particle-steps/s)",
+                i, N_SAMPLES, samples[i], throughput(samples[i], n_particles)
+            )
+        )
+    end
+    reclaim_device!(backend)
     t = median(samples)
     progress(
         @sprintf(
@@ -244,15 +351,23 @@ re-measuring one suspicious count refreshes that row instead of discarding the s
 Points stored at a different workload are dropped, since one table describes one problem
 size.
 """
-function merge_points(existing, fresh)
+function merge_points(existing, fresh; same_workload::Bool = true)
     isempty(existing) && return fresh
+    isempty(fresh) && return existing
     workload = (first(fresh).particles, first(fresh).steps)
-    key(p) = (p.mode, p.count, p.ensemble_alg)
+    key(p) = same_workload ? (p.mode, p.count, p.ensemble_alg) :
+        (p.mode, p.count, p.ensemble_alg, p.particles)
     fresh_keys = Set(key(p) for p in fresh)
     kept = filter(existing) do p
-        (p.particles, p.steps) == workload && key(p) ∉ fresh_keys
+        match_wl = same_workload ? (p.particles, p.steps) == workload :
+            p.steps == workload[2]
+        match_wl && key(p) ∉ fresh_keys
     end
-    dropped = count(p -> (p.particles, p.steps) != workload, existing)
+    dropped = if same_workload
+        count(p -> (p.particles, p.steps) != workload, existing)
+    else
+        count(p -> p.steps != workload[2], existing)
+    end
     dropped > 0 && progress(
         "Dropped $dropped stored point(s) measured at a different workload; " *
             "the table now holds $(workload[1]) particles, $(workload[2]) steps."
