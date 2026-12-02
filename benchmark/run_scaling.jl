@@ -1,54 +1,65 @@
 # Parallel scaling benchmark workflow for TestParticle.
 #
-# One entry point covers the three parallelism axes of the package:
+# One entry point covers CPU strong/weak scaling, multi-node scaling, multi-GPU scaling,
+# and the single-node throughput ladder:
 #
-#   threads      one node, `EnsembleThreads`, sweeps Julia thread counts
-#   distributed  one node, `EnsembleDistributed`, sweeps worker process counts
-#   multinode    one worker per node, `EnsembleSplitThreads` against
-#                `EnsembleDistributed`, swept through the SLURM queue
+#   threads         one node, `EnsembleThreads`, strong scaling over thread counts
+#   threads-weak    one node, `EnsembleThreads`, weak scaling (particles per core fixed)
+#   distributed     one node, `EnsembleDistributed`, strong scaling over worker counts
+#   multinode       one worker per node, strong scaling through the SLURM queue
+#   multinode-weak  one worker per node, weak scaling through the SLURM queue
+#   multigpu        one node, 1 worker per GPU, strong scaling (`EnsembleKernel`, raw)
+#   multigpu-weak   one node, 1 worker per GPU, weak scaling (`EnsembleKernel`, raw)
+#   ladder          single-node comparison points (`Threads` large-N, `KernelCPU`, 1-GPU)
+#   collect         merge per-job `multinode_*.csv` and `multinode_weak_*.csv`
 #
-# Every point is measured by the same `point` subcommand in a fresh process, so the
-# three modes differ only in how resources are provisioned, and all of them share one
-# CSV schema (see ScalingCommon.jl). Measurement never plots; render figures afterwards
-# with plot_scaling.jl.
+# Every point is measured by the same `point` subcommand in a fresh process, so all modes
+# share one CSV schema (see ScalingCommon.jl). Measurement never plots; render figures
+# afterwards with plot_scaling.jl.
 #
 # Usage:
 #   julia --project=benchmark benchmark/run_scaling.jl threads [counts...]
+#   julia --project=benchmark benchmark/run_scaling.jl threads-weak [counts...]
 #   julia --project=benchmark benchmark/run_scaling.jl distributed [counts...]
 #   julia --project=benchmark benchmark/run_scaling.jl multinode [counts...]
+#   julia --project=benchmark benchmark/run_scaling.jl multinode-weak [counts...]
+#   julia --project=benchmark benchmark/run_scaling.jl multigpu [counts...]
+#   julia --project=benchmark benchmark/run_scaling.jl multigpu-weak [counts...]
+#   julia --project=benchmark -t auto benchmark/run_scaling.jl ladder
 #   julia --project=benchmark benchmark/run_scaling.jl collect
 #   julia -t 8 --project=benchmark benchmark/run_scaling.jl point threads 8 out.csv
 #
-# Every mode is also submittable from a login node through submit_slurm.sh, which passes
-# its arguments straight through:
+# Every CPU mode is submittable through submit_slurm.sh, and GPU modes through
+# submit_slurm_gpu.sh:
 #   sbatch submit_slurm.sh threads
+#   sbatch submit_slurm.sh threads-weak
 #   sbatch submit_slurm.sh distributed 1 2 4 8 16 32 64 128
 #   sbatch --nodes=4 submit_slurm.sh multinode
+#   sbatch --nodes=4 submit_slurm.sh multinode-weak
+#   sbatch submit_slurm_gpu.sh all
 #
-# `threads` and `distributed` run on a single node and write threads_scaling.csv and
-# distributed_scaling.csv. `multinode` measures one node count and writes
-# multinode_<jobid>.csv, one file per job. Inside an allocation it detects `SLURM_JOB_ID`
-# and measures; on a login node it submits one submit_slurm.sh job per node count, waits
-# for the queue to drain, and merges. To drive the submission through SLURM yourself,
-# sbatch the jobs with `--nodes=N` and then run `collect` to merge the per-job CSVs.
-#
-# Counts default to 1, 2, 4, 8 for `multinode` and to the powers of two up to the node's
-# physical core count for the other modes, so a sweep stops before hyperthreading.
-# TP_MAX_THREADS overrides that bound. Problem size and repetition come from the
-# environment, see ScalingCommon.jl. Extra sbatch flags go in TP_SBATCH_ARGS, e.g.
-#   TP_SBATCH_ARGS="--account=m1234 --qos=regular" julia ... run_scaling.jl multinode
-#
-# Sweeping a subset of counts updates those rows in place instead of replacing the table,
-# so one doubtful point can be re-measured without repeating the whole sweep.
-#
-# `multinode` times `TP_MULTINODE_ALGS`, a comma-separated list defaulting to
-# SplitThreads,Distributed. Raise `TP_N_PARTICLES` for the node sweep: at 16384 particles
-# eight nodes leaves only 16 trajectories per thread, so overhead dominates the top of the
-# curve. 65536 keeps 64 per thread at eight nodes and 512 at one.
+# Counts default to 1, 2, 4, 8 for `multinode`/`multinode-weak`, powers of two up to the
+# physical core count for CPU local sweeps, and powers of two up to available GPUs for
+# multi-GPU sweeps. Problem sizes come from environment variables:
+#   TP_N_PARTICLES              default 16384 (CPU strong & ladder baseline)
+#   TP_N_STEPS                  default 250000
+#   TP_N_SAMPLES                default 3
+#   TP_WEAK_PARTICLES_PER_CORE  default 128 (`threads-weak`)
+#   TP_WEAK_PARTICLES_PER_NODE  default 65536 (`multinode-weak`)
+#   TP_GPU_PARTICLES            default 2^22 = 4194304 (`multigpu`)
+#   TP_WEAK_PARTICLES_PER_GPU   default 2^21 = 2097152 (`multigpu-weak`)
+#   TP_LADDER_LARGE_N           default 65536 (`ladder` large-N threads point)
+#   TP_GPU_BACKEND              default CUDA (`multigpu`, `multigpu-weak`, `ladder`)
+#   TP_GPU_SAVEAT               default saveat; set to `none` for final-state-only
+#   TP_GPU_PIN                  optional true/false override for host staging pinning
+#   TP_BENCH_OUT_DIR            optional output directory for CSVs (default: benchmark/)
 
 using Distributed
 using Printf
+using Statistics: median
 using TestParticle
+using BorisPushers
+import KernelAbstractions as KA
 
 include(joinpath(@__DIR__, "ScalingCommon.jl"))
 using .ScalingCommon
@@ -70,6 +81,59 @@ const ACTIVE_STATES = Set(
         "RESIZING",
     ]
 )
+
+function env_int(name, default)
+    v = strip(get(ENV, name, ""))
+    return isempty(v) ? default : parse(Int, v)
+end
+
+const WEAK_PARTICLES_PER_CORE = env_int("TP_WEAK_PARTICLES_PER_CORE", 128)
+const WEAK_PARTICLES_PER_NODE = env_int("TP_WEAK_PARTICLES_PER_NODE", 65_536)
+const GPU_PARTICLES = env_int("TP_GPU_PARTICLES", 1 << 22)
+const WEAK_PARTICLES_PER_GPU = env_int("TP_WEAK_PARTICLES_PER_GPU", 1 << 21)
+const LADDER_LARGE_N = env_int("TP_LADDER_LARGE_N", 65_536)
+
+function output_dir()
+    override = strip(get(ENV, "TP_BENCH_OUT_DIR", ""))
+    dir = isempty(override) ? BENCH_DIR : abspath(override)
+    mkpath(dir)
+    return dir
+end
+
+function gpu_saveat_option()
+    opt = lowercase(strip(get(ENV, "TP_GPU_SAVEAT", "saveat")))
+    opt in ("none", "false", "0", "final") && return ()
+    return SAVEAT
+end
+
+function gpu_pin_option()
+    opt = lowercase(strip(get(ENV, "TP_GPU_PIN", "")))
+    isempty(opt) && return nothing
+    opt in ("true", "1", "yes") && return true
+    opt in ("false", "0", "no") && return false
+    error("Invalid TP_GPU_PIN='$opt'; expected true, false, or unset.")
+end
+
+function gpu_backend_symbol(default::AbstractString = "CUDA")
+    raw = strip(get(ENV, "TP_GPU_BACKEND", default))
+    isempty(raw) && return nothing
+    b = uppercase(raw)
+    b in ("NONE", "CPU") && return nothing
+    b == "CUDA" && return :CUDA
+    b == "AMDGPU" && return :AMDGPU
+    b == "METAL" && return :Metal
+    b in ("ONEAPI", "ONE_API") && return :oneAPI
+    error("Unknown TP_GPU_BACKEND='$raw'; choose CUDA, AMDGPU, Metal, oneAPI, or NONE.")
+end
+
+function make_ka_backend(pkg_sym::Symbol)
+    mod = getfield(Main, pkg_sym)
+    pkg_sym === :CUDA && return mod.CUDABackend()
+    pkg_sym === :AMDGPU && return mod.ROCBackend()
+    pkg_sym === :Metal && return mod.MetalBackend()
+    pkg_sym === :oneAPI && return mod.oneAPIBackend()
+    error("Unsupported GPU package: $pkg_sym")
+end
 
 """
     physical_cpu_count(path = "/proc/cpuinfo") -> Int
@@ -130,19 +194,35 @@ function default_local_counts()
     return counts
 end
 
+function default_gpu_counts()
+    override = strip(get(ENV, "TP_MAX_GPUS", ""))
+    max_gpus = if !isempty(override)
+        parse(Int, override)
+    elseif haskey(ENV, "SLURM_GPUS_ON_NODE")
+        m = match(r"\d+", ENV["SLURM_GPUS_ON_NODE"])
+        m === nothing ? 4 : parse(Int, m.match)
+    else
+        4
+    end
+    max_gpus = max(1, max_gpus)
+    counts = [2^i for i in 0:floor(Int, log2(max_gpus))]
+    max_gpus in counts || push!(counts, max_gpus)
+    return counts
+end
+
 function print_points(points)
     isempty(points) && return nothing
     speedup = speedups(points)
     println()
     @printf(
-        "%-12s | %-13s | %-9s | %-10s | %-12s | %-8s\n",
-        "Mode", "Ensemble", "Count", "Time (s)", "Msteps/s", "Speedup"
+        "%-14s | %-15s | %-7s | %-9s | %-10s | %-12s | %-8s\n",
+        "Mode", "Ensemble", "Count", "Particles", "Time (s)", "Msteps/s", "Speedup"
     )
-    println("-"^76)
+    println("-"^92)
     for (p, s) in zip(points, speedup)
         @printf(
-            "%-12s | %-13s | %-9d | %10.3f | %12.2f | %7.2fx\n",
-            p.mode, p.ensemble_alg, p.count, p.median_s, throughput(p), s
+            "%-14s | %-15s | %-7d | %-9d | %10.3f | %12.2f | %7.2fx\n",
+            p.mode, p.ensemble_alg, p.count, p.particles, p.median_s, throughput(p), s
         )
     end
     return nothing
@@ -151,12 +231,14 @@ end
 """
     print_environment()
 
-Log the Julia version and the TestParticle build being measured, so a job log always
-records which package the numbers belong to.
+Log the Julia version and the TestParticle/BorisPushers/KernelAbstractions builds being
+measured, so a job log always records which packages the numbers belong to.
 """
 function print_environment()
     progress("Julia $(VERSION), project $(something(Base.active_project(), "none"))")
-    progress("TestParticle $(pkgversion(TestParticle)) at $(pathof(TestParticle))")
+    progress("TestParticle v$(pkgversion(TestParticle)) at $(pathof(TestParticle))")
+    progress("BorisPushers v$(pkgversion(BorisPushers)) at $(pathof(BorisPushers))")
+    progress("KernelAbstractions v$(pkgversion(KA))")
     return nothing
 end
 
@@ -173,13 +255,15 @@ function setup_workers(pids)
     return nothing
 end
 
-function point_threads(count)
+function point_threads(count; weak::Bool = false)
     actual = Threads.nthreads()
     actual == count || @warn "Julia started with $actual threads" requested = count
-    timing = measure(EnsembleThreads(), make_problem())
+    n_particles = weak ? actual * WEAK_PARTICLES_PER_CORE : N_PARTICLES
+    mode_name = weak ? "threads-weak" : "threads"
+    timing = measure(EnsembleThreads(), make_problem(); n_particles)
     return [
         ScalingPoint(
-            "threads", "threads", actual, 1, actual, "Threads", N_PARTICLES, N_STEPS,
+            mode_name, "threads", actual, 1, actual, "Threads", n_particles, N_STEPS,
             timing.median, timing.min, timing.max,
         ),
     ]
@@ -189,7 +273,7 @@ function point_distributed(count)
     pids = addprocs(count; exeflags = ["--project=$(Base.active_project())"])
     try
         setup_workers(pids)
-        timing = measure(EnsembleDistributed(), make_problem())
+        timing = measure(EnsembleDistributed(), make_problem(); n_particles = N_PARTICLES)
         return [
             ScalingPoint(
                 "distributed", "workers", nworkers(), nworkers(), 1, "Distributed",
@@ -213,26 +297,25 @@ function ensemble_alg(name)
 end
 
 """
-    multinode_algs() -> Vector{String}
+    multinode_algs(; weak = false) -> Vector{String}
 
 Ensemble algorithms timed in a multinode measurement, from `TP_MULTINODE_ALGS`, a
-comma-separated list. `EnsembleSplitThreads` hands each worker a chunk and runs threaded
-batches inside it, so it uses every core on every node. `EnsembleDistributed` dispatches
-whole trajectories to workers, so each worker integrates single-threaded and only one core
-per node is used, which measured about 35 times slower here. It is the expensive half of a
-measurement, so drop it from the list when the problem is large.
+comma-separated list. Strong scaling defaults to `SplitThreads,Distributed`; weak scaling
+defaults to `SplitThreads` alone.
 """
-function multinode_algs()
+function multinode_algs(; weak::Bool = false)
     override = strip(get(ENV, "TP_MULTINODE_ALGS", ""))
-    isempty(override) && return ["SplitThreads", "Distributed"]
+    isempty(override) && return weak ? ["SplitThreads"] : ["SplitThreads", "Distributed"]
     return strip.(split(override, ','))
 end
 
-function point_multinode(count)
+function point_multinode(count; weak::Bool = false)
     haskey(ENV, "SLURM_JOB_NUM_NODES") ||
         error("multinode measurement must run inside a SLURM allocation")
     n_nodes = parse(Int, ENV["SLURM_JOB_NUM_NODES"])
     n_nodes == count || @warn "Allocation has $n_nodes node(s)" requested = count
+    n_particles = weak ? n_nodes * WEAK_PARTICLES_PER_NODE : N_PARTICLES
+    mode_name = weak ? "multinode-weak" : "multinode"
 
     cpus_per_task = get(ENV, "SLURM_CPUS_PER_TASK", "1")
     pids = addprocs(
@@ -243,11 +326,14 @@ function point_multinode(count)
         setup_workers(pids)
         threads_per_worker = maximum(fetch(@spawnat w Threads.nthreads()) for w in pids)
         prob = make_problem()
-        results = [(name, measure(ensemble_alg(name), prob)) for name in multinode_algs()]
+        results = [
+            (name, measure(ensemble_alg(name), prob; n_particles))
+                for name in multinode_algs(; weak)
+        ]
         return [
             ScalingPoint(
-                "multinode", "nodes", n_nodes, length(pids), threads_per_worker,
-                name, N_PARTICLES, N_STEPS, t.median, t.min, t.max,
+                mode_name, "nodes", n_nodes, length(pids), threads_per_worker,
+                name, n_particles, N_STEPS, t.median, t.min, t.max,
             ) for (name, t) in results
         ]
     finally
@@ -255,17 +341,234 @@ function point_multinode(count)
     end
 end
 
-function point_mode(mode, count, out_path)
-    progress(
-        "$mode point: count=$count, particles=$N_PARTICLES, steps=$N_STEPS, " *
-            "samples=$N_SAMPLES"
+function _chunk_ranges(n_total::Int, n_chunks::Int)
+    return [
+        ((i - 1) * n_total ÷ n_chunks + 1):(i * n_total ÷ n_chunks)
+            for i in 1:n_chunks
+    ]
+end
+
+function point_multigpu(count; weak::Bool = false)
+    gpu_pkg = gpu_backend_symbol("CUDA")
+    gpu_pkg === nothing &&
+        error("multigpu requires a GPU backend (set TP_GPU_BACKEND=CUDA)")
+    n_particles = weak ? count * WEAK_PARTICLES_PER_GPU : GPU_PARTICLES
+    mode_name = weak ? "multigpu-weak" : "multigpu"
+    saveat = gpu_saveat_option()
+    pin = gpu_pin_option()
+    save_start = false
+
+    pids = addprocs(count; exeflags = ["--project=$(Base.active_project())"])
+    try
+        setup_workers(pids)
+        worker_setup = quote
+            using TestParticle
+            using BorisPushers
+            import KernelAbstractions as KA
+            const _GPU_WORKER_STATE = Ref{NamedTuple}()
+        end
+        using_expr = Expr(:using, Expr(:., gpu_pkg))
+        fetch.([@spawnat pid Core.eval(Main, worker_setup) for pid in pids])
+        fetch.([@spawnat pid Core.eval(Main, using_expr) for pid in pids])
+
+        ranges = _chunk_ranges(n_particles, count)
+        n_warm = min(N_WARMUP, minimum(length, ranges))
+
+        # Bind each worker to its own GPU and pre-allocate chunk initial states untimed.
+        init_futures = map(enumerate(pids)) do (i, pid)
+            r = ranges[i]
+            @spawnat pid begin
+                mod = getfield(Main, gpu_pkg)
+                if gpu_pkg === :CUDA
+                    devs = collect(mod.devices())
+                    length(devs) >= count || error(
+                        "Requested $count GPUs, but only $(length(devs)) visible."
+                    )
+                    mod.device!(devs[i])
+                    backend = mod.CUDABackend()
+                    dev_name = string(mod.name(mod.device()))
+                elseif gpu_pkg === :AMDGPU
+                    devs = mod.devices()
+                    length(devs) >= count || error(
+                        "Requested $count GPUs, but only $(length(devs)) visible."
+                    )
+                    mod.device!(devs[i])
+                    backend = mod.ROCBackend()
+                    dev_name = string(mod.device())
+                else
+                    error("Multi-GPU device selection is implemented for CUDA and AMDGPU.")
+                end
+                prob = Main.ScalingCommon.make_problem()
+                u0_warm = Main.ScalingCommon.make_initial_states(n_warm; offset = 0)
+                u0_full = Main.ScalingCommon.make_initial_states(
+                    length(r); offset = first(r) - 1
+                )
+                Main._GPU_WORKER_STATE[] = (; backend, prob, u0_warm, u0_full)
+                dev_name
+            end
+        end
+        dev_names = fetch.(init_futures)
+        progress("  GPUs ($(gpu_pkg)): $(join(dev_names, ", "))")
+
+        run_all(use_warm::Bool) = begin
+            futs = [
+                @spawnat pid begin
+                    st = Main._GPU_WORKER_STATE[]
+                    u0 = use_warm ? st.u0_warm : st.u0_full
+                    res = solve(
+                        st.prob, Boris(), st.backend;
+                        trajectories = size(u0, 1), dt = Main.ScalingCommon.DT,
+                        saveat, save_everystep = false,
+                        u0, raw_output = true, save_start, pin
+                    )
+                    KA.synchronize(st.backend)
+                    size(res.u)
+                end for pid in pids
+            ]
+            return fetch.(futs)
+        end
+
+        reclaim_all() = begin
+            futs = [
+                @spawnat pid Main.ScalingCommon.reclaim_device!(
+                    Main._GPU_WORKER_STATE[].backend
+                )
+                    for pid in pids
+            ]
+            fetch.(futs)
+            return nothing
+        end
+
+        progress(@sprintf("  warmup: %d trajectories/GPU (compile)", n_warm))
+        run_all(true)
+        reclaim_all()
+
+        warmup_s = @elapsed run_all(false)
+        progress(
+            @sprintf(
+                "  warmup: %d trajectories total, %.3f s, discarded", n_particles, warmup_s
+            )
+        )
+
+        samples = Vector{Float64}(undef, N_SAMPLES)
+        for i in eachindex(samples)
+            reclaim_all()
+            samples[i] = @elapsed run_all(false)
+            progress(
+                @sprintf(
+                    "  sample %d/%d: %.3f s (%.2f M particle-steps/s)",
+                    i, N_SAMPLES, samples[i], throughput(samples[i], n_particles)
+                )
+            )
+        end
+        reclaim_all()
+        t_med = median(samples)
+        progress(
+            @sprintf(
+                "  median: %.3f s (range %.3f to %.3f)",
+                t_med, minimum(samples), maximum(samples)
+            )
+        )
+        return [
+            ScalingPoint(
+                mode_name, "gpus", count, count, 1, "Kernel$(gpu_pkg)Raw",
+                n_particles, N_STEPS, t_med, minimum(samples), maximum(samples),
+            ),
+        ]
+    finally
+        rmprocs(pids)
+    end
+end
+
+function point_ladder()
+    nthreads = Threads.nthreads()
+    prob = make_problem()
+    points = ScalingPoint[]
+
+    progress("  [ladder] EnsembleThreads, $nthreads threads, $LADDER_LARGE_N particles")
+    t_thr = measure(EnsembleThreads(), prob; n_particles = LADDER_LARGE_N)
+    push!(
+        points,
+        ScalingPoint(
+            "ladder", "threads", nthreads, 1, nthreads, "Threads",
+            LADDER_LARGE_N, N_STEPS, t_thr.median, t_thr.min, t_thr.max,
+        ),
     )
+
+    progress(
+        "  [ladder] EnsembleKernel(CPU), $nthreads threads, $N_PARTICLES particles (raw)"
+    )
+    t_ka = measure_kernel(KA.CPU(), prob; n_particles = N_PARTICLES, raw = true)
+    push!(
+        points,
+        ScalingPoint(
+            "ladder", "threads", nthreads, 1, nthreads, "KernelCPURaw",
+            N_PARTICLES, N_STEPS, t_ka.median, t_ka.min, t_ka.max,
+        ),
+    )
+
+    gpu_pkg = gpu_backend_symbol("")
+    if gpu_pkg !== nothing
+        loaded = try
+            @eval Main using $gpu_pkg
+            true
+        catch err
+            @warn "Skipping GPU ladder points: could not load $gpu_pkg" exception = err
+            false
+        end
+        if loaded
+            backend = make_ka_backend(gpu_pkg)
+            saveat = gpu_saveat_option()
+            pin = gpu_pin_option()
+
+            progress("  [ladder] 1 GPU ($gpu_pkg) ODESolution, $N_PARTICLES particles")
+            t_gpu = measure_kernel(
+                backend, prob; n_particles = N_PARTICLES, raw = false, saveat, pin
+            )
+            push!(
+                points,
+                ScalingPoint(
+                    "ladder", "gpus", 1, 1, 1, "Kernel$(gpu_pkg)",
+                    N_PARTICLES, N_STEPS, t_gpu.median, t_gpu.min, t_gpu.max,
+                ),
+            )
+
+            progress("  [ladder] 1 GPU ($gpu_pkg) raw output, $N_PARTICLES particles")
+            t_gpu_raw = measure_kernel(
+                backend, prob;
+                n_particles = N_PARTICLES, raw = true, saveat, save_start = false, pin
+            )
+            push!(
+                points,
+                ScalingPoint(
+                    "ladder", "gpus", 1, 1, 1, "Kernel$(gpu_pkg)Raw",
+                    N_PARTICLES, N_STEPS, t_gpu_raw.median, t_gpu_raw.min, t_gpu_raw.max,
+                ),
+            )
+        end
+    end
+
+    return points
+end
+
+function point_mode(mode, count, out_path)
+    progress("$mode point: count=$count, steps=$N_STEPS, samples=$N_SAMPLES")
     points = if mode == "threads"
-        point_threads(count)
+        point_threads(count; weak = false)
+    elseif mode == "threads-weak"
+        point_threads(count; weak = true)
     elseif mode == "distributed"
         point_distributed(count)
     elseif mode == "multinode"
-        point_multinode(count)
+        point_multinode(count; weak = false)
+    elseif mode == "multinode-weak"
+        point_multinode(count; weak = true)
+    elseif mode == "multigpu"
+        point_multigpu(count; weak = false)
+    elseif mode == "multigpu-weak"
+        point_multigpu(count; weak = true)
+    elseif mode == "ladder"
+        point_ladder()
     else
         error("Unknown measurement mode: $mode")
     end
@@ -276,27 +579,51 @@ function point_mode(mode, count, out_path)
 end
 
 const LOCAL_OUTPUTS = Dict(
-    "threads" => "threads_scaling.csv", "distributed" => "distributed_scaling.csv"
+    "threads" => "threads_scaling.csv",
+    "threads-weak" => "threads_weak_scaling.csv",
+    "distributed" => "distributed_scaling.csv",
+    "multigpu" => "multigpu_scaling.csv",
+    "multigpu-weak" => "multigpu_weak_scaling.csv",
 )
 
+is_weak_mode(mode::AbstractString) = endswith(mode, "-weak")
+
 function run_local_sweep(mode, counts)
-    out_path = joinpath(BENCH_DIR, LOCAL_OUTPUTS[mode])
+    out_dir = output_dir()
+    out_path = joinpath(out_dir, LOCAL_OUTPUTS[mode])
+    weak = is_weak_mode(mode)
     progress("="^72)
     progress("$(uppercasefirst(mode)) sweep over counts $counts")
     progress(
         "Host: $(Sys.CPU_THREADS) logical CPUs, $(physical_cpu_count()) physical cores"
     )
-    progress("$N_PARTICLES particles, $N_STEPS steps, $N_SAMPLES sample(s) per point")
-    progress("Each point runs in its own process; the smallest count is the slowest.")
+    if mode == "threads-weak"
+        progress(
+            "$WEAK_PARTICLES_PER_CORE particles/core, $N_STEPS steps, " *
+                "$N_SAMPLES sample(s) per point"
+        )
+    elseif mode == "multigpu"
+        progress("$GPU_PARTICLES particles, $N_STEPS steps, $N_SAMPLES sample(s) per point")
+    elseif mode == "multigpu-weak"
+        progress(
+            "$WEAK_PARTICLES_PER_GPU particles/GPU, $N_STEPS steps, " *
+                "$N_SAMPLES sample(s) per point"
+        )
+    else
+        progress("$N_PARTICLES particles, $N_STEPS steps, $N_SAMPLES sample(s) per point")
+    end
+    progress("Each point runs in its own process.")
     progress("Output: $out_path (re-measured counts replace stored rows)")
     progress("="^72)
-    tmp = mktempdir(BENCH_DIR)
+
+    tmp = mktempdir(out_dir)
     points = ScalingPoint[]
     try
         for count in counts
             child_csv = joinpath(tmp, "$(mode)_$(count).csv")
             project = Base.active_project()
-            julia = mode == "threads" ? `$(Base.julia_cmd()) -t $count` : Base.julia_cmd()
+            julia = mode in ("threads", "threads-weak") ?
+                `$(Base.julia_cmd()) -t $count` : Base.julia_cmd()
             cmd = `$julia --project=$project $SCRIPT_PATH point $mode $count $child_csv`
             progress("Measuring $(mode) point at count = $count")
             run(cmd)
@@ -306,7 +633,7 @@ function run_local_sweep(mode, counts)
         rm(tmp; recursive = true, force = true)
     end
     stored = isfile(out_path) ? read_points(out_path) : ScalingPoint[]
-    merged = merge_points(stored, points)
+    merged = merge_points(stored, points; same_workload = !weak)
     sort!(merged; by = p -> (p.count, p.ensemble_alg))
     write_points(out_path, merged)
     print_points(merged)
@@ -314,23 +641,45 @@ function run_local_sweep(mode, counts)
     return out_path
 end
 
-function clear_previous_results()
-    for f in readdir(BENCH_DIR)
-        startswith(f, "multinode_") && endswith(f, ".csv") || continue
-        f == "multinode_scaling.csv" && continue
-        rm(joinpath(BENCH_DIR, f); force = true)
+function run_ladder()
+    out_path = joinpath(output_dir(), "throughput_ladder.csv")
+    points = point_ladder()
+    stored = isfile(out_path) ? read_points(out_path) : ScalingPoint[]
+    merged = merge_points(stored, points; same_workload = false)
+    sort!(merged; by = p -> (p.ensemble_alg, p.particles, p.count))
+    write_points(out_path, merged)
+    print_points(merged)
+    println("\nSaved $(length(merged)) row(s) to $out_path")
+    return out_path
+end
+
+function multinode_prefix(weak::Bool)
+    return weak ? "multinode_weak_" : "multinode_"
+end
+
+function multinode_output_name(weak::Bool)
+    return weak ? "multinode_weak_scaling.csv" : "multinode_scaling.csv"
+end
+
+function clear_previous_results(; weak::Bool = false)
+    dir = output_dir()
+    prefix = multinode_prefix(weak)
+    merged_name = multinode_output_name(weak)
+    for f in readdir(dir)
+        startswith(f, prefix) && endswith(f, ".csv") || continue
+        f == merged_name && continue
+        !weak && startswith(f, "multinode_weak_") && continue
+        rm(joinpath(dir, f); force = true)
     end
     return nothing
 end
 
-function submit_job(nodes, extra_args)
+function submit_job(nodes, extra_args; mode::AbstractString = "multinode")
     script = joinpath(BENCH_DIR, "submit_slurm.sh")
-    # Slurm runs the batch script from its own spool directory, so pass the script location
-    # explicitly instead of relying on the directory the job was submitted from.
     location = "--export=ALL,TP_BENCH_DIR=$BENCH_DIR"
     out = try
         read(
-            `sbatch --parsable --nodes=$nodes $extra_args $location $script multinode`,
+            `sbatch --parsable --nodes=$nodes $extra_args $location $script $mode`,
             String,
         )
     catch err
@@ -361,67 +710,74 @@ function wait_for_jobs(ids)
     return nothing
 end
 
-function collect_results()
+function collect_results(; weak::Bool = false)
+    dir = output_dir()
+    prefix = multinode_prefix(weak)
+    merged_name = multinode_output_name(weak)
     points = ScalingPoint[]
-    for f in sort(readdir(BENCH_DIR))
-        startswith(f, "multinode_") && endswith(f, ".csv") || continue
-        f == "multinode_scaling.csv" && continue
-        append!(points, read_points(joinpath(BENCH_DIR, f)))
+    for f in sort(readdir(dir))
+        startswith(f, prefix) && endswith(f, ".csv") || continue
+        f == merged_name && continue
+        !weak && startswith(f, "multinode_weak_") && continue
+        append!(points, read_points(joinpath(dir, f)))
     end
     return points
 end
 
 """
-    collect_multinode() -> String
+    collect_multinode(; weak = false, required = true) -> Union{String, Nothing}
 
-Merge every per-job `multinode_*.csv` into multinode_scaling.csv and print the speedup
-table. This is the second half of the `multinode` driver and the whole of the `collect`
-mode, which is what you run after sbatching the jobs through SLURM yourself. Duplicate
-points are reported, because they mean a stale per-job CSV is still lying around.
+Merge every per-job `multinode_<jobid>.csv` (or `multinode_weak_<jobid>.csv`) into the
+combined scaling CSV and print the speedup table.
 """
-function collect_multinode()
-    points = collect_results()
-    isempty(points) && error(
-        "No multinode_*.csv found; check res_scaling_*.txt and err_scaling_*.txt."
-    )
+function collect_multinode(; weak::Bool = false, required::Bool = true)
+    points = collect_results(; weak)
+    if isempty(points)
+        required || return nothing
+        prefix = multinode_prefix(weak)
+        error(
+            "No $(prefix)*.csv found; check res_scaling_*.txt and err_scaling_*.txt."
+        )
+    end
     sort!(points; by = p -> (p.count, p.ensemble_alg))
     seen = Set{Tuple{Int, String}}()
     for p in points
         key = (p.count, p.ensemble_alg)
         key in seen &&
-            @warn "Duplicate point; remove the stale multinode_*.csv" point = key
+            @warn "Duplicate point; remove the stale per-job CSV" point = key
         push!(seen, key)
     end
-    out_path = joinpath(BENCH_DIR, "multinode_scaling.csv")
+    out_path = joinpath(output_dir(), multinode_output_name(weak))
     write_points(out_path, points)
     print_points(points)
     println("\nSaved $out_path")
-    println("Render the curve with plot_scaling.jl multinode.")
     return out_path
 end
 
-function run_multinode_sweep(node_counts)
+function run_multinode_sweep(node_counts; weak::Bool = false)
+    mode = weak ? "multinode-weak" : "multinode"
     extra_args = split(get(ENV, "TP_SBATCH_ARGS", ""))
-    clear_previous_results()
+    clear_previous_results(; weak)
 
     ids = String[]
     for nodes in node_counts
-        id = submit_job(nodes, extra_args)
+        id = submit_job(nodes, extra_args; mode)
         id === nothing && continue
         push!(ids, id)
-        println("Submitted $nodes node(s) as job $id")
+        println("Submitted $mode $nodes node(s) as job $id")
     end
     isempty(ids) && error("No jobs were submitted; see the warnings above.")
 
     wait_for_jobs(ids)
-    collect_multinode()
+    collect_multinode(; weak)
     return nothing
 end
 
 function main(args = ARGS)
     print_environment()
     isempty(args) && error(
-        "Usage: run_scaling.jl <threads|distributed|multinode|collect> [counts...]"
+        "Usage: run_scaling.jl <threads|threads-weak|distributed|multinode|" *
+            "multinode-weak|multigpu|multigpu-weak|ladder|collect> [counts...]"
     )
     mode, rest = args[1], args[2:end]
 
@@ -429,22 +785,42 @@ function main(args = ARGS)
         length(rest) == 3 || error("Usage: run_scaling.jl point <mode> <count> <outfile>")
         point_mode(rest[1], parse(Int, rest[2]), rest[3])
     elseif haskey(LOCAL_OUTPUTS, mode)
-        counts = isempty(rest) ? default_local_counts() : parse.(Int, rest)
+        counts = if !isempty(rest)
+            parse.(Int, rest)
+        elseif startswith(mode, "multigpu")
+            default_gpu_counts()
+        else
+            default_local_counts()
+        end
         run_local_sweep(mode, counts)
+    elseif mode == "ladder"
+        run_ladder()
     elseif mode == "collect"
-        collect_multinode()
-    elseif mode == "multinode"
+        strong_out = collect_multinode(; weak = false, required = false)
+        weak_out = collect_multinode(; weak = true, required = false)
+        if strong_out === nothing && weak_out === nothing
+            error(
+                "No multinode_*.csv or multinode_weak_*.csv found; " *
+                    "check res_scaling_*.txt and err_scaling_*.txt."
+            )
+        end
+    elseif mode in ("multinode", "multinode-weak")
+        weak = mode == "multinode-weak"
         if haskey(ENV, "SLURM_JOB_ID")
             default_nodes = isempty(rest) ? "1" : rest[1]
             n_nodes = parse(Int, get(ENV, "SLURM_JOB_NUM_NODES", default_nodes))
-            out = joinpath(BENCH_DIR, "multinode_$(ENV["SLURM_JOB_ID"]).csv")
-            point_mode("multinode", n_nodes, out)
+            prefix = multinode_prefix(weak)
+            out = joinpath(output_dir(), "$(prefix)$(ENV["SLURM_JOB_ID"]).csv")
+            point_mode(mode, n_nodes, out)
         else
             counts = isempty(rest) ? DEFAULT_NODES : parse.(Int, rest)
-            run_multinode_sweep(counts)
+            run_multinode_sweep(counts; weak)
         end
     else
-        error("Unknown mode `$mode`; choose threads, distributed, multinode or collect.")
+        error(
+            "Unknown mode `$mode`; choose threads, threads-weak, distributed, " *
+                "multinode, multinode-weak, multigpu, multigpu-weak, ladder, or collect."
+        )
     end
     return nothing
 end

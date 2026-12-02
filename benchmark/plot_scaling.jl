@@ -9,11 +9,15 @@
 #   julia --project=<env-with-CairoMakie> benchmark/plot_scaling.jl distributed
 #   julia --project=<env-with-CairoMakie> benchmark/plot_scaling.jl multinode
 #   julia --project=<env-with-CairoMakie> benchmark/plot_scaling.jl gpu
+#   julia --project=<env-with-CairoMakie> benchmark/plot_scaling.jl overview
+#   julia --project=<env-with-CairoMakie> benchmark/plot_scaling.jl ladder
+#   julia --project=<env-with-CairoMakie> benchmark/plot_scaling.jl paper
 #   julia --project=<env-with-CairoMakie> benchmark/plot_scaling.jl all
 #
 # Options:
-#   --out=<path>      output figure (threads and distributed only)
-#   --file=<csv>      input CSV, relative to the benchmark directory (single figure only)
+#   --out=<path>      output figure (single figure only)
+#   --file=<csv>      input CSV, relative to the data directory (single figure only)
+#   --dir=<path>      directory holding benchmark CSV/markdown files (default: benchmark/)
 #   --machine=<name>  machine name shown in the title
 #
 # Figures:
@@ -23,6 +27,9 @@
 #   distributed  EnsembleDistributed alone
 #   multinode    EnsembleSplitThreads against EnsembleDistributed across nodes
 #   gpu          GPU pusher throughput on uniform and 3D grid fields
+#   overview     6-panel strong & weak scaling overview (CPU, multi-node, multi-GPU)
+#   ladder       horizontal throughput ladder across CPU and GPU configurations
+#   paper        render overview, ladder, and gpu figures into paper/method-draft/figures/
 #
 # From Julia, the same figures are available as
 #
@@ -35,12 +42,15 @@
 
 using CairoMakie
 using DelimitedFiles
+using Printf
 
 const BENCH_DIR = @__DIR__
 # The docs figure belongs to the docs in the repository; a standalone copy of these
 # scripts keeps it next to the measurements instead.
 const FIG_DIR = isdir(joinpath(BENCH_DIR, "..", "docs")) ?
     joinpath(BENCH_DIR, "..", "docs", "src", "figures") : BENCH_DIR
+const PAPER_FIG_DIR = isdir(joinpath(BENCH_DIR, "..", "paper", "method-draft", "figures")) ?
+    joinpath(BENCH_DIR, "..", "paper", "method-draft", "figures") : BENCH_DIR
 
 const DEFAULT_MACHINE = "Perlmutter"
 
@@ -60,8 +70,13 @@ const LEGACY_CSV_COLUMNS = [
 
 const INPUT_FILES = Dict(
     :threads => "threads_scaling.csv",
+    :threads_weak => "threads_weak_scaling.csv",
     :distributed => "distributed_scaling.csv",
     :multinode => "multinode_scaling.csv",
+    :multinode_weak => "multinode_weak_scaling.csv",
+    :multigpu => "multigpu_scaling.csv",
+    :multigpu_weak => "multigpu_weak_scaling.csv",
+    :ladder => "throughput_ladder.csv",
     :gpu => "perlmutter-benchmark-result-gpu.md",
 )
 
@@ -71,19 +86,23 @@ const OUTPUT_FILES = Dict(
     :multinode => joinpath(BENCH_DIR, "multinode_scaling.png"),
     :cpu => joinpath(FIG_DIR, "scaling_cpu.png"),
     :gpu => joinpath(FIG_DIR, "scaling_gpu.png"),
+    :overview => joinpath(PAPER_FIG_DIR, "scaling_overview.png"),
+    :ladder => joinpath(PAPER_FIG_DIR, "throughput_ladder.png"),
+    :paper_gpu => joinpath(PAPER_FIG_DIR, "scaling_gpu.png"),
 )
 
 """
-    read_points(file) -> NamedTuple
+    read_points(file; dir = BENCH_DIR) -> NamedTuple
 
-Read a scaling CSV written by run_scaling.jl, with `file` relative to the benchmark
-directory. Rows are returned in file order, which run_scaling.jl already sorts by the
-swept count. An input that holds only a header yields empty vectors. A file written before
-the sample range was recorded is accepted with `min_s` and `max_s` equal to `median_s`, so
-it draws without error bars.
+Read a scaling CSV written by run_scaling.jl, with `file` relative to `dir`. Rows are
+returned in file order, which run_scaling.jl already sorts by the swept count. An input
+that holds only a header yields empty vectors. A file written before the sample range was
+recorded is accepted with `min_s` and `max_s` equal to `median_s`, so it draws without
+error bars.
 """
-function read_points(file::AbstractString)
-    data = readdlm(joinpath(BENCH_DIR, file), ',')
+function read_points(file::AbstractString; dir::AbstractString = BENCH_DIR)
+    path = isabspath(file) ? file : joinpath(dir, file)
+    data = readdlm(path, ',')
     size(data, 1) < 2 && return empty_points()
     names = String.(data[1, :])
     legacy = names == LEGACY_CSV_COLUMNS
@@ -92,6 +111,8 @@ function read_points(file::AbstractString)
             "expected $(CSV_COLUMNS). Regenerate the measurements."
     )
     rows = data[2:end, :]
+    particles_vec = Int.(Float64.(rows[:, 7]))
+    steps_vec = Int.(Float64.(rows[:, 8]))
     median_s = Float64.(rows[:, 9])
     min_s = legacy ? median_s : Float64.(rows[:, 10])
     max_s = legacy ? median_s : Float64.(rows[:, 11])
@@ -102,8 +123,10 @@ function read_points(file::AbstractString)
         workers = Int.(Float64.(rows[:, 4])),
         threads_per_worker = Int.(Float64.(rows[:, 5])),
         ensemble_alg = String.(rows[:, 6]),
-        particles = Int(Float64(rows[1, 7])),
-        steps = Int(Float64(rows[1, 8])),
+        particles = particles_vec[1],
+        particles_vec = particles_vec,
+        steps = steps_vec[1],
+        steps_vec = steps_vec,
         median_s = median_s,
         min_s = min_s,
         max_s = max_s,
@@ -118,7 +141,9 @@ empty_points() = (
     threads_per_worker = Int[],
     ensemble_alg = String[],
     particles = 0,
+    particles_vec = Int[],
     steps = 0,
+    steps_vec = Int[],
     median_s = Float64[],
     min_s = Float64[],
     max_s = Float64[],
@@ -175,9 +200,10 @@ log2 x-axis, the node sweep stays linear.
 """
 function plot_mode(
         mode::Symbol;
-        file = INPUT_FILES[mode], out_path = OUTPUT_FILES[mode], machine = DEFAULT_MACHINE
+        file = INPUT_FILES[mode], out_path = OUTPUT_FILES[mode],
+        machine = DEFAULT_MACHINE, dir = BENCH_DIR
     )
-    data = read_points(file)
+    data = read_points(file; dir)
     isempty(data.count) && error("$file holds no measurements.")
     title = mode_title(mode)
     log_x = mode != :multinode
@@ -228,14 +254,17 @@ A dashed line shows ideal scaling at the measured single-core rate for compariso
 - `out_path`: file to save the figure to.
 - `machine`: machine name shown in the title.
 """
-function plot_cpu(; out_path = OUTPUT_FILES[:cpu], machine = DEFAULT_MACHINE)
-    for (key, f) in INPUT_FILES
-        isfile(joinpath(BENCH_DIR, f)) ||
-            error("$(f) is missing; run `run_scaling.jl $(key)` first.")
+function plot_cpu(;
+        out_path = OUTPUT_FILES[:cpu], machine = DEFAULT_MACHINE, dir = BENCH_DIR
+    )
+    for key in (:threads, :distributed, :multinode)
+        f = INPUT_FILES[key]
+        isfile(joinpath(dir, f)) ||
+            error("$(f) is missing in $(dir); run `run_scaling.jl $(key)` first.")
     end
-    threads = read_points(INPUT_FILES[:threads])
-    dist = read_points(INPUT_FILES[:distributed])
-    multi = read_points(INPUT_FILES[:multinode])
+    threads = read_points(INPUT_FILES[:threads]; dir)
+    dist = read_points(INPUT_FILES[:distributed]; dir)
+    multi = read_points(INPUT_FILES[:multinode]; dir)
     isempty(threads.count) && error("threads_scaling.csv holds no measurements.")
     isempty(dist.count) && error("distributed_scaling.csv holds no measurements.")
     isempty(multi.count) && error("multinode_scaling.csv holds no measurements.")
@@ -296,13 +325,14 @@ function parse_gpu_number(s::AbstractString)
     return m === nothing ? NaN : parse(Float64, m.match)
 end
 
-function read_gpu_benchmark(file::AbstractString)
-    filepath = isabspath(file) ? file : joinpath(BENCH_DIR, file)
+function read_gpu_benchmark(file::AbstractString; dir::AbstractString = BENCH_DIR)
+    filepath = isabspath(file) ? file : joinpath(dir, file)
     lines = readlines(filepath)
 
     gpu_device = "NVIDIA A100-SXM4-40GB"
     cpu_threads = "128"
-    for line in lines[1:min(10, length(lines))]
+    for line in lines
+        occursin("[1] Analytical", line) && break
         if occursin("GPU Device:", line)
             gpu_device = strip(split(line, ":"; limit = 2)[2])
         elseif occursin("CPU Threads:", line)
@@ -424,9 +454,10 @@ Plot GPU pusher throughput on uniform and 3D grid fields against particle count.
 - `machine`: machine name shown in the title.
 """
 function plot_gpu(;
-        file = INPUT_FILES[:gpu], out_path = OUTPUT_FILES[:gpu], machine = DEFAULT_MACHINE
+        file = INPUT_FILES[:gpu], out_path = OUTPUT_FILES[:gpu],
+        machine = DEFAULT_MACHINE, dir = BENCH_DIR
     )
-    data = read_gpu_benchmark(file)
+    data = read_gpu_benchmark(file; dir)
     fig = Figure(; size = (1000, 450), fontsize = 18)
 
     a = data.analytical
@@ -551,22 +582,531 @@ function plot_gpu(;
     return out_path
 end
 
+function format_commas(n::Integer)
+    s = string(abs(n))
+    chunks = String[]
+    i = length(s)
+    while i > 0
+        lo = max(1, i - 2)
+        pushfirst!(chunks, s[lo:i])
+        i = lo - 1
+    end
+    return (n < 0 ? "-" : "") * join(chunks, ",")
+end
+
+function format_particles(n::Integer)
+    if n >= (1 << 18) && ispow2(n)
+        k = trailing_zeros(n)
+        sup = replace(
+            string(k),
+            '0' => '⁰', '1' => '¹', '2' => '²', '3' => '³', '4' => '⁴',
+            '5' => '⁵', '6' => '⁶', '7' => '⁷', '8' => '⁸', '9' => '⁹',
+        )
+        return "2$sup"
+    end
+    return format_commas(n)
+end
+
+function _select_alg(data, alg::AbstractString)
+    sel = data.ensemble_alg .== alg
+    any(sel) || error("Algorithm '$alg' not found in dataset.")
+    return (
+        count = data.count[sel],
+        threads_per_worker = data.threads_per_worker[sel],
+        particles = data.particles_vec[sel][1],
+        particles_vec = data.particles_vec[sel],
+        steps = data.steps_vec[sel][1],
+        steps_vec = data.steps_vec[sel],
+        median_s = data.median_s[sel],
+        min_s = data.min_s[sel],
+        max_s = data.max_s[sel],
+    )
+end
+
+function _panel_note!(ax, text_str::AbstractString)
+    return text!(
+        ax, 0.96, 0.06;
+        text = text_str, space = :relative,
+        align = (:right, :bottom), fontsize = 14, color = :gray15
+    )
+end
+
+function _read_required(key::Symbol, dir::AbstractString, hint::AbstractString)
+    f = INPUT_FILES[key]
+    path = joinpath(dir, f)
+    isfile(path) || error("$f is missing in $dir; run `$hint` first.")
+    data = read_points(f; dir)
+    isempty(data.count) && error("$f holds no measurements.")
+    return data
+end
+
+"""
+    plot_overview(; dir = BENCH_DIR, out_path = OUTPUT_FILES[:overview],
+                  machine = DEFAULT_MACHINE)
+
+Render the 6-panel strong (top) and weak (bottom) scaling overview across single-node CPU,
+multi-node CPU, and single-node multi-GPU measurements (`scaling_overview.png`).
+"""
+function plot_overview(;
+        dir = BENCH_DIR, out_path = OUTPUT_FILES[:overview], machine = DEFAULT_MACHINE
+    )
+    threads = _read_required(:threads, dir, "run_scaling.jl threads")
+    dist = _read_required(:distributed, dir, "run_scaling.jl distributed")
+    multi_raw = _read_required(:multinode, dir, "run_scaling.jl multinode")
+    multi = _select_alg(multi_raw, "SplitThreads")
+    mgpu = _read_required(:multigpu, dir, "run_scaling.jl multigpu")
+
+    threads_w = _read_required(:threads_weak, dir, "run_scaling.jl threads-weak")
+    multi_w_raw = _read_required(:multinode_weak, dir, "run_scaling.jl multinode-weak")
+    multi_w = _select_alg(multi_w_raw, "SplitThreads")
+    mgpu_w = _read_required(:multigpu_weak, dir, "run_scaling.jl multigpu-weak")
+
+    c_thr = colorant"#1f77b4"
+    c_dst = colorant"#e6550d"
+    c_spl = colorant"#1b9e77"
+    c_gpu = colorant"#e69f00"
+
+    fig = Figure(; size = (1280, 760), fontsize = 15, figure_padding = (14, 18, 14, 14))
+    grid = fig[2, 1] = GridLayout()
+
+    # --- Top row: strong scaling ---
+    ax_a = Axis(
+        grid[1, 1];
+        xscale = log2, yscale = log2,
+        title = "(a) Cores, single CPU node",
+        subtitle = "strong · $(format_particles(threads.particles)) particles",
+        xlabel = "cores", ylabel = "speedup T₁ / Tₙ",
+        xticks = threads.count, yticks = threads.count,
+        titlesize = 16, subtitlesize = 14, subtitlecolor = :gray35,
+    )
+    s_thr = threads.median_s[1] ./ threads.median_s
+    s_dst = dist.median_s[1] ./ dist.median_s
+    ideal_a = Float64.([minimum(threads.count), maximum(threads.count)])
+    lines!(ax_a, ideal_a, ideal_a; color = :gray50, linestyle = :dot, linewidth = 2)
+    scatterlines!(
+        ax_a, threads.count, s_thr;
+        color = c_thr, marker = :circle, markersize = 10, linewidth = 2.6
+    )
+    with_errorbars!(
+        ax_a, threads.count, s_thr,
+        threads.median_s[1] ./ threads.max_s, threads.median_s[1] ./ threads.min_s
+    )
+    scatterlines!(
+        ax_a, dist.count, s_dst;
+        color = c_dst, marker = :rect, markersize = 9, linewidth = 2.6
+    )
+    with_errorbars!(
+        ax_a, dist.count, s_dst,
+        dist.median_s[1] ./ dist.max_s, dist.median_s[1] ./ dist.min_s
+    )
+    max_c = threads.count[end]
+    _panel_note!(
+        ax_a,
+        @sprintf(
+            "at %d cores\nThreads %.1f× (%.0f%%)\nDistributed %.1f× (%.0f%%)",
+            max_c, s_thr[end], 100 * s_thr[end] / max_c,
+            s_dst[end], 100 * s_dst[end] / dist.count[end]
+        )
+    )
+
+    tpw = multi.threads_per_worker[1]
+    ax_b = Axis(
+        grid[1, 2];
+        xscale = log2, yscale = log2,
+        title = "(b) CPU nodes, $(tpw) cores each",
+        subtitle = "strong · $(format_particles(multi.particles)) particles",
+        xlabel = "nodes",
+        xticks = multi.count, yticks = multi.count,
+        titlesize = 16, subtitlesize = 14, subtitlecolor = :gray35,
+    )
+    s_mul = multi.median_s[1] ./ multi.median_s
+    ideal_b = Float64.([minimum(multi.count), maximum(multi.count)])
+    lines!(ax_b, ideal_b, ideal_b; color = :gray50, linestyle = :dot, linewidth = 2)
+    scatterlines!(
+        ax_b, multi.count, s_mul;
+        color = c_spl, marker = :diamond, markersize = 10, linewidth = 2.6
+    )
+    with_errorbars!(
+        ax_b, multi.count, s_mul,
+        multi.median_s[1] ./ multi.max_s, multi.median_s[1] ./ multi.min_s
+    )
+    _panel_note!(
+        ax_b,
+        @sprintf(
+            "at %d nodes\n%.1f× (%.0f%%)",
+            multi.count[end], s_mul[end], 100 * s_mul[end] / multi.count[end]
+        )
+    )
+
+    ax_c = Axis(
+        grid[1, 3];
+        xscale = log2, yscale = log2,
+        title = "(c) A100 GPUs, single node",
+        subtitle = "strong · $(format_particles(mgpu.particles)) particles",
+        xlabel = "GPUs",
+        xticks = mgpu.count, yticks = mgpu.count,
+        titlesize = 16, subtitlesize = 14, subtitlecolor = :gray35,
+    )
+    s_gpu = mgpu.median_s[1] ./ mgpu.median_s
+    ideal_c = Float64.([minimum(mgpu.count), maximum(mgpu.count)])
+    lines!(ax_c, ideal_c, ideal_c; color = :gray50, linestyle = :dot, linewidth = 2)
+    scatterlines!(
+        ax_c, mgpu.count, s_gpu;
+        color = c_gpu, marker = :utriangle, markersize = 11, linewidth = 2.6
+    )
+    with_errorbars!(
+        ax_c, mgpu.count, s_gpu,
+        mgpu.median_s[1] ./ mgpu.max_s, mgpu.median_s[1] ./ mgpu.min_s
+    )
+    _panel_note!(
+        ax_c,
+        @sprintf(
+            "at %d GPUs\n%.1f× (%.0f%%)",
+            mgpu.count[end], s_gpu[end], 100 * s_gpu[end] / mgpu.count[end]
+        )
+    )
+
+    # --- Bottom row: weak scaling efficiency T_1 / T_n ---
+    ppc = round(Int, threads_w.particles_vec[1] / threads_w.count[1])
+    ax_d = Axis(
+        grid[2, 1];
+        xscale = log2,
+        title = "(d) Cores, single CPU node",
+        subtitle = "weak · $(format_particles(ppc)) particles per core",
+        xlabel = "cores", ylabel = "weak-scaling efficiency T₁ / Tₙ",
+        xticks = threads_w.count, yticks = [0.25, 0.5, 0.75, 1.0],
+        titlesize = 16, subtitlesize = 14, subtitlecolor = :gray35,
+    )
+    e_thr = threads_w.median_s[1] ./ threads_w.median_s
+    hlines!(ax_d, [1.0]; color = :gray50, linestyle = :dot, linewidth = 2)
+    scatterlines!(
+        ax_d, threads_w.count, e_thr;
+        color = c_thr, marker = :circle, markersize = 10, linewidth = 2.6
+    )
+    with_errorbars!(
+        ax_d, threads_w.count, e_thr,
+        threads_w.median_s[1] ./ threads_w.max_s, threads_w.median_s[1] ./ threads_w.min_s
+    )
+    ylims!(ax_d, 0.0, 1.12)
+    _panel_note!(
+        ax_d,
+        @sprintf("at %d cores\nefficiency %.0f%%", threads_w.count[end], 100 * e_thr[end])
+    )
+
+    ppn = round(Int, multi_w.particles_vec[1] / multi_w.count[1])
+    ax_e = Axis(
+        grid[2, 2];
+        xscale = log2,
+        title = "(e) CPU nodes, $(multi_w.threads_per_worker[1]) cores each",
+        subtitle = "weak · $(format_particles(ppn)) particles per node",
+        xlabel = "nodes",
+        xticks = multi_w.count, yticks = [0.25, 0.5, 0.75, 1.0],
+        titlesize = 16, subtitlesize = 14, subtitlecolor = :gray35,
+    )
+    e_mul = multi_w.median_s[1] ./ multi_w.median_s
+    hlines!(ax_e, [1.0]; color = :gray50, linestyle = :dot, linewidth = 2)
+    scatterlines!(
+        ax_e, multi_w.count, e_mul;
+        color = c_spl, marker = :diamond, markersize = 10, linewidth = 2.6
+    )
+    with_errorbars!(
+        ax_e, multi_w.count, e_mul,
+        multi_w.median_s[1] ./ multi_w.max_s, multi_w.median_s[1] ./ multi_w.min_s
+    )
+    ylims!(ax_e, 0.0, 1.12)
+    _panel_note!(
+        ax_e,
+        @sprintf("at %d nodes\nefficiency %.0f%%", multi_w.count[end], 100 * e_mul[end])
+    )
+
+    ppg = round(Int, mgpu_w.particles_vec[1] / mgpu_w.count[1])
+    ax_f = Axis(
+        grid[2, 3];
+        xscale = log2,
+        title = "(f) A100 GPUs, single node",
+        subtitle = "weak · $(format_particles(ppg)) particles per GPU",
+        xlabel = "GPUs",
+        xticks = mgpu_w.count, yticks = [0.25, 0.5, 0.75, 1.0],
+        titlesize = 16, subtitlesize = 14, subtitlecolor = :gray35,
+    )
+    e_gpu = mgpu_w.median_s[1] ./ mgpu_w.median_s
+    hlines!(ax_f, [1.0]; color = :gray50, linestyle = :dot, linewidth = 2)
+    scatterlines!(
+        ax_f, mgpu_w.count, e_gpu;
+        color = c_gpu, marker = :utriangle, markersize = 11, linewidth = 2.6
+    )
+    with_errorbars!(
+        ax_f, mgpu_w.count, e_gpu,
+        mgpu_w.median_s[1] ./ mgpu_w.max_s, mgpu_w.median_s[1] ./ mgpu_w.min_s
+    )
+    ylims!(ax_f, 0.0, 1.12)
+    _panel_note!(
+        ax_f,
+        @sprintf("at %d GPUs\nefficiency %.0f%%", mgpu_w.count[end], 100 * e_gpu[end])
+    )
+
+    leg_elems = [
+        [
+            LineElement(; color = c_thr, linewidth = 2.6),
+            MarkerElement(; color = c_thr, marker = :circle, markersize = 10),
+        ],
+        [
+            LineElement(; color = c_dst, linewidth = 2.6),
+            MarkerElement(; color = c_dst, marker = :rect, markersize = 9),
+        ],
+        [
+            LineElement(; color = c_spl, linewidth = 2.6),
+            MarkerElement(; color = c_spl, marker = :diamond, markersize = 10),
+        ],
+        [
+            LineElement(; color = c_gpu, linewidth = 2.6),
+            MarkerElement(; color = c_gpu, marker = :utriangle, markersize = 11),
+        ],
+        LineElement(; color = :gray50, linestyle = :dot, linewidth = 2),
+    ]
+    leg_labels = [
+        "EnsembleThreads", "EnsembleDistributed", "EnsembleSplitThreads",
+        "native kernel, CUDA", "ideal",
+    ]
+    Legend(
+        fig[1, 1], leg_elems, leg_labels;
+        orientation = :horizontal, framevisible = false, labelsize = 15, colgap = 20
+    )
+    rowgap!(fig.layout, 8)
+    colgap!(grid, 22)
+    rowgap!(grid, 26)
+
+    mkpath(dirname(out_path))
+    save(out_path, fig; px_per_unit = 3)
+    println("Scaling overview plot saved to: ", out_path)
+    return out_path
+end
+
+function _row_throughput(data, idx::Int)
+    return data.particles_vec[idx] * data.steps_vec[idx] / (data.median_s[idx] * 1.0e6)
+end
+
+"""
+    plot_ladder(; dir = BENCH_DIR, out_path = OUTPUT_FILES[:ladder],
+                machine = DEFAULT_MACHINE)
+
+Render the horizontal throughput ladder comparing single-core serial, single-node CPU,
+multi-node CPU, KernelAbstractions CPU, single-GPU, and multi-GPU runs
+(`throughput_ladder.png`).
+"""
+function plot_ladder(;
+        dir = BENCH_DIR, out_path = OUTPUT_FILES[:ladder], machine = DEFAULT_MACHINE
+    )
+    threads = _read_required(:threads, dir, "run_scaling.jl threads")
+    dist = _read_required(:distributed, dir, "run_scaling.jl distributed")
+    multi_raw = _read_required(:multinode, dir, "run_scaling.jl multinode")
+    multi = _select_alg(multi_raw, "SplitThreads")
+    mgpu = _read_required(:multigpu, dir, "run_scaling.jl multigpu")
+    ladder = _read_required(:ladder, dir, "run_scaling.jl ladder")
+
+    c_thr = colorant"#1f77b4"
+    c_dst = colorant"#e6550d"
+    c_spl = colorant"#1b9e77"
+    c_ka = colorant"#e377c2"
+    c_gpu = colorant"#e69f00"
+
+    bars = NamedTuple{
+        (:label, :tp, :color, :is_gpu), Tuple{String, Float64, typeof(c_thr), Bool},
+    }[]
+    base_tp = _row_throughput(threads, 1)
+
+    push!(
+        bars,
+        (;
+            label = "Serial, 1 core · $(format_particles(threads.particles_vec[1]))",
+            tp = base_tp, color = c_thr, is_gpu = false,
+        ),
+    )
+    n_dst_str = format_particles(dist.particles_vec[end])
+    push!(
+        bars,
+        (;
+            label = "EnsembleDistributed, $(dist.count[end]) workers · $(n_dst_str)",
+            tp = _row_throughput(dist, length(dist.count)), color = c_dst, is_gpu = false,
+        ),
+    )
+    n_thr_str = format_particles(threads.particles_vec[end])
+    push!(
+        bars,
+        (;
+            label = "EnsembleThreads, $(threads.count[end]) threads · $(n_thr_str)",
+            tp = _row_throughput(threads, length(threads.count)), color = c_thr,
+            is_gpu = false,
+        ),
+    )
+
+    # Extra single-node CPU rows from throughput_ladder.csv
+    idx_thr_lg = findfirst(==("Threads"), ladder.ensemble_alg)
+    if idx_thr_lg !== nothing
+        n_lg = format_particles(ladder.particles_vec[idx_thr_lg])
+        push!(
+            bars,
+            (;
+                label = "EnsembleThreads, $(ladder.count[idx_thr_lg]) threads · $(n_lg)",
+                tp = _row_throughput(ladder, idx_thr_lg), color = c_thr, is_gpu = false,
+            ),
+        )
+    end
+
+    n_mul1 = format_particles(multi.particles_vec[1])
+    push!(
+        bars,
+        (;
+            label = "EnsembleSplitThreads, 1 node · $(n_mul1)",
+            tp = _row_throughput(multi, 1), color = c_spl, is_gpu = false,
+        ),
+    )
+    n_muln = format_particles(multi.particles_vec[end])
+    push!(
+        bars,
+        (;
+            label = "EnsembleSplitThreads, $(multi.count[end]) nodes · $(n_muln)",
+            tp = _row_throughput(multi, length(multi.count)), color = c_spl, is_gpu = false,
+        ),
+    )
+
+    idx_ka = findfirst(==("KernelCPURaw"), ladder.ensemble_alg)
+    if idx_ka !== nothing
+        n_ka = format_particles(ladder.particles_vec[idx_ka])
+        push!(
+            bars,
+            (;
+                label = "Native kernel, CPU backend, $(ladder.count[idx_ka]) threads · " *
+                    "$(n_ka)",
+                tp = _row_throughput(ladder, idx_ka), color = c_ka, is_gpu = false,
+            ),
+        )
+    end
+
+    # GPU rows from throughput_ladder.csv and multigpu_scaling.csv
+    idx_g_sol = findfirst(
+        a -> startswith(a, "Kernel") && a != "KernelCPURaw" && !endswith(a, "Raw"),
+        ladder.ensemble_alg
+    )
+    if idx_g_sol !== nothing
+        n_gs = format_particles(ladder.particles_vec[idx_g_sol])
+        push!(
+            bars,
+            (;
+                label = "1 GPU, ODESolution output · $(n_gs)",
+                tp = _row_throughput(ladder, idx_g_sol), color = c_gpu, is_gpu = true,
+            ),
+        )
+    end
+
+    idx_g_raw = findfirst(
+        a -> startswith(a, "Kernel") && a != "KernelCPURaw" && endswith(a, "Raw"),
+        ladder.ensemble_alg
+    )
+    if idx_g_raw !== nothing
+        n_gr = format_particles(ladder.particles_vec[idx_g_raw])
+        push!(
+            bars,
+            (;
+                label = "1 GPU, raw output · $(n_gr)",
+                tp = _row_throughput(ladder, idx_g_raw), color = c_gpu, is_gpu = true,
+            ),
+        )
+    end
+
+    push!(
+        bars,
+        (;
+            label = "1 GPU, raw output · $(format_particles(mgpu.particles_vec[1]))",
+            tp = _row_throughput(mgpu, 1), color = c_gpu, is_gpu = true,
+        ),
+    )
+    if length(mgpu.count) > 1
+        n_mgn = format_particles(mgpu.particles_vec[end])
+        push!(
+            bars,
+            (;
+                label = "$(mgpu.count[end]) GPUs (1 node), raw output · $(n_mgn)",
+                tp = _row_throughput(mgpu, length(mgpu.count)),
+                color = c_gpu, is_gpu = true,
+            ),
+        )
+    end
+
+    n = length(bars)
+    ys = collect(n:-1:1)
+    tps = [b.tp for b in bars]
+    labels = [b.label for b in bars]
+    colors = [b.color for b in bars]
+
+    fig = Figure(; size = (1180, 520), fontsize = 15, figure_padding = (16, 28, 16, 16))
+    ax = Axis(
+        fig[1, 1];
+        xscale = log10,
+        xlabel = "Throughput, million particle-steps per second " *
+            "(log scale; label: value · speedup over 1-core serial)",
+        yticks = (ys, labels),
+        xticks = [1.0e2, 1.0e4, 1.0e6],
+        xgridvisible = true, ygridvisible = false,
+        topspinevisible = false, rightspinevisible = false, leftspinevisible = false,
+        yticksvisible = false,
+    )
+
+    x_lo = minimum(tps) * 0.5
+    barplot!(ax, ys, tps; direction = :x, fillto = x_lo, color = colors, gap = 0.28)
+    for (y, tp) in zip(ys, tps)
+        sp = tp / base_tp
+        sp_str = sp >= 100 ? format_commas(round(Int, sp)) : @sprintf("%.1f", sp)
+        tp_str = tp >= 100 ? format_commas(round(Int, tp)) : @sprintf("%.1f", tp)
+        text!(
+            ax, tp * 1.18, y;
+            text = "$(tp_str) · $(sp_str)×", align = (:left, :center), fontsize = 14
+        )
+    end
+
+    first_gpu = findfirst(b -> b.is_gpu, bars)
+    if first_gpu !== nothing && first_gpu > 1
+        hlines!(ax, [n - first_gpu + 1.5]; color = :gray70, linewidth = 1.2)
+    end
+
+    xlims!(ax, x_lo, maximum(tps) * 35.0)
+    ylims!(ax, 0.3, n + 0.7)
+
+    mkpath(dirname(out_path))
+    save(out_path, fig; px_per_unit = 3)
+    println("Throughput ladder plot saved to: ", out_path)
+    return out_path
+end
+
+function plot_paper(; dir = BENCH_DIR, machine = DEFAULT_MACHINE)
+    plot_overview(; dir, out_path = OUTPUT_FILES[:overview], machine)
+    plot_ladder(; dir, out_path = OUTPUT_FILES[:ladder], machine)
+    plot_gpu(; dir, out_path = OUTPUT_FILES[:paper_gpu], machine)
+    return PAPER_FIG_DIR
+end
+
 const PLOT_METHODS = Dict(
     :threads => plot_threads,
     :distributed => plot_distributed,
     :multinode => plot_multinode,
     :cpu => plot_cpu,
     :gpu => plot_gpu,
+    :overview => plot_overview,
+    :ladder => plot_ladder,
+    :paper => plot_paper,
 )
 
-const METHOD_NAMES = ["cpu", "threads", "distributed", "multinode", "gpu"]
+const DOCS_METHOD_NAMES = ["cpu", "threads", "distributed", "multinode", "gpu"]
+const METHOD_NAMES = vcat(DOCS_METHOD_NAMES, ["overview", "ladder", "paper"])
 
 """
     plot_scaling(method::Symbol; kwargs...)
 
 Draw one of the scaling figures, forwarding keyword arguments to its plotting function.
-Use `:cpu` for CPU core scaling, `:gpu` for GPU pusher scaling, or `:threads`,
-`:distributed` and `:multinode` for a single ensemble mode.
+Use `:cpu` for CPU core scaling, `:gpu` for GPU pusher scaling, `:overview` for the
+6-panel strong/weak scaling overview, `:ladder` for the throughput ladder, `:paper` for
+all manuscript scaling figures, or `:threads`, `:distributed` and `:multinode` for a
+single ensemble mode.
 """
 function plot_scaling(method::Symbol; kwargs...)
     plot = get(PLOT_METHODS, method) do
@@ -587,6 +1127,8 @@ function parse_args(args)
             options[:out_path] = split(arg, "="; limit = 2)[2]
         elseif startswith(arg, "--file=")
             options[:file] = split(arg, "="; limit = 2)[2]
+        elseif startswith(arg, "--dir=")
+            options[:dir] = split(arg, "="; limit = 2)[2]
         elseif startswith(arg, "--machine=")
             options[:machine] = split(arg, "="; limit = 2)[2]
         else
@@ -601,7 +1143,7 @@ function parse_args(args)
             error("--out is ambiguous for `all`; plot one method at a time.")
         haskey(options, :file) &&
             error("--file is ambiguous for `all`; plot one method at a time.")
-        methods = Symbol.(METHOD_NAMES)
+        methods = Symbol.(DOCS_METHOD_NAMES)
     end
     return methods, options
 end

@@ -1,10 +1,10 @@
 # Performance Comparison: Boris CPU Serial vs CPU Threads vs GPU/KernelAbstractions
 #
 # Run locally with:
-#   julia --project=test -t auto benchmark/compare_boris_backends.jl
+#   julia --project=benchmark -t auto benchmark/compare_boris_backends.jl
 #
 # If you have an NVIDIA/AMD/Apple GPU, pass the backend name (e.g. CUDA, AMDGPU, Metal):
-#   julia --project=test -t auto benchmark/compare_boris_backends.jl CUDA
+#   julia --project=benchmark -t auto benchmark/compare_boris_backends.jl CUDA
 
 using TestParticle
 using BorisPushers
@@ -541,12 +541,30 @@ function print_speedup_table(ylabel, row_names, col_names, values, baselines)
     return nothing
 end
 
+function gpu_backend_version(gpu_name::AbstractString)
+    gpu_name == "None" && return nothing
+    pkg = Symbol(gpu_name)
+    isdefined(Main, pkg) || return nothing
+    return pkgversion(getfield(Main, pkg))
+end
+
 function main()
     println("="^88)
     println("Boris Pusher Benchmark: CPU Serial vs CPU Threads vs GPU Backends")
     gpu_name, _ = detect_gpu_backend()
+    println("Julia:       ", VERSION)
+    println(
+        "Packages:    TestParticle v", pkgversion(TestParticle),
+        ", BorisPushers v", pkgversion(BorisPushers),
+        ", KernelAbstractions v", pkgversion(KA)
+    )
     println("CPU Threads: ", Threads.nthreads())
-    println("GPU Backend: ", gpu_name)
+    gpu_ver = gpu_backend_version(gpu_name)
+    if gpu_ver !== nothing
+        println("GPU Backend: ", gpu_name, " v", gpu_ver)
+    else
+        println("GPU Backend: ", gpu_name)
+    end
     if gpu_name != "None"
         println("GPU Device:  ", gpu_device_name())
     end
@@ -870,9 +888,11 @@ function main()
     println("\n" * "="^88)
     println("Tips:")
     println(" - To run on GPUs (e.g. CUDA, AMDGPU, Metal):")
-    println("     julia --project=test -t auto benchmark/compare_boris_backends.jl CUDA")
+    println(
+        "     julia --project=benchmark -t auto benchmark/compare_boris_backends.jl CUDA"
+    )
     println(" - To run with multiple CPU threads:")
-    println("     julia --project=test -t auto benchmark/compare_boris_backends.jl")
+    println("     julia --project=benchmark -t auto benchmark/compare_boris_backends.jl")
     println(" - Sections [1] and [2] report the default API first, then repeat the")
     println("   EnsembleKernel paths with a bulk `u0` matrix and `raw_output = true`.")
     println(" - Thread, distributed and multi-node scaling live in run_scaling.jl")

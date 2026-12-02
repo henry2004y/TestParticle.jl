@@ -9,18 +9,22 @@
 #SBATCH --time=01:00:00
 #SBATCH --qos=regular
 
-# Batch wrapper for the three scaling modes. The first argument is the mode, the rest
+# Batch wrapper for the CPU scaling modes. The first argument is the mode, the rest
 # are the counts to sweep:
 #
 #   sbatch submit_slurm.sh threads
+#   sbatch submit_slurm.sh threads-weak
 #   sbatch submit_slurm.sh distributed 1 2 4 8 16 32 64 128
 #   sbatch --nodes=4 submit_slurm.sh multinode
+#   sbatch --nodes=4 submit_slurm.sh multinode-weak
+#   sbatch submit_slurm.sh ladder
 #
-# `threads` and `distributed` run their whole sweep inside this single job, so they want
-# one node. `multinode` measures one node count, so pass `--nodes=N` and keep
-# --ntasks-per-node at 1, which is what yields one worker per node. Submit the node counts
-# you want and then merge them with `julia run_scaling.jl collect`, or let the driver do
-# both by running `run_scaling.jl multinode 1 2 4 8` on a login node.
+# `threads`, `threads-weak`, `distributed`, and `ladder` run their whole sweep inside
+# this single job, so they want one node. `multinode` and `multinode-weak` measure one
+# node count, so pass `--nodes=N` and keep --ntasks-per-node at 1, which is what yields
+# one worker per node. Submit the node counts you want and then merge them with
+# `julia --project=benchmark run_scaling.jl collect`, or let the driver do both by
+# running `run_scaling.jl multinode 1 2 4 8` (or `multinode-weak`) on a login node.
 #
 # The defaults size a single node job: the one hour covers a full sweep at the default
 # problem size (about 35 minutes). Add `--account=<project>` if your cluster requires
@@ -46,7 +50,7 @@
 export JULIA_NUM_THREADS=1
 
 if [ $# -eq 0 ]; then
-    echo "Usage: sbatch submit_slurm.sh <threads|distributed|multinode> [counts...]" >&2
+    echo "Usage: sbatch submit_slurm.sh <threads|threads-weak|distributed|multinode|multinode-weak|ladder> [counts...]" >&2
     exit 2
 fi
 
