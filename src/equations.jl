@@ -4,14 +4,16 @@ get_x(u) = @inbounds SA[u[1], u[2], u[3]]
 get_v(u) = @inbounds SA[u[4], u[5], u[6]]
 
 @inline function get_dv(v::AbstractVector{T}, x, p, t) where {T <: AbstractFloat}
-    E = _eval_field(T, p.E, x, t)
-    B = _eval_field(T, p.B, x, t)
+    E, B = _eval_EB(T, p.E, p.B, x, t)
     F = _eval_field(T, p.F, x, t)
 
     return SVector{3, T}(T(p.q2m) * (v × B + E) + F / T(p.m))
 end
 
-@inline get_dv(v, x, p, t) = p.q2m * (v × p.B(x, t) + p.E(x, t)) + p.F(x, t) / p.m
+@inline function get_dv(v, x, p, t)
+    E, B = _eval_EB(p.E, p.B, x, t)
+    return p.q2m * (v × B + E) + p.F(x, t) / p.m
+end
 
 """
     get_dx!(dx, v, x, p, t)

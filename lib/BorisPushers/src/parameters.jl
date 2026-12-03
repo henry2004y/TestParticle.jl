@@ -27,10 +27,13 @@ struct CachedFields{Q, E, B, R, T, C}
     c::C
 end
 
+@inline eval_fields(Efunc, Bfunc, r, t) = (Efunc(r, t), Bfunc(r, t))
+
 @inline function _node_fields(p, r, t)
     T = eltype(r)
-    E = SVector{3, T}(p.E(r, t))
-    B = SVector{3, T}(p.B(r, t))
+    E_raw, B_raw = eval_fields(p.E, p.B, r, t)
+    E = SVector{3, T}(E_raw)
+    B = SVector{3, T}(B_raw)
     return CachedFields(p.q2m, Returns(E), Returns(B), r, t, _speed_of_light(p))
 end
 

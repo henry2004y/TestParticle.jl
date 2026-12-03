@@ -8,8 +8,8 @@ Equations for tracing the guiding center using the ExB drift and parallel veloci
 function trace_gc_exb!(dx, x, p, t)
     # TODO: support external forces
     v = get_v(p.sol(t))
-    E = p.E(x, t)
     B = p.B(x, t)
+    E = _eval_E_with_B(p.E, p.B, B, x, t)
 
     Bmag = norm(B)
     b = B / Bmag
@@ -74,8 +74,9 @@ function trace_gc_drifts!(dx, x, p, t)
     # TODO: support external forces
     (; q2m, sol) = p
     v = get_v(sol(t))
-    E = p.E(x, t)
-    (; ∇B, κ, b̂, Bmag) = get_magnetic_properties(x, t, p.B)
+    mp = get_magnetic_properties(x, t, p.B)
+    (; ∇B, κ, b̂, Bmag) = mp
+    E = _eval_E_with_B(p.E, p.B, mp.B, x, t)
 
     v_par_val = v ⋅ b̂
     v_par = v_par_val * b̂
@@ -105,8 +106,8 @@ end
     X = get_x(y)
     μ = y[5]
 
-    E = p.E(X, t)
     B, JB = _get_B_jacobian(X, t, p.B)
+    E = _eval_E_with_B(p.E, p.B, B, X, t)
     Bmag = norm(B)
     if iszero(Bmag)
         return zero(SVector{5, eltype(B)})

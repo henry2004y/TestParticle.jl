@@ -394,8 +394,10 @@ function get_fields(sol::AbstractODESolution)
     p = sol.prob.p
     Efunc, Bfunc = p.E, p.B
 
-    E = map((u, t) -> SVector{3, eltype(u)}(Efunc(get_x(u), t)), sol.u, sol.t)
     B = map((u, t) -> SVector{3, eltype(u)}(Bfunc(get_x(u), t)), sol.u, sol.t)
+    E = map(sol.u, sol.t, B) do u, t, b
+        return SVector{3, eltype(u)}(_eval_E_with_B(Efunc, Bfunc, b, get_x(u), t))
+    end
 
     return E, B
 end

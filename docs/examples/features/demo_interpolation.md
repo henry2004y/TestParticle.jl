@@ -322,9 +322,44 @@ The device grids implement a subset of the host interpolators: linear interpolat
 `FillExtrap`, `ClampExtrap`, `WrapExtrap` and an inclusive `PeriodicBC`. Moving any other
 interpolator to a device throws an `ArgumentError`.
 
+## Ideal-MHD fields and avoiding spurious parallel electric fields
+
+In ideal MHD, Ohm's law enforces ``\mathbf{E} = -\mathbf{V} \times \mathbf{B}``, so
+``\mathbf{E} \cdot \mathbf{B} = 0`` identically. However, interpolating precomputed grid
+arrays of `E` and `B` independently breaks this orthogonality inside cells and between
+time snapshots, creating a spurious parallel electric field ``E_\parallel \neq 0`` that
+accelerates test particles along ``\mathbf{B}`` and shifts magnetic mirror points.
+
+- **When fluid velocity `V` is available:** interpolate `V` and `B` separately and evaluate
+  `x -> -(V(x) × B(x))` (or `(x, t) -> -(V(x, t) × B(x, t))`) pointwise after
+  interpolation, as shown in [Cosmic Ray Propagation](@ref Cosmic-Ray).
+- **When only precomputed `E` and `B` grids are available:** wrap `E` with
+  [`TestParticle.PerpField`](@ref) to project out the interpolation-induced ``E_\parallel``
+  at evaluation time. When passed alongside the same `B` to `prepare`, solvers evaluate `B`
+  only once per step and `PerpField` adapts to GPU backends alongside `B`:
+
+```@example interp
+using LinearAlgebra: ⋅, ×
+using TestParticle: PerpField, ClampExtrap
+
+g_mhd = range(0.0, 2.0; length = 3)
+B_mhd = [SA[cos(0.6 * xi), sin(0.6 * xi), 1.0] for xi in g_mhd, _ in g_mhd, _ in g_mhd]
+V_mhd = [SA[0.0, 0.0, 0.2 * xi] for xi in g_mhd, _ in g_mhd, _ in g_mhd]
+E_mhd = [-(V_mhd[i, j, k] × B_mhd[i, j, k]) for i in 1:3, j in 1:3, k in 1:3]
+
+B_itp = build_interpolator(B_mhd, (g_mhd, g_mhd, g_mhd); bc = ClampExtrap())
+E_itp = build_interpolator(E_mhd, (g_mhd, g_mhd, g_mhd); bc = ClampExtrap())
+E_perp = PerpField(E_itp, B_itp)
+p_mhd = prepare(; E = E_perp, B = B_itp)
+
+pt = SA[0.5, 0.5, 0.5]
+(E_itp(pt) ⋅ B_itp(pt), E_perp(pt) ⋅ B_itp(pt))
+```
+
 ## Related API
 
 ```@docs; canonical=false
 build_interpolator
 prepare
+TestParticle.PerpField
 ```

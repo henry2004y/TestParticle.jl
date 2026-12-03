@@ -44,10 +44,11 @@ Reference: Northrop, T. G. (1963), *The Adiabatic Motion of Charged Particles*.
         xv, p, t; model = _state_model(xv), magnetic_properties = nothing, E = nothing
     )
     r = get_x(xv)
-    (; ∇B, κ, b̂, Bmag) = @something magnetic_properties get_magnetic_properties(r, t, p.B)
+    mp = @something magnetic_properties get_magnetic_properties(r, t, p.B)
+    (; ∇B, κ, b̂, Bmag) = mp
     iszero(Bmag) && return zero(SVector{4, eltype(xv)})
 
-    E = @something E p.E(r, t)
+    E = @something E _eval_E_with_B(p.E, p.B, mp.B, r, t)
     q, m, v_par, μ = _adiabatic_particle(model, xv, p, E, b̂, Bmag)
     dBdt = derivative_t(p.B, r, t) ⋅ b̂
 
