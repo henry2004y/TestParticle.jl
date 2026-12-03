@@ -144,11 +144,16 @@ end
     return _lerp(lo, hi, w[end])
 end
 
+# Unroll the out-of-bounds tuple check at compile time; `any(last, bcs)` compiles to a
+# runtime loop with dynamic tuple indexing that inflates GPU register usage.
+@inline _any_out(::Tuple{}) = false
+@inline _any_out(bcs::Tuple) = first(bcs)[2] || _any_out(Base.tail(bcs))
+
 # Check boundaries before locating cells so cell indices and weights do not stay live
 # across per-axis out-of-bounds branches (which otherwise spills registers to local memory).
 @inline function _interpolate(g::GPUGrid{N}, q::NTuple{N, Real}) where {N}
     bcs = map(_axis_bc, g.axes, q)
-    any(last, bcs) && return g.fill
+    _any_out(bcs) && return g.fill
     cells = map(_axis_cell, g.axes, map(first, bcs))
     return _multilinear(g.data, map(first, cells), map(last, cells))
 end
