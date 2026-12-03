@@ -13,7 +13,6 @@ using BorisPushers
 using OrdinaryDiffEqVerner: Vern7
 using StaticArrays
 using LinearAlgebra: norm, ⋅, ×, normalize
-using InteractiveUtils: @code_typed
 using KernelAbstractions: CPU
 using JLArrays: JLBackend, JLArray
 
@@ -303,21 +302,14 @@ struct MockDevice end
                 JLBackend()
             )
             pt_test = SA[1.5, 2.0, 2.5]
-            m_same = which(
-                BorisPushers.eval_fields,
-                (typeof(p_jl.E), typeof(p_jl.B), typeof(pt_test), Float64)
+            tt_same = (typeof(p_jl.E), typeof(p_jl.B), typeof(pt_test), Float64)
+            tt_diff = (
+                typeof(p_diff_jl.E), typeof(p_diff_jl.B), typeof(pt_test), Float64,
             )
-            m_diff = which(
-                BorisPushers.eval_fields,
-                (typeof(p_diff_jl.E), typeof(p_diff_jl.B), typeof(pt_test), Float64)
-            )
-            @test m_same !== m_diff
-            ci_same, _ = @code_typed optimize = true BorisPushers.eval_fields(
-                p_jl.E, p_jl.B, pt_test, 0.0
-            )
-            ci_diff, _ = @code_typed optimize = true BorisPushers.eval_fields(
-                p_diff_jl.E, p_diff_jl.B, pt_test, 0.0
-            )
+            @test which(BorisPushers.eval_fields, tt_same) !==
+                which(BorisPushers.eval_fields, tt_diff)
+            ci_same, _ = only(Base.code_typed(BorisPushers.eval_fields, tt_same; optimize = true))
+            ci_diff, _ = only(Base.code_typed(BorisPushers.eval_fields, tt_diff; optimize = true))
             @test length(ci_same.code) < length(ci_diff.code)
             @test TP.Adapt.adapt(MockDevice(), p_jl.E).B.B === p_jl.B
 
