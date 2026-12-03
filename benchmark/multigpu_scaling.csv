@@ -1,0 +1,4 @@
+mode,units,count,workers,threads_per_worker,ensemble_alg,particles,steps,median_s,min_s,max_s,msteps_per_s
+multigpu,gpus,1,1,1,KernelCUDARaw,4194304,250000,10.530465,10.520240,10.619106,99575.470
+multigpu,gpus,2,2,1,KernelCUDARaw,4194304,250000,5.717874,5.684474,5.769482,183385.643
+multigpu,gpus,4,4,1,KernelCUDARaw,4194304,250000,2.991526,2.944766,3.001291,350515.423
