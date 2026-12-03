@@ -226,6 +226,21 @@ using ..test_common: uniform_B, zero_E, max_rel_diff
         g3d_adapt = TP.Adapt.adapt(CPU(), g3d)
         @test g3d_adapt(1.0, 1.0, 1.0) == g3d(1.0, 1.0, 1.0)
 
+        # Uniform 3D GPUGrid interpolation must stay fully unrolled (no runtime loop
+        # or dynamic tuple getfield) to avoid GPU register spills.
+        let (ci, rt) = only(Base.code_typed(g3d, Tuple{SVector{3, Float64}}))
+            @test rt === SVector{3, Float64}
+            @test !any(enumerate(ci.code)) do (i, s)
+                (s isa Core.GotoNode && s.label <= i) ||
+                    (s isa Core.GotoIfNot && s.dest <= i)
+            end
+            @test !any(ci.code) do s
+                s isa Expr && s.head === :call && length(s.args) >= 3 &&
+                    s.args[1] isa GlobalRef && s.args[1].name === :getfield &&
+                    !(s.args[3] isa Union{Int, Symbol, QuoteNode})
+            end
+        end
+
         # 2D Grid
         B_grid2d = zeros(3, length(x), length(y))
         for i in 1:length(x), j in 1:length(y)
