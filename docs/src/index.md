@@ -82,7 +82,7 @@ The following table compares the performance of TestParticle's Boris solver agai
 
 ### Parallel Scaling
 
-TestParticle.jl supports multithreading, distributed computing, and multi-node parallelism for ensemble simulations on CPUs. The following aggregate throughput was obtained on Perlmutter CPU nodes (2x AMD EPYC 7763, 128 physical cores per node). Each ensemble traces 16384 particles for 250000 Boris steps in a uniform magnetic field, saving 100 points per trajectory. Every point is the median of repeated runs, and the error bars span the fastest and slowest repetition.
+TestParticle.jl supports multithreading, distributed computing, and multi-node parallelism for ensemble simulations on CPUs. The following aggregate throughput was obtained on Perlmutter CPU nodes (2x AMD EPYC 7763, 128 physical cores per node). Each single-node ensemble traces 16,384 particles (65,536 for multi-node) for 250,000 Boris steps in a uniform magnetic field, saving 100 points per trajectory. Every point is the median of repeated runs, and the error bars span the fastest and slowest repetition.
 
 - *Multithreading*: `EnsembleThreads()` over 1 to 128 threads in one process.
 - *Distributed*: `EnsembleDistributed()` over 1 to 128 worker processes on one node.
@@ -90,7 +90,7 @@ TestParticle.jl supports multithreading, distributed computing, and multi-node p
 
 ![CPU Scaling Throughput](./figures/scaling_cpu.png)
 
-The two single-node strategies track each other within a few percent and reach about 1.1 billion particle-steps per second on 128 cores, close to 60 percent of the single-core rate extrapolated linearly; the rest goes to the lower clock an all-core load draws. Multi-node carries on past one node and reaches 2.7 billion particle-steps per second across 8 nodes, but its one-node point sits well below the single-process runs, since `EnsembleSplitThreads` gathers every trajectory back to the master process, a cost the shared-memory path does not pay.
+The two single-node strategies track each other within a few percent and reach about 1.2 billion particle-steps per second on 128 cores, close to 60 percent of the single-core rate extrapolated linearly; the rest goes to the lower clock an all-core load draws. Multi-node carries on past one node and reaches 2.9 billion particle-steps per second across 8 nodes, but its one-node point sits well below the single-process runs, since `EnsembleSplitThreads` gathers every trajectory back to the master process, a cost the shared-memory path does not pay.
 
 Reproducible scripts and the recorded measurements live in [benchmark](https://github.com/henry2004y/TestParticle.jl/tree/master/benchmark); render the figure with `benchmark/plot_scaling.jl cpu`.
 
@@ -118,9 +118,9 @@ The aggregate throughput scaling across ensemble sizes on Perlmutter (NVIDIA A10
 Render the figure with `benchmark/plot_scaling.jl gpu`.
 
 Key observations from the scaling throughput:
-- **CPU Multithreading Contention ($N \ge 100,000$):** In the analytical field, `CPU Threads` throughput drops from ~1,000 M steps/s at $N = 10,000$ to ~380 M steps/s at $N = 100,000$. This slowdown is driven by host memory management: assembling 100,000 separate `ODESolution` wrapper objects across 128 threads creates heavy heap allocation contention and garbage collection (GC) pressure. By contrast, `KA CPU` batches particle states and maintains ~4,100 M steps/s.
+- **CPU Multithreading Contention ($N \ge 100,000$):** In the analytical field, `CPU Threads` throughput drops from ~3,600 M steps/s at $N = 10,000$ to ~500 M steps/s at $N = 100,000$. This slowdown is driven by host memory management: assembling 100,000 separate `ODESolution` wrapper objects across 128 threads creates heavy heap allocation contention and garbage collection (GC) pressure. By contrast, `KA CPU` batches particle states and maintains ~4,400 M steps/s (~6,500 M steps/s with raw output).
 - **GPU Default API Bottleneck ($N > 200,000$):** The default GPU API curves for FP32 and FP64 peak near 100,000–500,000 particles and then decline. While the GPU integrates millions of particles in a few milliseconds, the CPU host spends hundreds of milliseconds packaging up to 5,000,000 individual `ODESolution` Julia objects.
-- **Unlocking Full Hardware Throughput with Raw Output:** Switching to `raw_output = true` and a bulk initial state matrix (`u0`) eliminates all per-particle host object allocations. Particle states remain in contiguous matrix buffers, allowing GPU FP32 throughput to scale continuously to over **$1.3 \times 10^{11}$ particle-steps/s** at 5 million particles.
+- **Unlocking Full Hardware Throughput with Raw Output:** Switching to `raw_output = true` and a bulk initial state matrix (`u0`) eliminates all per-particle host object allocations. Particle states remain in contiguous matrix buffers, allowing GPU FP32 throughput to scale continuously to over **$1.05 \times 10^{11}$ particle-steps/s** at 5 million particles.
 
 #### 1. Analytical Field Tracing (1,000 steps)
 
@@ -137,8 +137,8 @@ When returning raw matrix output (`raw_output = true` with a bulk initial state 
 omitting per-particle `ODESolution` wrapper assembly), host overhead is eliminated:
 at $N = 100,000$, KA CPU completes in **37.69 ms**, GPU (FP64) in **13.29 ms**, and
 GPU (FP32) in **1.22 ms** ($>8.1 \times 10^{10}$ particle-steps/s end-to-end). On the
-Perlmutter A100, the same 100,000-particle ensemble completes in **2.33 ms** (FP64) and
-**1.22 ms** (FP32).
+Perlmutter A100, the same 100,000-particle ensemble completes in **3.15 ms** (FP64) and
+**2.30 ms** (FP32).
 
 #### 2. Numerical Grid Field Interpolation ($32^3$ Grid, 200 steps, Float32)
 
@@ -171,8 +171,8 @@ the architectural trade-offs between datacenter and consumer GPUs:
 
 | Accelerator | Precision | Kernel Throughput | Measured Compute | Peak Hardware Vector Compute | % of Peak Compute |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **NVIDIA A100**<br>(Datacenter) | FP32 | 385.1 G steps/s | 20.0 TFLOPS | 19.5 TFLOPS | ~100% |
-| | FP64 | 191.6 G steps/s | 10.0 TFLOPS | 9.7 TFLOPS | ~100% |
+| **NVIDIA A100**<br>(Datacenter) | FP32 | 383.3 G steps/s | 19.9 TFLOPS | 19.5 TFLOPS | ~100% |
+| | FP64 | 192.4 G steps/s | 10.0 TFLOPS | 9.7 TFLOPS | ~100% |
 | **NVIDIA RTX 5070**<br>(Consumer) | FP32 | 625.4 G steps/s | 31.2 TFLOPS | 38.8 TFLOPS | >80% |
 | | FP64 | 9.4 G steps/s | 0.49 TFLOPS | 0.61 TFLOPS | ~80% |
 
@@ -184,7 +184,7 @@ the architectural trade-offs between datacenter and consumer GPUs:
   suffers a **62.4x slowdown** due to this hardware throttle.
 - **Numerical Grid Interpolation:** Evaluating discrete grids ($32^3$ grid) transitions
   the bottleneck from pure ALU compute to GPU L1/L2 cache read bandwidth during trilinear
-  interpolations, sustaining **55.5 G steps/s** on the A100 and **48.2 G steps/s** on the RTX 5070.
+  interpolations, sustaining **54.2 G steps/s** on the A100 and **48.2 G steps/s** on the RTX 5070.
 
 ### Precision Considerations: Float64 vs Float32
 

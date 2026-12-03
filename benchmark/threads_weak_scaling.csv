@@ -1,0 +1,9 @@
+mode,units,count,workers,threads_per_worker,ensemble_alg,particles,steps,median_s,min_s,max_s,msteps_per_s
+threads-weak,threads,1,1,1,Threads,128,250000,2.038424,2.038052,2.041313,15.698
+threads-weak,threads,2,1,2,Threads,256,250000,2.062596,2.057192,2.067361,31.029
+threads-weak,threads,4,1,4,Threads,512,250000,2.017290,2.009879,2.089269,63.451
+threads-weak,threads,8,1,8,Threads,1024,250000,2.077679,2.044650,2.107528,123.214
+threads-weak,threads,16,1,16,Threads,2048,250000,2.270285,2.265375,2.339412,225.522
+threads-weak,threads,32,1,32,Threads,4096,250000,2.361070,2.338016,2.840838,433.702
+threads-weak,threads,64,1,64,Threads,8192,250000,3.138081,2.986908,3.743815,652.628
+threads-weak,threads,128,1,128,Threads,16384,250000,3.762840,3.676553,3.776081,1088.540

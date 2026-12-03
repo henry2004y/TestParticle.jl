@@ -1,0 +1,5 @@
+mode,units,count,workers,threads_per_worker,ensemble_alg,particles,steps,median_s,min_s,max_s,msteps_per_s
+ladder,threads,128,1,128,KernelCPURaw,16384,250000,0.335576,0.335371,0.341992,12205.874
+ladder,gpus,1,1,1,KernelCUDA,16384,250000,0.100236,0.099597,0.104534,40863.562
+ladder,gpus,1,1,1,KernelCUDARaw,16384,250000,0.085740,0.085148,0.088922,47772.335
+ladder,threads,128,1,128,Threads,65536,250000,12.587038,11.455571,13.485920,1301.657

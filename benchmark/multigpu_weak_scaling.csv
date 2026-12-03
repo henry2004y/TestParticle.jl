@@ -1,0 +1,4 @@
+mode,units,count,workers,threads_per_worker,ensemble_alg,particles,steps,median_s,min_s,max_s,msteps_per_s
+multigpu-weak,gpus,1,1,1,KernelCUDARaw,2097152,250000,5.256668,5.255800,5.320761,99737.705
+multigpu-weak,gpus,2,2,1,KernelCUDARaw,4194304,250000,5.683270,5.680892,5.696828,184502.232
+multigpu-weak,gpus,4,4,1,KernelCUDARaw,8388608,250000,5.954454,5.943168,5.962742,352198.875

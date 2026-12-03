@@ -1,0 +1,5 @@
+mode,units,count,workers,threads_per_worker,ensemble_alg,particles,steps,median_s,min_s,max_s,msteps_per_s
+multinode-weak,nodes,1,1,128,SplitThreads,65536,250000,22.256732,22.050258,22.621809,736.137
+multinode-weak,nodes,2,2,128,SplitThreads,131072,250000,22.582522,22.513229,22.763350,1451.034
+multinode-weak,nodes,4,4,128,SplitThreads,262144,250000,29.978661,29.873968,30.483733,2186.088
+multinode-weak,nodes,8,8,128,SplitThreads,524288,250000,45.873443,45.802858,45.882609,2857.252
