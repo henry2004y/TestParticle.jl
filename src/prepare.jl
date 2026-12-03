@@ -50,7 +50,7 @@ function derivative_t(f::Field{true}, xu, t)
     return derivative_t(f.field_function, xu, t)
 end
 
-function derivative_t(f::Field{false}, xu, t)
+function derivative_t(f::AbstractField{false}, xu, t)
     return zero(xu)
 end
 
@@ -71,12 +71,115 @@ function Base.getproperty(f::Field, sym::Symbol)
     return getfield(f, sym)
 end
 
+function Adapt.adapt_structure(to, f::Field{itd}) where {itd}
+    adapted = Adapt.adapt(to, getfield(f, :field_function))
+    return Field{itd, typeof(adapted)}(adapted)
+end
+
 include("erased.jl")
 
 prepare_field(f; erased = false) = erased ? ErasedField(f) : Field(f)
-prepare_field(f::Field; erased = false) = erased ? ErasedField(f) : f
+prepare_field(f::AbstractField; erased = false) = erased ? ErasedField(f) : f
 prepare_field(f::ZeroField; erased = false) = f
 prepare_field(::Nothing; erased = false) = ZeroField()
+
+@muladd @inline function _project_perp(E, B)
+    B² = B ⋅ B
+    if iszero(B²)
+        return float(E + zero(B))
+    end
+    return E - ((E ⋅ B) / B²) * B
+end
+@inline _project_perp(E::ZeroVector, B) = E
+@inline _project_perp(E, ::ZeroVector) = E
+@inline _project_perp(E::ZeroVector, ::ZeroVector) = E
+
+"""
+    PerpField(E, B)
+
+Wrap electric and magnetic fields `E` and `B` so evaluating `PerpField(E, B)` at `(x[, t])`
+returns the perpendicular component ``\\mathbf{E}_\\perp = \\mathbf{E} -
+((\\mathbf{E} \\cdot \\mathbf{B}) / |\\mathbf{B}|^2)\\mathbf{B}``. At a magnetic null
+(`B ⋅ B == 0`), `E` is returned unchanged to avoid `0/0` `NaN`s.
+
+Use `PerpField(E, B)` when only precomputed ideal-MHD `E` and `B` grids are available and
+independent interpolation introduces a spurious parallel electric field ``E_\\parallel``.
+When passed alongside the same `B` to [`prepare`](@ref), solvers evaluate `B` only once per
+step.
+
+# Examples
+```jldoctest
+julia> B(x) = SA[0.0, 0.0, 1.0];
+
+julia> E(x) = SA[1.0, 0.0, 0.5];
+
+julia> E_perp = TestParticle.PerpField(E, B);
+
+julia> E_perp(SA[0.0, 0.0, 0.0])
+3-element SVector{3, Float64} with indices SOneTo(3):
+ 1.0
+ 0.0
+ 0.0
+```
+"""
+struct PerpField{itd, FE <: AbstractField, FB <: AbstractField} <: AbstractField{itd}
+    E::FE
+    B::FB
+    function PerpField{itd, FE, FB}(E::FE, B::FB) where {itd, FE, FB}
+        return isa(itd, Bool) ? new(E, B) : throw(ArgumentError("itd must be a boolean."))
+    end
+end
+
+function PerpField(E, B)
+    any(f -> f isa AbstractArray, (E, B)) && throw(
+        ArgumentError("Array fields require build_interpolator(A, grids; bc).")
+    )
+    fE = prepare_field(E)
+    fB = prepare_field(B)
+    itd = is_time_dependent(fE) || is_time_dependent(fB)
+    return PerpField{itd, typeof(fE), typeof(fB)}(fE, fB)
+end
+
+@inline (f::PerpField{true})(xu, t) = _project_perp(f.E(xu, t), f.B(xu, t))
+@inline function (f::PerpField{true})(xu)
+    throw(ArgumentError("Time-dependent field function must have a time argument."))
+end
+@inline (f::PerpField{false})(xu, t) = _project_perp(f.E(xu), f.B(xu))
+@inline (f::PerpField{false})(xu) = _project_perp(f.E(xu), f.B(xu))
+
+function Adapt.adapt_structure(to, f::PerpField{itd}) where {itd}
+    E_adapted = Adapt.adapt(to, f.E)
+    B_adapted = Adapt.adapt(to, f.B)
+    return PerpField{itd, typeof(E_adapted), typeof(B_adapted)}(E_adapted, B_adapted)
+end
+
+function Base.show(io::IO, f::PerpField)
+    println(io, "PerpField projecting E perpendicular to B")
+    return println(io, "Time-dependent: ", is_time_dependent(f))
+end
+
+@inline _eval_E_with_B(Efunc, Bfunc, B, x, t) = Efunc(x, t)
+@inline function _eval_E_with_B(ef::PerpField, Bfunc, B, x, t)
+    B_proj = ef.B === Bfunc ? B : ef.B(x, t)
+    return _project_perp(ef.E(x, t), B_proj)
+end
+
+@inline _eval_EB(::Type{T}, Efunc, Bfunc, x, t) where {T} =
+    (_eval_field(T, Efunc, x, t), _eval_field(T, Bfunc, x, t))
+@inline function _eval_EB(::Type{T}, ef::PerpField, Bfunc, x, t) where {T}
+    B = _eval_field(T, Bfunc, x, t)
+    E_raw = _eval_field(T, ef.E, x, t)
+    B_proj = ef.B === Bfunc ? B : _eval_field(T, ef.B, x, t)
+    return _project_perp(E_raw, B_proj), B
+end
+
+@inline _eval_EB(Efunc, Bfunc, x, t) = (Efunc(x, t), Bfunc(x, t))
+@inline function _eval_EB(ef::PerpField, Bfunc, x, t)
+    B = Bfunc(x, t)
+    E_raw = ef.E(x, t)
+    B_proj = ef.B === Bfunc ? B : ef.B(x, t)
+    return _project_perp(E_raw, B_proj), B
+end
 
 
 """

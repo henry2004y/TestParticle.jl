@@ -139,7 +139,11 @@ CairoMakie.activate!(; type = "png") #hide
 #     By contrast, interpolating ``\bar{\mathbf{V}} = \tfrac{1}{2}(0, 0, 1)`` and taking the
 #     cross product pointwise gives
 #     ``-\bar{\mathbf{V}} \times \bar{\mathbf{B}} = \tfrac{1}{4}(1, -1, 0)``, which is
-#     orthogonal to ``\bar{\mathbf{B}}`` identically.
+#     orthogonal to ``\bar{\mathbf{B}}`` identically. When only precomputed ideal-MHD
+#     ``\mathbf{E}`` and ``\mathbf{B}`` grids are available without ``\mathbf{V}``, wrap
+#     ``\mathbf{E}`` with [`TestParticle.PerpField`](@ref) before calling `prepare`: it
+#     projects out the interpolation-induced ``E_\parallel`` at evaluation time while
+#     evaluating ``\mathbf{B}`` only once per step.
 
 function _apply_periodic_endpoints!(A)
     A[:, end, :, :] .= @view A[:, 1, :, :]

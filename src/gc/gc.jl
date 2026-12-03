@@ -45,7 +45,8 @@ Field-aligned frame at position `x`: unit field `b̂`, gyration velocity
     b̂ = b * inv_Bmag
     vpar = b̂ ⋅ v
     γ = _gc_lorentz_factor_full(v, model, c_val)
-    w = v - vpar * b̂ - γ * ((E(x, t) × b̂) * inv_Bmag)
+    E_val = _eval_E_with_B(E, B, b, x, t)
+    w = v - vpar * b̂ - γ * ((E_val × b̂) * inv_Bmag)
     return (; b̂, w, vpar, μ = m * (w ⋅ w) * (inv_Bmag / 2))
 end
 

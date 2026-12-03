@@ -3,9 +3,9 @@ module TestParticleBorisPushersExt
 using TestParticle
 import TestParticle: TraceProblem, FullOrbit, RelativisticOrbit, AdaptiveHybrid,
     _equations_model, _speed_of_light, _lorentz_factor, _model,
-    Field, ZeroField, FieldInterpolator, FieldInterpolator1D,
+    AbstractField, Field, ZeroField, PerpField, FieldInterpolator, FieldInterpolator1D,
     FieldInterpolator2D, SphericalFieldInterpolator,
-    _to_gpu_grid,
+    _to_gpu_grid, _project_perp, _eval_E_with_B,
     get_x, get_magnetic_properties, _promote_p,
     _gc_to_full, _gc_state_at_switch, _gc_switch_state_checked,
     init_gc_integrator, reinit_gc_integrator!, gc_step!,
@@ -322,7 +322,7 @@ end
     X_gc = r - (mp_r.B × v) / (q2m * (mp_r.B ⋅ mp_r.B))
     mp_gc = get_magnetic_properties(X_gc, t, Bfunc)
     iszero(mp_gc.Bmag) && return oftype(mp_gc.Bmag, Inf)
-    E_gc = SVector{3, T}(Efunc(X_gc, t))
+    E_gc = SVector{3, T}(_eval_E_with_B(Efunc, Bfunc, mp_gc.B, X_gc, t))
     vpar_gc, μ_gc = _frame_vpar_μ(v, E_gc, mp_gc.b̂, mp_gc.Bmag, m)
     ϵ_gc = _adia_value(mp_gc, q, m, vpar_gc, μ_gc, alg)
     return max(ϵ_r, ϵ_gc)
@@ -840,8 +840,8 @@ function _hybrid_one(
 
             if check_now
                 t_last_check = t
-                E_r = SVector{3, T}(Efunc(r, t))
                 mp_r = get_magnetic_properties(r, t, Bfunc)
+                E_r = SVector{3, T}(_eval_E_with_B(Efunc, Bfunc, mp_r.B, r, t))
                 Bmag_r = T(mp_r.Bmag)
                 fields = CachedFields(
                     q2m, Returns(E_r), Returns(SVector{3, T}(mp_r.B)), r, t, nothing
@@ -1027,6 +1027,54 @@ function BorisPushers.adapt_field_to_gpu(
     )
     backend isa CPU && return fi
     return _to_gpu_grid(fi, backend)
+end
+
+struct _SameB{itd, FB <: AbstractField{itd}} <: AbstractField{itd}
+    B::FB
+end
+
+@inline (f::_SameB{true})(xu, t) = f.B(xu, t)
+@inline (f::_SameB{false})(xu, t) = f.B(xu)
+@inline (f::_SameB{false})(xu) = f.B(xu)
+
+Adapt.adapt_structure(to, f::_SameB) = _SameB(Adapt.adapt(to, f.B))
+
+BorisPushers.adapt_field_to_gpu(ef::PerpField, ::CPU) = ef
+function BorisPushers.adapt_field_to_gpu(ef::PerpField, backend::Backend)
+    backend isa CPU && return ef
+    E_gpu = BorisPushers.adapt_field_to_gpu(ef.E, backend)
+    B_gpu = BorisPushers.adapt_field_to_gpu(ef.B, backend)
+    return PerpField{is_time_dependent(ef), typeof(E_gpu), typeof(B_gpu)}(E_gpu, B_gpu)
+end
+
+if isdefined(BorisPushers, :eval_fields)
+    @inline function BorisPushers.eval_fields(
+            ef::PerpField{itd, FE, _SameB{itdB, FB}}, Bfunc::FB, r, t
+        ) where {itd, FE <: AbstractField, itdB, FB <: AbstractField{itdB}}
+        B = Bfunc(r, t)
+        return _project_perp(ef.E(r, t), B), B
+    end
+
+    @inline function BorisPushers.eval_fields(ef::PerpField, Bfunc, r, t)
+        B = Bfunc(r, t)
+        E_raw = ef.E(r, t)
+        B_proj = ef.B === Bfunc ? B : ef.B(r, t)
+        return _project_perp(E_raw, B_proj), B
+    end
+end
+
+if isdefined(BorisPushers, :_adapt_E_to_gpu)
+    function BorisPushers._adapt_E_to_gpu(
+            ef::PerpField, backend::Backend, B_host, B_gpu
+        )
+        backend isa CPU && return ef
+        E_gpu = BorisPushers.adapt_field_to_gpu(ef.E, backend)
+        B_inner = ef.B === B_host ? _SameB(B_gpu) :
+            BorisPushers.adapt_field_to_gpu(ef.B, backend)
+        return PerpField{
+            is_time_dependent(ef), typeof(E_gpu), typeof(B_inner),
+        }(E_gpu, B_inner)
+    end
 end
 
 @setup_workload begin

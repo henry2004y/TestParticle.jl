@@ -12,6 +12,8 @@ adapt_field_to_gpu(field, backend::Backend) = Adapt.adapt(backend, field)
 # packages add to this generic, so a boundary check can be adapted like a field.
 adapt_field_to_gpu(field::Function, ::CPU) = field
 
+_adapt_E_to_gpu(E, backend::Backend, B_host, B_gpu) = adapt_field_to_gpu(E, backend)
+
 """
     adapt_params(p, backend::Backend)
 
@@ -20,8 +22,8 @@ Default implementation adapts the field functions `p.E` and `p.B`.
 """
 adapt_params(p, ::CPU) = p
 function adapt_params(p, backend::Backend)
-    E = adapt_field_to_gpu(p.E, backend)
     B = adapt_field_to_gpu(p.B, backend)
+    E = _adapt_E_to_gpu(p.E, backend, p.B, B)
     q2m = p.q2m
     c = _speed_of_light(p)
     return c === nothing ? (; q2m, E, B) : (; q2m, E, B, c)

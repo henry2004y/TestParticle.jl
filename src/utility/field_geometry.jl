@@ -116,7 +116,9 @@ function get_adiabaticity(xv, p::NamedTuple, t; model = _state_model(xv))
     x = get_x(xv)
     mp = get_magnetic_properties(x, t, p.B)
     iszero(mp.Bmag) && return Inf
-    q, m, vpar, μ = _adiabatic_particle(model, xv, p, p.E(x, t), mp.b̂, mp.Bmag)
+    q, m, vpar, μ = _adiabatic_particle(
+        model, xv, p, _eval_E_with_B(p.E, p.B, mp.B, x, t), mp.b̂, mp.Bmag
+    )
     return _adiabaticity_components(mp, q, m, μ, vpar)[1]
 end
 

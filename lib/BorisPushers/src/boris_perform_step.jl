@@ -115,8 +115,9 @@ end
     T = eltype(v)
     q2m, Efunc, Bfunc = param.q2m, param.E, param.B
 
-    E = SVector{3, T}(Efunc(r, t))
-    B = SVector{3, T}(Bfunc(r, t))
+    E_raw, B_raw = eval_fields(Efunc, Bfunc, r, t)
+    E = SVector{3, T}(E_raw)
+    B = SVector{3, T}(B_raw)
     c = _speed_of_light(param)
 
     if c === nothing
@@ -164,8 +165,9 @@ fields at `(r, t)`.
 @inline @muladd function update_velocity(v, r, dt, t, p, ::Union{Boris, AdaptiveBoris})
     T = eltype(v)
     qdt2m = T(p.q2m) * (T(0.5) * T(dt))
-    E = SVector{3, T}(p.E(r, t))
-    B = SVector{3, T}(p.B(r, t))
+    E_raw, B_raw = eval_fields(p.E, p.B, r, t)
+    E = SVector{3, T}(E_raw)
+    B = SVector{3, T}(B_raw)
     c = _speed_of_light(p)
     c === nothing && return update_velocity_boris(v, E, B, qdt2m)
     return update_velocity_boris(v, E, B, qdt2m, inv(T(c)^2))
@@ -184,8 +186,9 @@ end
     )
     T = eltype(v)
     qdt2m = T(p.q2m) * (T(0.5) * T(dt))
-    E = SVector{3, T}(p.E(r, t))
-    B = SVector{3, T}(p.B(r, t))
+    E_raw, B_raw = eval_fields(p.E, p.B, r, t)
+    E = SVector{3, T}(E_raw)
+    B = SVector{3, T}(B_raw)
     return update_velocity_vay(v, E, B, qdt2m, inv(T(c)^2))
 end
 
@@ -198,8 +201,9 @@ end
     )
     T = eltype(v)
     qdt2m = T(p.q2m) * (T(0.5) * T(dt))
-    E = SVector{3, T}(p.E(r, t))
-    B = SVector{3, T}(p.B(r, t))
+    E_raw, B_raw = eval_fields(p.E, p.B, r, t)
+    E = SVector{3, T}(E_raw)
+    B = SVector{3, T}(B_raw)
     return update_velocity_higuera_cary(v, E, B, qdt2m, inv(T(c)^2))
 end
 

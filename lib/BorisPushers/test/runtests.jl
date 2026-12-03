@@ -506,4 +506,12 @@ end
             @test eltype(sol32.t) === Float32
         end
     end
+
+    @testset "eval_fields hook" begin
+        E_eval, B_eval = BorisPushers.eval_fields(
+            constant_Ey, constant_Bz, SA[0.0, 0.0, 0.0], 0.0
+        )
+        @test E_eval == SA[0.0, 1.0, 0.0]
+        @test B_eval == SA[0.0, 0.0, 1.0]
+    end
 end

@@ -43,7 +43,7 @@ export EnsembleKernel
 export advance_boris, update_velocity, update_velocity_half, update_velocity_node
 
 public AbstractBoris
-public adapt_field_to_gpu, adapt_params
+public adapt_field_to_gpu, adapt_params, eval_fields
 public SavingPlan, use_saveat, saveat_reached, saveat_interpolate
 public update_velocity_boris, update_velocity_multistep, update_velocity_resync,
     update_velocity_vay, update_velocity_higuera_cary
