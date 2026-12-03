@@ -76,7 +76,7 @@ vpar = [v[1] for v in vs] # B is along x
 vperp = [hypot(v[2], v[3]) for v in vs]
 
 ## Theoretical PDFs
-vthperp, vthpar = vth_perp_para(vdf_bi)
+vthperp, vthpar = vth_perp_para(vdf_bi, B)
 pdf_bi_perp(v, vth) = (2v / vth^2) * exp(-v^2 / vth^2)
 
 ## Visualization

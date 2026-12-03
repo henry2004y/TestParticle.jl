@@ -199,8 +199,8 @@ f = DisplayAs.PNG(f) #hide
 # Even with 400 particles, we are still able to statistically approximate the velocity moment downstream of the perpendicular shock.
 # While the upstream thermal speed is close to what we set, the downstream thermal speed is higher than our set value:
 
-println("Vth₁ = ", round(vth_perp_para(vdf₁)[1] / 1.0e3, digits = 2), " km/s") #hide
-println("Vth₂ = ", round(vth_perp_para(vdf₂)[1] / 1.0e3, digits = 2), " km/s") #hide
+println("Vth₁ = ", round(vth_perp_para(vdf₁, B₁)[1] / 1.0e3, digits = 2), " km/s") #hide
+println("Vth₂ = ", round(vth_perp_para(vdf₂, B₂)[1] / 1.0e3, digits = 2), " km/s") #hide
 
 # A nice way to present the 3d distributions in 2d is via the pair plots:
 
