@@ -308,9 +308,12 @@ using ..test_common: uniform_B, zero_E, max_rel_diff
             g_sph_adapt = TP.Adapt.adapt(CPU(), g_sph)
             @test g_sph_adapt(2.0, 2.0, 2.0) == g_sph(2.0, 2.0, 2.0)
 
-            # Non-uniform axis search bracket test
+            # Non-uniform axis search bracket test & zero-byte FillExtrap axis tag
             coords = [1.0, 2.0, 4.0, 8.0]
             ax_nu = TP.GPUNonUniformAxis(coords, TP.FillExtrap(NaN))
+            @test sizeof(ax_nu.bc) == 0
+            @test all(ax -> sizeof(ax.bc) == 0, g_sph.axes)
+            @test (@inferred g_sph(SA[1.0, 1.0, 1.0])) ≈ fi_sph(SA[1.0, 1.0, 1.0])
             idx, w, out = TP._axis_eval(ax_nu, 3.0)
             @test !out
             @test idx == 2

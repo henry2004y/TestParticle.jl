@@ -517,13 +517,14 @@ function point_ladder()
             false
         end
         if loaded
-            backend = make_ka_backend(gpu_pkg)
+            backend = Base.invokelatest(make_ka_backend, gpu_pkg)
             saveat = gpu_saveat_option()
             pin = gpu_pin_option()
 
             progress("  [ladder] 1 GPU ($gpu_pkg) ODESolution, $N_PARTICLES particles")
-            t_gpu = measure_kernel(
-                backend, prob; n_particles = N_PARTICLES, raw = false, saveat, pin
+            t_gpu = Base.invokelatest(
+                measure_kernel, backend, prob;
+                n_particles = N_PARTICLES, raw = false, saveat, pin
             )
             push!(
                 points,
@@ -534,8 +535,8 @@ function point_ladder()
             )
 
             progress("  [ladder] 1 GPU ($gpu_pkg) raw output, $N_PARTICLES particles")
-            t_gpu_raw = measure_kernel(
-                backend, prob;
+            t_gpu_raw = Base.invokelatest(
+                measure_kernel, backend, prob;
                 n_particles = N_PARTICLES, raw = true, saveat, save_start = false, pin
             )
             push!(
