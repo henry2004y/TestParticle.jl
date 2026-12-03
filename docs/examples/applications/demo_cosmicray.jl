@@ -27,23 +27,33 @@ CairoMakie.activate!(; type = "png") #hide
 
 # ## 1. Cosmic-ray normalization
 #
-# A particle of charge ``q``, mass ``m``, velocity ``\mathbf{v}``, Lorentz factor
-# ``\gamma = (1 - |\mathbf{v}|^2 / c^2)^{-1/2}``, and proper velocity (momentum per unit
-# mass) ``\mathbf{u} = \gamma \mathbf{v}`` propagates in an MHD snapshot with mean field
-# ``B_0``, total magnetic field ``\mathbf{B} = \mathbf{B}_0 + \delta\mathbf{B}``, fluid
-# velocity ``\mathbf{V} = V_A \mathbf{V}^\prime``, and ideal convective electric field
-# ``\mathbf{E} = -\mathbf{V} \times \mathbf{B}``:
+# Consider a cosmic-ray particle of charge ``q > 0``, mass ``m``, position ``\mathbf{x}``,
+# velocity ``\mathbf{v}``, Lorentz factor ``\gamma = (1 - |\mathbf{v}|^2 / c^2)^{-1/2}``
+# (where ``c`` is the speed of light), and proper velocity (momentum per unit mass)
+# ``\mathbf{u} = \gamma \mathbf{v}``. It evolves in time ``t`` through an MHD snapshot
+# with total magnetic field ``\mathbf{B} = \mathbf{B}_0 + \delta\mathbf{B}`` (uniform mean
+# field ``\mathbf{B}_0`` of magnitude ``B_0 = |\mathbf{B}_0|`` plus turbulent fluctuation
+# ``\delta\mathbf{B}``), fluid velocity ``\mathbf{V}``, and ideal convective electric field
+# ``\mathbf{E} = -\mathbf{V} \times \mathbf{B}`` according to the relativistic Lorentz
+# equations:
 # ```math
 # \frac{\mathrm{d}\mathbf{u}}{\mathrm{d}t} = \frac{q}{m} \left( \mathbf{E} + \mathbf{v} \times \mathbf{B} \right),
 # \qquad
 # \frac{\mathrm{d}\mathbf{x}}{\mathrm{d}t} = \frac{\mathbf{u}}{\gamma}.
 # ```
 #
-# Normalizing velocity by ``c`` (``\mathbf{u}^\prime = \mathbf{u}/c``), magnetic field by
-# ``B_0`` (``\mathbf{B}^\prime = \mathbf{B}/B_0``), electric field by ``c B_0``
-# (``\mathbf{E}^\prime = -\beta_A (\mathbf{V}^\prime \times \mathbf{B}^\prime)`` with
-# ``\beta_A = V_A / c``), time by ``\Omega_0^{-1} = m / (q B_0)``, and length by
-# ``d_0 = c / \Omega_0`` sets ``q = m = c = B_0 = 1`` and gives
+# To write this system in dimensionless form (denoted by primes), we normalize proper
+# velocity by ``c`` (``\mathbf{u}^\prime = \mathbf{u} / c``), magnetic field by ``B_0``
+# (``\mathbf{B}^\prime = \mathbf{B} / B_0``), fluid velocity by the Alfvén speed ``V_A``
+# (``\mathbf{V}^\prime = \mathbf{V} / V_A``), and electric field by ``c B_0``:
+# ```math
+# \mathbf{E}^\prime = \frac{\mathbf{E}}{c B_0} = -\beta_A (\mathbf{V}^\prime \times \mathbf{B}^\prime),
+# ```
+# where ``\beta_A = V_A / c`` is the dimensionless Alfvén speed. Normalizing time by
+# ``\Omega_0^{-1}`` (where ``\Omega_0 = q B_0 / m`` is the non-relativistic reference
+# gyrofrequency, giving ``t^\prime = \Omega_0 t``) and length by the reference length scale
+# ``d_0 = c / \Omega_0`` (``\mathbf{x}^\prime = \mathbf{x} / d_0``) sets
+# ``q = m = c = B_0 = 1`` and yields
 # ```math
 # \frac{\mathrm{d}\mathbf{u}^\prime}{\mathrm{d}t^\prime} = \mathbf{E}^\prime + \frac{\mathbf{u}^\prime}{\gamma} \times \mathbf{B}^\prime,
 # \qquad
@@ -51,38 +61,85 @@ CairoMakie.activate!(; type = "png") #hide
 # \qquad
 # \gamma = \sqrt{1 + |\mathbf{u}^\prime|^2}.
 # ```
-# In these dimensionless units the local gyroradius and relativistic gyroperiod are
+# In these dimensionless units, the local gyroradius ``r_L^\prime`` and relativistic
+# gyroperiod ``T_g^\prime`` are
 # ```math
 # r_L^\prime = \frac{|\mathbf{u}_\perp^\prime|}{|\mathbf{B}^\prime|},
 # \qquad
-# T_g^\prime = \frac{2\pi \gamma}{|\mathbf{B}^\prime|}.
+# T_g^\prime = \frac{2\pi \gamma}{|\mathbf{B}^\prime|},
 # ```
+# where ``\mathbf{u}_\perp^\prime`` is the component of ``\mathbf{u}^\prime`` perpendicular
+# to the local magnetic field ``\mathbf{B}^\prime``.
 #
-# When ``\mathbf{E}^\prime = \mathbf{0}``, energy and ``\gamma = \gamma_0`` are conserved.
-# Rescaling time by ``\gamma_0`` (`t'' = t' / γ0`) reduces the system to the magnetostatic
-# `FullOrbit` equations ``\mathrm{d}\mathbf{v}^\prime/\mathrm{d}t^{\prime\prime} = \mathbf{v}^\prime \times \mathbf{B}^\prime``
-# and ``\mathrm{d}\mathbf{x}^\prime/\mathrm{d}t^{\prime\prime} = \mathbf{v}^\prime`` with
-# ``q = m = B_0 = 1``, where one unit of distance equals the reference gyroradius at
-# ``|\mathbf{v}_\perp^\prime| = 1`` and one gyroperiod takes ``2\pi``. The ratio
-# ``r_{L0} / L`` sets how many grid cells span one gyration and therefore how strongly
-# magnetic fluctuations scatter the particle.
+# When ``\mathbf{E}^\prime = \mathbf{0}``, kinetic energy and the initial Lorentz factor
+# ``\gamma = \gamma_0`` are conserved. Rescaling time to the relativistic gyrotime
+# ``t^{\prime\prime} = t^\prime / \gamma_0`` gives
+# ```math
+# \frac{\mathrm{d}\mathbf{u}^\prime}{\mathrm{d}t^{\prime\prime}} = \mathbf{u}^\prime \times \mathbf{B}^\prime,
+# \qquad
+# \frac{\mathrm{d}\mathbf{x}^\prime}{\mathrm{d}t^{\prime\prime}} = \mathbf{u}^\prime,
+# ```
+# which has the same form as the non-relativistic `FullOrbit` equations with
+# ``q = m = B_0 = 1`` (with ``\mathbf{u}^\prime`` playing the role of the `FullOrbit`
+# velocity ``\mathbf{v}``). In these units, one unit of distance equals the reference
+# gyroradius at ``|\mathbf{u}_\perp^\prime| = 1`` in the mean field
+# ``|\mathbf{B}^\prime| = 1``, and one gyroperiod takes ``2\pi`` in ``t^{\prime\prime}``.
+#
+# !!! note "Intuitive view of dimensionless tracing"
+#     In a dimensionless simulation on a periodic box of side length ``L`` discretized with
+#     grid spacing ``\Delta x``, physical units are factored out: all the solver sees is
+#     how many discrete grid points a particle crosses per gyration. For a particle with
+#     initial dimensionless gyroradius ``r_{L0}``, the ratio ``r_{L0} / L`` (and
+#     equivalently ``r_{L0} / \Delta x``) sets how many grid cells span one gyro-orbit
+#     relative to the turbulent wavelengths and therefore controls how strongly magnetic
+#     fluctuations scatter the particle.
 
 # ## 2. Synthetic periodic MHD turbulence
 #
-# We construct a periodic, divergence-free 3D MHD snapshot ``(\mathbf{B}, \mathbf{V})`` from
-# discrete Fourier modes ``\mathbf{k} = (2\pi / L)\mathbf{n}`` polarized perpendicular to
-# ``\mathbf{k}`` (so ``\nabla \cdot \delta\mathbf{B} = 0`` and ``\nabla \cdot \mathbf{V} = 0``)
-# with a Kolmogorov-like amplitude weighting ``|\mathbf{n}|^{-5/6}``. Using an inclusive
-# periodic grid ``[0, L]`` and copying the periodic boundary values lets `WrapExtrap()` wrap
-# smoothly across all box faces.
+# We construct a periodic, divergence-free 3D MHD snapshot ``(\mathbf{B}, \mathbf{V})`` on
+# a cubic domain ``[0, L]^3`` discretized into ``24 \times 24 \times 24`` uniform cells of
+# spacing ``\Delta x = 0.5`` (side length ``L = 12`` in dimensionless units). The
+# fluctuations are built from discrete Fourier modes with wavevectors
+# ``\mathbf{k} = (2\pi / L)\mathbf{n}`` (integer mode vector ``\mathbf{n}``) polarized
+# perpendicular to ``\mathbf{k}``—so ``\nabla \cdot \delta\mathbf{B} = 0`` and
+# ``\nabla \cdot \mathbf{V} = 0``—with a Kolmogorov-like amplitude weighting
+# ``|\mathbf{n}|^{-5/6}``. Using an inclusive periodic grid ``[0, L]`` and copying the
+# periodic boundary values lets `WrapExtrap()` wrap field lookups smoothly across all box
+# faces while particle positions remain unwrapped in space.
 #
-# Crucially, we normalize ``\mathbf{B}`` and ``\mathbf{V}`` *before* calling
-# `build_interpolator` and evaluate the convective electric field
+# We normalize ``\mathbf{B}`` and ``\mathbf{V}`` *before* calling `build_interpolator` and
+# evaluate the convective electric field
 # ``\mathbf{E}(\mathbf{x}) = -\beta_A (\mathbf{V}(\mathbf{x}) \times \mathbf{B}(\mathbf{x}))``
-# pointwise *after* interpolation. Computing the cross product pointwise guarantees
-# ``\mathbf{E} \cdot \mathbf{B} = 0`` to machine precision everywhere inside each cell,
-# whereas interpolating precomputed ``\mathbf{E}`` grid values independently of ``\mathbf{B}``
-# would introduce spurious parallel electric fields ``E_\parallel``.
+# pointwise *after* interpolation.
+#
+# !!! note "Avoiding spurious parallel electric fields"
+#     Evaluating ``\mathbf{E} = -\beta_A (\mathbf{V} \times \mathbf{B})`` pointwise *after*
+#     interpolating ``\mathbf{V}`` and ``\mathbf{B}`` guarantees
+#     ``\mathbf{E} \cdot \mathbf{B} = 0`` to machine precision everywhere inside each cell.
+#     Interpolating precomputed grid values of ``\mathbf{E}`` independently of ``\mathbf{B}``
+#     does not, because the cross product is bilinear in ``(\mathbf{V}, \mathbf{B})`` and
+#     does not commute with interpolation.
+#
+#     For a minimal example (with ``\beta_A = 1``, so ``\mathbf{E} = -\mathbf{V} \times \mathbf{B}``),
+#     consider linear interpolation to the midpoint between two adjacent grid nodes:
+#
+#     - Node 1: ``\mathbf{B}_1 = (1, 0, 0)``, ``\mathbf{V}_1 = (0, 0, 0)``, giving
+#       ``\mathbf{E}_1 = (0, 0, 0)``.
+#     - Node 2: ``\mathbf{B}_2 = (0, 1, 0)``, ``\mathbf{V}_2 = (0, 0, 1)``, giving
+#       ``\mathbf{E}_2 = (1, 0, 0)``.
+#
+#     Although ``\mathbf{E}_1 \cdot \mathbf{B}_1 = \mathbf{E}_2 \cdot \mathbf{B}_2 = 0``
+#     holds exactly at both nodes, the linearly interpolated midpoint values
+#     ``\bar{\mathbf{B}} = \tfrac{1}{2}(\mathbf{B}_1 + \mathbf{B}_2) = \tfrac{1}{2}(1, 1, 0)``
+#     and ``\bar{\mathbf{E}} = \tfrac{1}{2}(\mathbf{E}_1 + \mathbf{E}_2) = \tfrac{1}{2}(1, 0, 0)``
+#     satisfy ``\bar{\mathbf{E}} \cdot \bar{\mathbf{B}} = \tfrac{1}{4} \neq 0`` (in general,
+#     ``\bar{\mathbf{E}} \cdot \bar{\mathbf{B}} = \tfrac{1}{4}(\mathbf{V}_2 - \mathbf{V}_1) \cdot (\mathbf{B}_1 \times \mathbf{B}_2)``),
+#     creating a spurious parallel electric field
+#     ``E_\parallel = \bar{\mathbf{E}} \cdot \bar{\mathbf{B}} / |\bar{\mathbf{B}}| = 1 / (2\sqrt{2})``.
+#     By contrast, interpolating ``\bar{\mathbf{V}} = \tfrac{1}{2}(0, 0, 1)`` and taking the
+#     cross product pointwise gives
+#     ``-\bar{\mathbf{V}} \times \bar{\mathbf{B}} = \tfrac{1}{4}(1, -1, 0)``, which is
+#     orthogonal to ``\bar{\mathbf{B}}`` identically.
 
 function _apply_periodic_endpoints!(A)
     A[:, end, :, :] .= @view A[:, 1, :, :]
@@ -179,7 +236,9 @@ end;
 # \qquad
 # |\mathbf{v}_\parallel| = |\mathbf{v}_\perp| \frac{\mu_0}{\sqrt{1 - \mu_0^2}},
 # ```
-# where ``\mu_0 = \cos\theta_0`` is the initial pitch-angle cosine.
+# where ``\mu_0 = \cos\theta_0`` is the initial pitch-angle cosine. Particles are injected
+# inside ``[0.1 L, 0.9 L]^3`` of the ``[0, 12]^3`` periodic box with ``r_{L0} = 1.0``
+# (``r_{L0} / \Delta x = 2`` grid cells per gyroradius and ``r_{L0} / L = 1/12``).
 
 param_b = prepare(; B = Bfunc, q = 1.0, m = 1.0)
 
@@ -220,16 +279,19 @@ alg_b = MultistepBoris4(; n = 4)
 dt_b = 2π / 40
 sols_b = solve(
     prob_b, alg_b, EnsembleThreads();
-    dt = dt_b, saveat = 15 * dt_b, trajectories = 32, seed = 1234
+    dt = dt_b, saveat = 4 * dt_b, trajectories = 32, seed = 1234
 );
 
 # ### 3.2 Trajectories, guiding centers, and phase-space evolution
 #
 # We plot four sample orbits together with their guiding centers (via `get_gc`) and inspect
 # the time evolution of the instantaneous gyroradius ``r_L`` and pitch-angle cosine ``\mu``
-# for the first trajectory. As the particle traverses varying ``|\mathbf{B}|`` and pitch-angle
-# scatters off magnetic fluctuations, ``r_L`` fluctuates around ``r_{L0}`` and ``\mu``
-# undergoes random reversals.
+# for the first trajectory. Because `WrapExtrap()` wraps only the field lookup into
+# ``[0, L]^3`` (``L = 12``) while particle coordinates remain unwrapped, the trajectories
+# travel across many periodic box lengths—especially along the mean field
+# ``\mathbf{B}_0 \parallel \hat{\mathbf{z}}``. As the particle traverses varying
+# ``|\mathbf{B}|`` and pitch-angle scatters off magnetic fluctuations, ``r_L`` fluctuates
+# around ``r_{L0}`` and ``\mu`` undergoes random reversals.
 
 f1 = Figure(; fontsize = 22, size = (860, 680))
 ax1 = Axis3(
@@ -324,7 +386,7 @@ f2 = DisplayAs.PNG(f2) #hide
 
 rL_list = [0.5, 1.0, 2.0]
 
-f3 = Figure(; fontsize = 22, size = (1000, 600))
+f3 = Figure(; fontsize = 22, size = (1000, 400))
 ax3 = Axis(
     f3[1, 1];
     xlabel = L"t / (2\pi)",
@@ -568,7 +630,7 @@ end
 msd_em = compute_msd(sols_em, nt_em)
 msd_b_rel = compute_msd(sols_b_rel, nt_em)
 
-f5 = Figure(; fontsize = 22, size = (1200, 540))
+f5 = Figure(; fontsize = 22, size = (1200, 400))
 
 ax_work = Axis(
     f5[1, 1];
