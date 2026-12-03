@@ -3,7 +3,7 @@ module TestParticleBorisPushersExt
 using TestParticle
 import TestParticle: TraceProblem, FullOrbit, RelativisticOrbit, AdaptiveHybrid,
     _equations_model, _speed_of_light, _lorentz_factor, _model,
-    Field, ZeroField, PerpField, FieldInterpolator, FieldInterpolator1D,
+    AbstractField, Field, ZeroField, PerpField, FieldInterpolator, FieldInterpolator1D,
     FieldInterpolator2D, SphericalFieldInterpolator,
     _to_gpu_grid, _project_perp, _eval_E_with_B,
     get_x, get_magnetic_properties, _promote_p,
@@ -1029,6 +1029,16 @@ function BorisPushers.adapt_field_to_gpu(
     return _to_gpu_grid(fi, backend)
 end
 
+struct _SameB{itd, FB <: AbstractField{itd}} <: AbstractField{itd}
+    B::FB
+end
+
+@inline (f::_SameB{true})(xu, t) = f.B(xu, t)
+@inline (f::_SameB{false})(xu, t) = f.B(xu)
+@inline (f::_SameB{false})(xu) = f.B(xu)
+
+Adapt.adapt_structure(to, f::_SameB) = _SameB(Adapt.adapt(to, f.B))
+
 BorisPushers.adapt_field_to_gpu(ef::PerpField, ::CPU) = ef
 function BorisPushers.adapt_field_to_gpu(ef::PerpField, backend::Backend)
     backend isa CPU && return ef
@@ -1038,10 +1048,18 @@ function BorisPushers.adapt_field_to_gpu(ef::PerpField, backend::Backend)
 end
 
 if isdefined(BorisPushers, :eval_fields)
+    @inline function BorisPushers.eval_fields(
+            ef::PerpField{itd, FE, _SameB{itdB, FB}}, Bfunc::FB, r, t
+        ) where {itd, FE <: AbstractField, itdB, FB <: AbstractField{itdB}}
+        B = Bfunc(r, t)
+        return _project_perp(ef.E(r, t), B), B
+    end
+
     @inline function BorisPushers.eval_fields(ef::PerpField, Bfunc, r, t)
         B = Bfunc(r, t)
-        E = ef.B === Bfunc ? _project_perp(ef.E(r, t), B) : ef(r, t)
-        return E, B
+        E_raw = ef.E(r, t)
+        B_proj = ef.B === Bfunc ? B : ef.B(r, t)
+        return _project_perp(E_raw, B_proj), B
     end
 end
 
@@ -1051,7 +1069,7 @@ if isdefined(BorisPushers, :_adapt_E_to_gpu)
         )
         backend isa CPU && return ef
         E_gpu = BorisPushers.adapt_field_to_gpu(ef.E, backend)
-        B_inner = ef.B === B_host ? B_gpu :
+        B_inner = ef.B === B_host ? _SameB(B_gpu) :
             BorisPushers.adapt_field_to_gpu(ef.B, backend)
         return PerpField{
             is_time_dependent(ef), typeof(E_gpu), typeof(B_inner),

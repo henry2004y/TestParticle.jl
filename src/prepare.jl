@@ -160,26 +160,25 @@ end
 
 @inline _eval_E_with_B(Efunc, Bfunc, B, x, t) = Efunc(x, t)
 @inline function _eval_E_with_B(ef::PerpField, Bfunc, B, x, t)
-    return ef.B === Bfunc ? _project_perp(ef.E(x, t), B) : ef(x, t)
+    B_proj = ef.B === Bfunc ? B : ef.B(x, t)
+    return _project_perp(ef.E(x, t), B_proj)
 end
 
 @inline _eval_EB(::Type{T}, Efunc, Bfunc, x, t) where {T} =
     (_eval_field(T, Efunc, x, t), _eval_field(T, Bfunc, x, t))
 @inline function _eval_EB(::Type{T}, ef::PerpField, Bfunc, x, t) where {T}
     B = _eval_field(T, Bfunc, x, t)
-    E = if ef.B === Bfunc
-        _project_perp(_eval_field(T, ef.E, x, t), B)
-    else
-        _eval_field(T, ef, x, t)
-    end
-    return E, B
+    E_raw = _eval_field(T, ef.E, x, t)
+    B_proj = ef.B === Bfunc ? B : _eval_field(T, ef.B, x, t)
+    return _project_perp(E_raw, B_proj), B
 end
 
 @inline _eval_EB(Efunc, Bfunc, x, t) = (Efunc(x, t), Bfunc(x, t))
 @inline function _eval_EB(ef::PerpField, Bfunc, x, t)
     B = Bfunc(x, t)
-    E = ef.B === Bfunc ? _project_perp(ef.E(x, t), B) : ef(x, t)
-    return E, B
+    E_raw = ef.E(x, t)
+    B_proj = ef.B === Bfunc ? B : ef.B(x, t)
+    return _project_perp(E_raw, B_proj), B
 end
 
 

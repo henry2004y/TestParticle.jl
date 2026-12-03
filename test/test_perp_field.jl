@@ -13,6 +13,7 @@ using BorisPushers
 using OrdinaryDiffEqVerner: Vern7
 using StaticArrays
 using LinearAlgebra: norm, ⋅, ×, normalize
+using InteractiveUtils: @code_typed
 using KernelAbstractions: CPU
 using JLArrays: JLBackend, JLArray
 
@@ -295,7 +296,30 @@ struct MockDevice end
 
             p_jl = BorisPushers.adapt_params(p, JLBackend())
             @test p_jl.E isa PerpField{false}
-            @test p_jl.E.B === p_jl.B
+            @test p_jl.E.B.B === p_jl.B
+
+            p_diff_jl = BorisPushers.adapt_params(
+                prepare(; E = PerpField(E_itp, deepcopy(B_itp)), B = B_itp, q = 1.0, m = 1.0),
+                JLBackend()
+            )
+            pt_test = SA[1.5, 2.0, 2.5]
+            m_same = which(
+                BorisPushers.eval_fields,
+                (typeof(p_jl.E), typeof(p_jl.B), typeof(pt_test), Float64)
+            )
+            m_diff = which(
+                BorisPushers.eval_fields,
+                (typeof(p_diff_jl.E), typeof(p_diff_jl.B), typeof(pt_test), Float64)
+            )
+            @test m_same !== m_diff
+            ci_same, _ = @code_typed optimize = true BorisPushers.eval_fields(
+                p_jl.E, p_jl.B, pt_test, 0.0
+            )
+            ci_diff, _ = @code_typed optimize = true BorisPushers.eval_fields(
+                p_diff_jl.E, p_diff_jl.B, pt_test, 0.0
+            )
+            @test length(ci_same.code) < length(ci_diff.code)
+            @test TP.Adapt.adapt(MockDevice(), p_jl.E).B.B === p_jl.B
 
             pts = [SA[1.5, 2.0, 2.5], SA[2.3, 1.4, 3.7], SA[4.1, 0.8, 1.2]]
             pts_jl = JLArray(pts)
