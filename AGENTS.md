@@ -8,7 +8,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for Runic formatting (92-char limit), A
 
 # Dependencies
 - Manage dependencies with `Pkg.add` and `Pkg.rm`; edit `Project.toml` directly only for `[compat]`.
-- Subpackages `lib/BorisPushers` and `lib/TestParticleC` are wired into `test` and `docs` via `[sources]` in their `Project.toml` files.
+- Subpackages `lib/BorisPushers` and `lib/TestParticleC` are wired into `test` and `docs` via `[sources]` in their `Project.toml` files; do not add `BorisPushers` to `benchmark/Project.toml` `[sources]`, as AirspeedVelocity.jl copies `benchmark/Project.toml` into an isolated temp directory and resolves `BorisPushers` from the General registry.
 
 # Testing and doctests
 - Single test file (fast loop): `julia --project=test -e 'include("test/test_canonical.jl")'`
