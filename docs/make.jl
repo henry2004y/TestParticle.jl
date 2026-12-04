@@ -148,6 +148,7 @@ base_pages = [
         "Guiding Center" => "tutorial/guiding_center.md",
         "Features Walkthrough" => "tutorial/features.md",
     ],
+    "Performance" => "performance.md",
     "Python Wrapper" => "python_wrapper.md",
     "API" => "api.md",
     "Plot Functions" => "plotfunctions.md",
