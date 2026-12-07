@@ -192,7 +192,11 @@ external force fields, for every model. Omitted fields are zero. Each callable a
 calling convention. `q` and `m` override `species`; `c` sets the relativistic speed of light.
 Particle constants take the float type of the state when traced. `erased = true` wraps each
 field in an [`ErasedField`](@ref), whose type does not depend on the field function, for
-uniform dispatch and static compilation.
+uniform dispatch and static compilation. All equations, pushers, and built-in species follow
+SI electromagnetic conventions (``\\mathbf{E} + \\mathbf{v} \\times \\mathbf{B}``, no
+``1/c`` factor). For Gaussian CGS inputs, convert fields and states to SI or normalize to
+dimensionless units (`q = ±1`, `m = 1`, plus `c = c_phys / V₀` or `c = 1` when relativistic)
+before calling `prepare`.
 
 # Examples
 ```jldoctest
@@ -245,7 +249,9 @@ Return parameters `(; q, m, c, pf)` for `TraceCanonicalProblem`, with the
 `A(x[, t])`; `nothing` is an absent potential. Gradients that are not given are computed
 with `ForwardDiff`. `grad_A(x[, t])[i, j]` is ``∂A_j/∂x_i``, so that `grad_A * v` is
 ``∇(\\mathbf{A} ⋅ \\mathbf{v})`` at fixed ``\\mathbf{v}``. `q` and `m` override
-`species`.
+`species`. Potentials follow the SI convention
+``\\mathbf{p} = \\gamma m \\mathbf{v} + q \\mathbf{A}`` (no ``1/c`` factor); convert
+Gaussian CGS potentials to SI or normalize first.
 
 # Examples
 ```jldoctest

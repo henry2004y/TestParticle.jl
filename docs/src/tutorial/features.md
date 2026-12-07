@@ -33,7 +33,12 @@ The table below summarizes the key features and tracing capabilities in `TestPar
 
 ## Unit Conversions and Scaling
 
-By default, SI units are used. However, you can define your own unit systems by setting reference scales for mass, charge, magnetic field, length, and time.
+By default, SI units are used. All equations of motion (full-orbit, relativistic, guiding-center, and canonical), pushers, and diagnostics follow the SI electromagnetic convention (no $1/c$ factor), supporting both physical SI units and normalized dimensionless units (`q = ±1, m = 1`, plus `c = 1` for relativistic tracing with $V_0 = c$).
+
+**Gaussian CGS units**—which include explicit $1/c$ factors in $\mathbf{E} + (\mathbf{v}/c)\times\mathbf{B}$, $\mathbf{v}_E = c(\mathbf{E}\times\hat{\mathbf{b}})/B$, and $\mathbf{p} = \gamma m\mathbf{v} + (q/c)\mathbf{A}$—are **not** natively supported by passing raw CGS values into `prepare`. Handle Gaussian CGS problems in either of two ways:
+
+1. **Convert to SI** before calling `prepare` ($1\,\mathrm{G} = 10^{-4}\,\mathrm{T}$, $1\,\mathrm{statV\,cm^{-1}} = 2.99792458\times 10^{4}\,\mathrm{V\,m^{-1}}$, $1\,\mathrm{cm} = 10^{-2}\,\mathrm{m}$), retaining compatibility with built-in CODATA species, `Unitful.jl`, and SI diagnostics (`get_energy`, `energy2velocity`, `get_work_rates`).
+2. **Normalize to dimensionless units** using Gaussian reference scales ($\Omega_0 = |q|B_0/(mc)$, $t_0 = \Omega_0^{-1}$, $\ell_0 = V_0/\Omega_0$, $E_0 = (V_0/c)B_0$), which maps the Gaussian full-orbit, guiding-center, and canonical equations identically onto the normalized system solved by `prepare(; E, B, q = ±1, m = 1)` (with `c = c_phys / V₀`, or `c = 1` when $V_0 = c$).
 
 - **Check out the demos on unit conversions**:
     - [Dimensionless Units](@ref Dimensionless-Units-and-Normalization)

@@ -73,8 +73,11 @@ When `f` is not provided, the model's equations are used: in-place for mutable a
 out-of-place for `StaticArray`s. The default equations of a model imply it, and `TraceProblem{M}`
 throws on those of another. Custom `f` keeps `M`.
 
-Normalized units need no separate equations: prepare `p` with `q = 1, m = 1`, and
-`c = 1` for the relativistic case.
+All models follow SI electromagnetic conventions (no ``1/c`` factor on
+``\\mathbf{v} \\times \\mathbf{B}`` or ``q\\mathbf{A}``). Normalized units need no separate
+equations: prepare `p` with `q = ±1, m = 1` (and `c = 1` when normalized to `c` in
+relativistic mode). Convert Gaussian CGS inputs to SI or normalize with Gaussian reference
+scales before calling [`prepare`](@ref).
 
 # Examples
 ```jldoctest

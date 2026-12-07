@@ -4,6 +4,9 @@ This example shows how to trace charged particles with Unitful units.
 
 TL;DR: Tracing with units is convenient although not as performant as tracing in dimensionless units.
 
+!!! note "Electromagnetic unit conventions"
+    `Unitful.jl` checks dimensions against the SI equation form ($\mathbf{E} + \mathbf{v}\times\mathbf{B}$), so raw Gaussian CGS quantities (which require an explicit $1/c$ factor on $\mathbf{v}\times\mathbf{B}$) are not natively supported. Convert Gaussian CGS inputs to SI or normalize to dimensionless units before tracing.
+
 ```@example unit
 using TestParticle, StaticArrays
 using Unitful
