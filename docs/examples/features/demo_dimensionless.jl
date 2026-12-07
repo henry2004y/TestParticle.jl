@@ -43,6 +43,8 @@
 #
 # where all the coefficients with subscript 0 are expressed in SI units. All the variables with a prime are written in the dimensionless units.
 #
+# Gaussian CGS equations (``\mathrm{d}\mathbf{v}/\mathrm{d}t = (q/m)(\mathbf{E} + (\mathbf{v}/c)\times\mathbf{B})``) reduce to the exact same dimensionless form under ``\Omega_0 = |q|B_0/(mc)``, ``t_0 = \Omega_0^{-1}``, ``l_0 = U_0 t_0``, and ``E_0 = (U_0/c)B_0``.
+#
 # The normalized equation is the general one with ``q = m = 1``, so tracing in
 # dimensionless units only needs `prepare(; E, B, q = 1, m = 1)`.
 #

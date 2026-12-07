@@ -14,7 +14,7 @@ The motion of a particle with mass $m$ and charge $q$ in an electric field $\mat
 \frac{d\mathbf{p}}{dt} = q(\mathbf{E} + \mathbf{v} \times \mathbf{B})
 ```
 
-where $\mathbf{p} = \gamma m \mathbf{v}$ is the relativistic momentum, and $\gamma = 1/\sqrt{1 - v^2/c^2}$ is the Lorentz factor. For non-relativistic cases, $\gamma \approx 1$ and $\mathbf{p} = m \mathbf{v}$.
+where $\mathbf{p} = \gamma m \mathbf{v}$ is the relativistic momentum, and $\gamma = 1/\sqrt{1 - v^2/c^2}$ is the Lorentz factor. For non-relativistic cases, $\gamma \approx 1$ and $\mathbf{p} = m \mathbf{v}$. `TestParticle.jl` uses SI electromagnetic conventions (no $1/c$ factor on $\mathbf{v} \times \mathbf{B}$) across all models, pushers, and diagnostics; see [Unit Conversions and Scaling](@ref) for dimensionless normalization and Gaussian CGS handling.
 
 ![Lorentz Force](../figures/orbit_example.png)
 *Figure 1: Illustration of the Lorentz force on a charged particle (Placeholder).*
