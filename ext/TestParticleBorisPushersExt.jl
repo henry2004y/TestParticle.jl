@@ -6,27 +6,31 @@ import TestParticle: TraceProblem, FullOrbit, RelativisticOrbit, AdaptiveHybrid,
     AbstractField, Field, ZeroField, PerpField, FieldInterpolator, FieldInterpolator1D,
     FieldInterpolator2D, SphericalFieldInterpolator,
     _to_gpu_grid, _project_perp, _eval_E_with_B,
-    get_x, get_magnetic_properties, _promote_p,
+    get_x, get_magnetic_properties, _promote_p, _promote_ad_type, _promote_ad_val,
     _gc_to_full, _gc_state_at_switch, _gc_switch_state_checked,
     init_gc_integrator, reinit_gc_integrator!, gc_step!,
     is_time_dependent, _foreach_chunk, ODE_DEFAULT_ISOUTOFDOMAIN, DEFAULT_PROB_FUNC,
-    _isoutside_callback
+    _isoutside_callback,
+    AbstractDetector, _detector_signed_distance, _detector_valid_intersection,
+    trace_first_crossing, _run_backward_pass
 
 using BorisPushers
 import BorisPushers: AbstractBoris, Boris, AdaptiveBoris, MultistepBoris,
     AdaptiveMultistepBoris, Vay, AdaptiveVay, HigueraCary, AdaptiveHigueraCary,
-    CachedFields, update_velocity, adapt_field_to_gpu, _node_fields,
+    CachedFields, update_velocity, update_velocity_half, update_velocity_node,
+    update_velocity_resync, advance_boris, adapt_field_to_gpu, _node_fields,
     SavingPlan, use_saveat, saveat_reached, saveat_interpolate, _span_direction
 
 using SciMLBase: AbstractODEProblem, BasicEnsembleAlgorithm,
     EnsembleProblem, EnsembleSolution, EnsembleContext,
     FullSpecialize, LinearInterpolation, ODEProblem, ReturnCode,
-    build_solution, isadaptive, EnsembleSerial, EnsembleThreads
+    build_solution, isadaptive, EnsembleSerial, EnsembleThreads, CallbackSet
 import SciMLBase: solve
+import SciMLBase
 
 using LinearAlgebra: norm, ⋅, ×
 using MuladdMacro: @muladd
-using StaticArrays: SVector, SA
+using StaticArrays: SVector, SA, StaticArray
 import Adapt
 using BorisPushers: Backend, CPU
 using Random: default_rng, Xoshiro
@@ -41,8 +45,12 @@ const RelOnlyBoris = Union{Vay, AdaptiveVay, HigueraCary, AdaptiveHigueraCary}
 
 _boris_rhs(u, p, t) = nothing
 _boris_rel_rhs(u, p, t) = nothing
+_boris_rhs!(du, u, p, t) = nothing
+_boris_rel_rhs!(du, u, p, t) = nothing
 _equations_model(::typeof(_boris_rhs)) = FullOrbit
 _equations_model(::typeof(_boris_rel_rhs)) = RelativisticOrbit
+_equations_model(::typeof(_boris_rhs!)) = FullOrbit
+_equations_model(::typeof(_boris_rel_rhs!)) = RelativisticOrbit
 
 # Boris solvers build their own update from `p.q2m`, `p.E` and `p.B` (plus `c` for
 # relativistic orbits); `AdaptiveHybrid` only supports `FullOrbit`.
@@ -75,15 +83,15 @@ end
 
 @inline function _boris_promote_p(::FOProblem, ::Type{T}, p) where {T}
     p_T = _promote_p(T, p)
-    p_T isa NamedTuple || return (; q2m = T(p.q2m), E = p.E, B = p.B)
+    p_T isa NamedTuple || return (; q2m = _promote_ad_val(T, p.q2m), E = p.E, B = p.B)
     return hasproperty(p_T, :c) ? (; p_T..., c = nothing) : p_T
 end
 
 @inline function _boris_promote_p(::RelFOProblem, ::Type{T}, p) where {T}
     p_T = _promote_p(T, p)
-    c_val = T(_speed_of_light(p))
+    c_val = _promote_ad_val(T, _speed_of_light(p))
     return p_T isa NamedTuple ? (; p_T..., c = c_val) :
-        (; q2m = T(p.q2m), E = p.E, B = p.B, c = c_val)
+        (; q2m = _promote_ad_val(T, p.q2m), E = p.E, B = p.B, c = c_val)
 end
 
 function SciMLBase.__solve(
@@ -127,14 +135,18 @@ function SciMLBase.__solve(
     )
 end
 
-function _boris_problem(prob::BorisProblem)
-    T = eltype(prob.u0)
-    tspan = (T(prob.tspan[1]), T(prob.tspan[2]))
+function _boris_problem(
+        prob::BorisProblem, ::Type{T} = eltype(prob.u0), mutable_u0::Bool = false
+    ) where {T}
+    tspan = (_promote_ad_val(T, prob.tspan[1]), _promote_ad_val(T, prob.tspan[2]))
     p = _boris_promote_p(prob, T, prob.p)
-    rhs = prob isa RelFOProblem ? _boris_rel_rhs : _boris_rhs
-    return ODEProblem{false, FullSpecialize}(
-        rhs, SVector{6, T}(prob.u0), tspan, p
-    )
+    if mutable_u0
+        rhs! = prob isa RelFOProblem ? _boris_rel_rhs! : _boris_rhs!
+        return ODEProblem{true, FullSpecialize}(rhs!, Vector{T}(prob.u0), tspan, p)
+    else
+        rhs = prob isa RelFOProblem ? _boris_rel_rhs : _boris_rhs
+        return ODEProblem{false, FullSpecialize}(rhs, SVector{6, T}(prob.u0), tspan, p)
+    end
 end
 
 function _boris_initial_dt(prob::BorisProblem, alg)
@@ -152,11 +164,12 @@ function _boris_initial_dt(prob::BorisProblem, alg)
 end
 
 function _boris_check_limits(prob::BorisProblem, dt, alg, maxiters)
-    T = typeof(dt)
-    tspan = prob.tspan
-    timescale = max(abs(tspan[1]), abs(tspan[2]), abs(tspan[2] - tspan[1]))
-    min_dt = 10 * eps(T) * timescale
-    if abs(dt) < min_dt
+    dt_val = SciMLBase.value(dt)
+    t0_val = SciMLBase.value(prob.tspan[1])
+    t1_val = SciMLBase.value(prob.tspan[2])
+    timescale = max(abs(t0_val), abs(t1_val), abs(t1_val - t0_val))
+    min_dt = 10 * eps(typeof(dt_val)) * timescale
+    if abs(dt_val) < min_dt
         throw(
             ArgumentError(
                 "time step dt is too small, violating min_dt = 10 * eps(typeof(dt))"
@@ -165,8 +178,8 @@ function _boris_check_limits(prob::BorisProblem, dt, alg, maxiters)
     end
 
     if !isadaptive(alg)
-        ttotal = prob.tspan[2] - prob.tspan[1]
-        nt = abs(round(Int, ttotal / dt))
+        ttotal_val = t1_val - t0_val
+        nt = abs(round(Int, ttotal_val / dt_val))
         if nt > maxiters
             throw(
                 ArgumentError("number of iterations nt ($nt) exceeds maxiters ($maxiters)")
@@ -182,6 +195,7 @@ function SciMLBase.solve(
         saveat = (),
         dt::Union{Nothing, Real} = nothing,
         isoutside::F = ODE_DEFAULT_ISOUTOFDOMAIN,
+        callback = nothing,
         save_start::Bool = true,
         save_end::Bool = true,
         save_everystep::Bool = isempty(saveat),
@@ -192,21 +206,30 @@ function SciMLBase.solve(
     ) where {F}
     _check_boris_problem(prob, alg)
     T = eltype(prob.u0)
-    step = dt === nothing ? T(_boris_initial_dt(prob, alg)) : T(dt)
+    step = if dt === nothing
+        _promote_ad_val(T, _boris_initial_dt(prob, alg))
+    else
+        _promote_ad_val(T, dt)
+    end
     _boris_check_limits(prob, step, alg, maxiters)
 
-    ode_prob = _boris_problem(prob)
-    callback = _isoutside_callback(isoutside)
+    T_sol = _promote_ad_type(typeof(step), typeof(prob.tspan[1]))
+    T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[2]))
+    mutable_u0 = callback !== nothing && !(prob.u0 isa StaticArray)
+    ode_prob = _boris_problem(prob, T_sol, mutable_u0)
+    cb_out = _isoutside_callback(isoutside)
+    cb = cb_out === nothing ? callback :
+        callback === nothing ? cb_out : CallbackSet(cb_out, callback)
 
     return if isempty(saveat)
         solve(
             ode_prob, alg; dt = step, save_start, save_end, save_everystep,
-            maxiters, callback, dense = false, kwargs...
+            maxiters, callback = cb, dense = false, kwargs...
         )
     else
         solve(
             ode_prob, alg; dt = step, saveat, save_start, save_end,
-            maxiters, callback, dense = false, kwargs...
+            maxiters, callback = cb, dense = false, kwargs...
         )
     end
 end
@@ -268,12 +291,26 @@ end
     return EnsembleSolution(sols, elapsed_time, true)
 end
 
+function _hybrid_state_eltype(prob::FOProblem)
+    (; u0, tspan, p) = prob
+    r = SVector(u0[1], u0[2], u0[3])
+    E_probe, B_probe = BorisPushers.eval_fields(p.E, p.B, r, tspan[1])
+    T = float(eltype(u0))
+    T = _promote_ad_type(T, typeof(p.q2m))
+    T = _promote_ad_type(T, typeof(p.m))
+    T = _promote_ad_type(T, eltype(E_probe))
+    T = _promote_ad_type(T, eltype(B_probe))
+    return T
+end
+
+@inline _to_time_type(::Type{Tt}, x) where {Tt <: AbstractFloat} = Tt(SciMLBase.value(x))
+@inline _to_time_type(::Type{Tt}, x) where {Tt} = Tt(x)
+
 function _get_sol_type(prob::FOProblem, dt, stats = nothing)
-    u0 = prob.u0
     tspan = prob.tspan
     T_t = typeof(tspan[1] + dt)
     t = Vector{T_t}(undef, 0)
-    T = eltype(u0)
+    T = _hybrid_state_eltype(prob)
     u = Vector{SVector{6, T}}(undef, 0)
     interp = LinearInterpolation(t, u)
     alg = :hybrid
@@ -287,7 +324,9 @@ end
     iszero(Bmag) && return oftype(Bmag, Inf)
     inv_Bmag = inv(Bmag)
     q2m = q / m
-    ρ = hypot(vpar, sqrt(2 * (μ / m) * Bmag)) * inv_Bmag / abs(q2m)
+    v2 = vpar * vpar + 2 * (μ / m) * Bmag
+    v_tot = iszero(v2) ? zero(float(v2)) : sqrt(v2)
+    ρ = v_tot * inv_Bmag / abs(q2m)
     if alg.adiabaticity === :curvature
         return ρ * norm(κ)
     elseif alg.adiabaticity === :gradB
@@ -338,7 +377,7 @@ end
 
 function _adia_sample_stats(prob::FOProblem, save_adiabaticity::Bool)
     save_adiabaticity || return nothing
-    T = eltype(prob.u0)
+    T = _hybrid_state_eltype(prob)
     return (
         adiabaticity = (
             t = typeof(prob.tspan[1])[],
@@ -426,7 +465,7 @@ end
     r = ϵ / α
     r <= T(1 // 4) && return alg.check_interval
     scale = clamp((T(2 // 5) - r) / T(3 // 20), zero(T), one(T))
-    return max(1, round(Int, alg.check_interval * scale))
+    return max(1, round(Int, SciMLBase.value(alg.check_interval * scale)))
 end
 
 @inline function _advance_gc_state(
@@ -447,8 +486,9 @@ end
     v = xv_fo[SVector(4, 5, 6)]
     fields = _node_fields(p_fo, r, t)
     Tt = typeof(t)
-    dt_lim = Tt(_fo_dt(alg, q2m, norm(fields.B(r, t))))
-    dt = clip_dt ? tdir * Tt(clamp(abs(dt_gc), alg.dtmin, dt_lim)) : tdir * dt_lim
+    dt_lim = _to_time_type(Tt, _fo_dt(alg, q2m, norm(fields.B(r, t))))
+    dt = clip_dt ? tdir * _to_time_type(Tt, clamp(abs(dt_gc), alg.dtmin, dt_lim)) :
+        tdir * dt_lim
     v = update_velocity_half(v, r, dt, t, fields, Boris())
     return r, v, dt
 end
@@ -487,7 +527,7 @@ end
     switched_at_boundary = false
     xv_fo = zero(SVector{6, T})
     for _ in 1:16
-        dt_fo_loc = Tt(_fo_dt(alg, q2m, Bmag_curr))
+        dt_fo_loc = _to_time_type(Tt, _fo_dt(alg, q2m, Bmag_curr))
         abs(t_hi - t) <= dt_fo_loc / 2 && break
         dt_mid = (t_hi - t) / 2
         reinit_gc_integrator!(integrator_gc, xv_gc, (t, tspan_end), p_gc, dt_mid)
@@ -499,7 +539,7 @@ end
             )
         end
         code_m != ReturnCode.Success && break
-        t_m = Tt(integrator_gc.t)
+        t_m = _to_time_type(Tt, integrator_gc.t)
         y_m = SVector{5, T}(integrator_gc.u)
         mp_m = get_magnetic_properties(get_x(y_m), t_m, Bfunc)
         ϵ_m = T(_adia_value(mp_m, q, m, y_m[4], y_m[5], alg))
@@ -564,14 +604,12 @@ function _hybrid_one(
     p_fo = (; q2m, m, E = Efunc, B = Bfunc)
     q = q2m * m
     p_gc = (; q, q2m, E = Efunc, B = Bfunc)
-    T = eltype(prob.u0)
     Tt = typeof(tspan[1])
-    tdir = Tt(_span_direction(tspan))
+    tdir = _to_time_type(Tt, _span_direction(tspan))
 
     check_interval = alg.check_interval
-    check_dt = Tt(alg.check_dt)
+    check_dt = _to_time_type(Tt, alg.check_dt)
     n_correct = alg.switch_correction
-    overshoot_limit = T(2) * T(alg.threshold_gc_to_fo)
 
     new_prob = if prob.prob_func === DEFAULT_PROB_FUNC
         prob
@@ -582,12 +620,21 @@ function _hybrid_one(
         _check_hybrid_problem(p_i)
         p_i
     end
-    xv_fo = SVector{6, T}(new_prob.u0)
-    r = xv_fo[SVector(1, 2, 3)]
-    v = xv_fo[SVector(4, 5, 6)]
     t = tspan[1]
+    r_init = SVector{3}(new_prob.u0[1], new_prob.u0[2], new_prob.u0[3])
+    v_init = SVector{3}(new_prob.u0[4], new_prob.u0[5], new_prob.u0[6])
+    fields = _node_fields(p_fo, r_init, t)
+    T = float(eltype(new_prob.u0))
+    T = _promote_ad_type(T, typeof(q2m))
+    T = _promote_ad_type(T, typeof(m))
+    T = _promote_ad_type(T, eltype(fields.E.value))
+    T = _promote_ad_type(T, eltype(fields.B.value))
+    overshoot_limit = T(2) * T(alg.threshold_gc_to_fo)
 
-    fields = _node_fields(p_fo, r, t)
+    r = SVector{3, T}(r_init)
+    v = SVector{3, T}(v_init)
+    xv_fo = vcat(r, v)
+
     ϵ_init, Bmag_r = _fo_adia_value(r, v, fields.E(r, t), Efunc, Bfunc, q, m, t, alg)
     ϵ = T(ϵ_init)
     if ϵ < alg.threshold_gc_to_fo
@@ -608,7 +655,7 @@ function _hybrid_one(
 
         Bmag_curr = T(norm(Bfunc(get_x(xv_gc), t)))
         ω = abs(q2m * Bmag_curr)
-        dt = tdir * Tt(0.5 * 2π / ω)
+        dt = tdir * _to_time_type(Tt, 0.5 * 2π / ω)
         if integrator_gc === nothing
             integrator_gc = init_gc_integrator(xv_gc, (t, tspan[2]), p_gc, dt, alg)
         else
@@ -619,7 +666,7 @@ function _hybrid_one(
         mode = :FO
         xv_gc = zero(SVector{5, T})
         phase = zero(T)
-        dt = tdir * Tt(_fo_dt(alg, q2m, Bmag_r))
+        dt = tdir * _to_time_type(Tt, _fo_dt(alg, q2m, Bmag_r))
         v = update_velocity_half(v, r, dt, t, fields, Boris())
         Bmag_curr = zero(T)
         verbose && _log_mode("Initial mode: FO", ϵ, t)
@@ -632,7 +679,7 @@ function _hybrid_one(
     elseif is_adiabatic
         64
     else
-        estimated_steps = ceil(Int, abs((tspan[2] - tspan[1]) / dt))
+        estimated_steps = ceil(Int, SciMLBase.value(abs((tspan[2] - tspan[1]) / dt)))
         max_cap = iszero(alg.threshold_fo_to_gc) ? 10000 : 512
         clamp(estimated_steps + div(estimated_steps, 10), 10, max_cap)
     end
@@ -652,7 +699,7 @@ function _hybrid_one(
     retcode = ReturnCode.Success
     t_last_check = t
     t_fo_holdoff = t
-    check_scale = Tt(_check_scale(ϵ, alg, mode))
+    check_scale = _to_time_type(Tt, _check_scale(ϵ, alg, mode))
     # A step chosen by a switch must be the one actually taken, otherwise the
     # staggered velocity and the step disagree.
     dt_fixed = false
@@ -682,7 +729,7 @@ function _hybrid_one(
                 break
             end
 
-            t_next = Tt(integrator_gc.t)
+            t_next = _to_time_type(Tt, integrator_gc.t)
             y_next = SVector{5, T}(integrator_gc.u)
             it_next = it + 1
             it_gc = _gc_check_interval(ϵ, alg)
@@ -761,7 +808,7 @@ function _hybrid_one(
                         Bmag_curr = Bmag_next
                         t = t_next
                         xv_gc = y_next
-                        dt = Tt(SciMLBase.get_proposed_dt(integrator_gc))
+                        dt = _to_time_type(Tt, SciMLBase.get_proposed_dt(integrator_gc))
                         if need_save_gc
                             isave, t_last, y_last = _hybrid_save!(
                                 traj, tsave, plan, isave, t_last, y_last, t, xv_fo
@@ -776,7 +823,7 @@ function _hybrid_one(
                     mode = :FO
                     it = 1
                     t_last_check = t
-                    check_scale = Tt(_check_scale(ϵ, alg, mode))
+                    check_scale = _to_time_type(Tt, _check_scale(ϵ, alg, mode))
                     verbose && _log_mode("Switch GC → FO", ϵ, t, get_x(xv_gc))
                     _record_adia!(v_save, adia_t, adia_vals, adia_mode, t, ϵ, :FO)
                     r, v, dt = _enter_fo_from_gc(
@@ -793,7 +840,7 @@ function _hybrid_one(
                     Bmag_curr = Bmag_next
                     t = t_next
                     xv_gc = y_next
-                    dt = Tt(SciMLBase.get_proposed_dt(integrator_gc))
+                    dt = _to_time_type(Tt, SciMLBase.get_proposed_dt(integrator_gc))
                     if need_save_gc
                         isave, t_last, y_last = _hybrid_save!(
                             traj, tsave, plan, isave, t_last, y_last, t, y_out
@@ -821,7 +868,7 @@ function _hybrid_one(
             Bmag_curr = Bmag_next
             t = t_next
             xv_gc = y_next
-            dt = Tt(SciMLBase.get_proposed_dt(integrator_gc))
+            dt = _to_time_type(Tt, SciMLBase.get_proposed_dt(integrator_gc))
             if need_save_gc
                 isave, t_last, y_last = _hybrid_save!(
                     traj, tsave, plan, isave, t_last, y_last, t, y_out
@@ -831,7 +878,7 @@ function _hybrid_one(
             it = it_next
 
         else # Mode == :FO
-            it_eff = max(1, round(Int, check_scale * check_interval))
+            it_eff = max(1, round(Int, SciMLBase.value(check_scale * check_interval)))
             deadline = t_last_check + tdir * check_scale * check_dt
             past_holdoff = tdir * (t - t_fo_holdoff) >= zero(Tt)
             check_now = past_holdoff && _check_due(
@@ -854,7 +901,7 @@ function _hybrid_one(
                         r, v_node, E_r, mp_r, Efunc, Bfunc, q, m, t, alg, short_circuit
                     )
                 )
-                check_scale = Tt(_check_scale(ϵ, alg, mode))
+                check_scale = _to_time_type(Tt, _check_scale(ϵ, alg, mode))
                 deadline = t + tdir * check_scale * check_dt
                 if ϵ < alg.threshold_fo_to_gc
                     xv_sync = vcat(r, v_node)
@@ -879,7 +926,7 @@ function _hybrid_one(
                         # Carry the full-orbit step over instead of resetting
                         # it, capped at half a gyroperiod.
                         omega = abs(q2m * Bmag_curr)
-                        dt = tdir * min(abs(dt), Tt(0.5 * 2π / omega))
+                        dt = tdir * min(abs(dt), _to_time_type(Tt, 0.5 * 2π / omega))
                         if integrator_gc === nothing
                             integrator_gc = init_gc_integrator(
                                 xv_gc, (t, tspan[2]), p_gc, dt, alg
@@ -908,7 +955,7 @@ function _hybrid_one(
                 have_v_node = false
             end
 
-            dt_new = dt_fixed ? dt : tdir * Tt(_fo_dt(alg, q2m, Bmag_r))
+            dt_new = dt_fixed ? dt : tdir * _to_time_type(Tt, _fo_dt(alg, q2m, Bmag_r))
             dt_fixed = false
             dt_rem = tspan[2] - t
             if tdir * dt_new > tdir * dt_rem
@@ -999,6 +1046,138 @@ end
         sols[i] = sol
     end
     return
+end
+
+# --- Zero-Storage Backward Liouville Tracing ---
+
+@muladd function TestParticle.trace_first_crossing(
+        u0, param, tspan, dt, source::AbstractDetector,
+        alg::AbstractBoris = Boris(); isoutside = ODE_DEFAULT_ISOUTOFDOMAIN
+    )
+    !iszero(dt) || throw(ArgumentError("dt must not be zero."))
+    t0_raw, t1_raw = tspan
+    tdir = t1_raw >= t0_raw ? 1 : -1
+    step_raw = tdir * abs(dt)
+    t_zero = float(zero(t0_raw + t1_raw + step_raw))
+    t0 = oftype(t_zero, t0_raw)
+    t1 = oftype(t_zero, t1_raw)
+    step = oftype(t_zero, step_raw)
+
+    r0 = SVector{3}(u0[1], u0[2], u0[3])
+    v0 = SVector{3}(u0[4], u0[5], u0[6])
+
+    s0 = _detector_signed_distance(r0, source)
+    v_half = update_velocity_half(v0, r0, step, t0, param, alg)
+    T = promote_type(eltype(v_half), eltype(r0), typeof(s0), typeof(t0), typeof(t1))
+
+    r_prev = SVector{3, T}(r0)
+    v_prev = SVector{3, T}(v0)
+    s_prev = T(s0)
+    if iszero(s_prev) && _detector_valid_intersection(r_prev, source)
+        return vcat(r_prev, v_prev)
+    end
+
+    t0_val = SciMLBase.value(t0)
+    t1_val = SciMLBase.value(t1)
+    step_val = SciMLBase.value(step)
+    span_val = abs(t1_val - t0_val)
+    abs_step = abs(step_val)
+    n_full = abs_step == 0 ? 0 : floor(Int, span_val / abs_step)
+    tol = 100 * eps(typeof(abs_step)) * max(abs(t0_val), abs(t1_val), one(abs_step))
+
+    t_prev = t0
+    for it in 1:n_full
+        t_cur = (it == n_full && abs(span_val - n_full * abs_step) <= tol) ?
+            t1 : (t0 + it * step)
+        r_next, v_half_next = advance_boris(v_half, r_prev, step, t_prev, param, alg)
+        v_next = update_velocity_node(v_half_next, r_next, step, t_cur, param, alg)
+        if isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN &&
+                isoutside(vcat(r_next, v_next), param, t_cur)
+            return fill(T(NaN), SVector{6, T})
+        end
+        s_next = T(_detector_signed_distance(r_next, source))
+        if s_prev * s_next < 0 || (!iszero(s_prev) && iszero(s_next))
+            θ = s_prev / (s_prev - s_next)
+            r_cross = r_prev + θ * (r_next - r_prev)
+            if _detector_valid_intersection(r_cross, source)
+                v_cross = v_prev + θ * (v_next - v_prev)
+                return vcat(r_cross, v_cross)
+            end
+        end
+        r_prev = SVector{3, T}(r_next)
+        v_prev = SVector{3, T}(v_next)
+        v_half = v_half_next
+        s_prev = s_next
+        t_prev = t_cur
+    end
+
+    dt_rem = t1 - t_prev
+    if abs(SciMLBase.value(dt_rem)) > tol
+        v_half_resync = n_full == 0 ?
+            update_velocity_half(v_prev, r_prev, dt_rem, t_prev, param, alg) :
+            update_velocity_resync(v_half, r_prev, step, dt_rem, t_prev, param, alg)
+        r_next, v_half_next = advance_boris(
+            v_half_resync, r_prev, dt_rem, t_prev, param, alg
+        )
+        v_next = update_velocity_node(v_half_next, r_next, dt_rem, t1, param, alg)
+        if isoutside === ODE_DEFAULT_ISOUTOFDOMAIN ||
+                !isoutside(vcat(r_next, v_next), param, t1)
+            s_next = T(_detector_signed_distance(r_next, source))
+            if s_prev * s_next < 0 || (!iszero(s_prev) && iszero(s_next))
+                θ = s_prev / (s_prev - s_next)
+                r_cross = r_prev + θ * (r_next - r_prev)
+                if _detector_valid_intersection(r_cross, source)
+                    v_cross = v_prev + θ * (v_next - v_prev)
+                    return vcat(r_cross, v_cross)
+                end
+            end
+        end
+    end
+
+    return fill(T(NaN), SVector{6, T})
+end
+
+function TestParticle._run_backward_pass(
+        vx, vy, vz, x0, param, tspan, dt, source::AbstractDetector,
+        f_src, isoutside, alg::AbstractBoris, ensemblealg
+    )
+    param.F isa ZeroField || throw(
+        ArgumentError("Boris solvers need equations without external force `F`.")
+    )
+    if alg isa RelOnlyBoris && !hasproperty(param, :c)
+        throw(
+            ArgumentError("$(nameof(typeof(alg))) requires speed of light `c` in `param`.")
+        )
+    end
+
+    isoutside_fn = isoutside === nothing ? ODE_DEFAULT_ISOUTOFDOMAIN : isoutside
+    nx, ny, nz = length(vx), length(vy), length(vz)
+    grid = CartesianIndices((nx, ny, nz))
+    n = length(grid)
+    dt_back = -abs(dt)
+
+    u0_probe = SVector{6}(x0[1], x0[2], x0[3], vx[1], vy[1], vz[1])
+    st_probe = trace_first_crossing(
+        u0_probe, param, tspan, dt_back, source, alg; isoutside = isoutside_fn
+    )
+    f_probe = f_src(SVector{3, eltype(st_probe)}(vx[1], vy[1], vz[1]))
+    T_out = promote_type(eltype(st_probe), typeof(f_probe))
+    f3d = Array{T_out, 3}(undef, nx, ny, nz)
+
+    ens = ensemblealg isa Union{EnsembleSerial, EnsembleThreads} ? ensemblealg :
+        EnsembleThreads()
+    _foreach_chunk(ens, n) do irange
+        @inbounds for idx in irange
+            ix, iy, iz = Tuple(grid[idx])
+            u0 = SVector{6}(x0[1], x0[2], x0[3], vx[ix], vy[iy], vz[iz])
+            st = trace_first_crossing(
+                u0, param, tspan, dt_back, source, alg; isoutside = isoutside_fn
+            )
+            f3d[ix, iy, iz] = any(isnan, st) ? zero(T_out) :
+                T_out(f_src(st[SA[4, 5, 6]]))
+        end
+    end
+    return f3d
 end
 
 # --- GPU Field Adaptation ---

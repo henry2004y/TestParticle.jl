@@ -24,7 +24,9 @@ _kinetic_energy(p², ::RelativisticCanonical, p) = √(p.m^2 * p.c^4 + p.c^2 * p
     v = _kinetic_to_velocity(_kinetic_momentum(x, p_can, p, t), model, p)
 
     grad_phi = _eval_field(eltype(x), pf.grad_phi, x, t)
-    dp = SVector{3}(q * _grad_A_v(pf.grad_A, x, t, v) - q * grad_phi)
+    dp_raw = q * _grad_A_v(pf.grad_A, x, t, v) - q * grad_phi
+    dp = dp_raw isa ZeroVector ?
+        zero(SVector{3, promote_type(eltype(v), typeof(q))}) : SVector{3}(dp_raw)
     return vcat(v, dp)
 end
 

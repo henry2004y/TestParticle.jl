@@ -10,12 +10,12 @@
     )
     b = Bfunc(x_dual, t)
     b1, b2, b3 = b[1], b[2], b[3]
-    B = SVector{3, T}(
+    B = SVector{3}(
         ForwardDiff.value(Tag, b1),
         ForwardDiff.value(Tag, b2),
         ForwardDiff.value(Tag, b3),
     )
-    JB = SMatrix{3, 3, T, 9}(
+    JB = SMatrix{3, 3}(
         ForwardDiff.partials(Tag, b1, 1),
         ForwardDiff.partials(Tag, b2, 1),
         ForwardDiff.partials(Tag, b3, 1),
@@ -62,11 +62,12 @@ Returns the NamedTuple `(; B, ∇B, κ, b̂, Bmag, JB)`:
 @muladd @inline function get_magnetic_properties(x, t, Bfunc)
     B, JB = _get_B_jacobian(x, t, Bfunc)
 
-    Bmag = norm(B)
-    if iszero(Bmag)
+    B2 = sum(abs2, B)
+    if iszero(B2)
         vzero = zero(B)
-        return (; B, ∇B = vzero, κ = vzero, b̂ = vzero, Bmag, JB)
+        return (; B, ∇B = vzero, κ = vzero, b̂ = vzero, Bmag = zero(float(eltype(B))), JB)
     end
+    Bmag = sqrt(B2)
     inv_Bmag = inv(Bmag)
     b̂ = B * inv_Bmag
     ∇B = JB' * b̂
@@ -84,8 +85,8 @@ Returns `Inf` if the field is zero or the field lines are straight.
 @inline function get_curvature_radius(x, t, Bfunc)
     (; κ) = get_magnetic_properties(x, t, Bfunc)
 
-    k_mag = norm(κ)
-    return iszero(k_mag) ? Inf : inv(k_mag)
+    k2 = sum(abs2, κ)
+    return iszero(k2) ? oftype(float(k2), Inf) : inv(sqrt(k2))
 end
 
 """
@@ -96,14 +97,20 @@ Calculate the adiabaticity parameter `ϵ = ρ / Rc` at position `r` and time `t`
 `ρ = √(vpar² + 2μ|B|/m) / (|q/m| |B|)` is the total-speed gyroradius and `Rc` is
 the radius of curvature of the magnetic field.
 """
+@inline function _total_speed(vpar, μ, m, Bmag)
+    v2 = vpar * vpar + 2 * (μ / m) * Bmag
+    return iszero(v2) ? zero(float(v2)) : sqrt(v2)
+end
+
 @inline function get_adiabaticity(r, Bfunc, q, m, μ, t = 0.0; vpar = 0)
     (; κ, Bmag) = get_magnetic_properties(r, t, Bfunc)
-    iszero(Bmag) && return Inf
+    iszero(Bmag) && return oftype(float(Bmag), Inf)
 
     q2m = q / m
-    ρ = hypot(vpar, sqrt(2 * (μ / m) * Bmag)) / (abs(q2m) * Bmag) # Gyroradius
+    ρ = _total_speed(vpar, μ, m, Bmag) / (abs(q2m) * Bmag) # Gyroradius
+    k2 = sum(abs2, κ)
 
-    return ρ * norm(κ)
+    return iszero(k2) ? zero(float(k2)) : ρ * sqrt(k2)
 end
 
 function get_adiabaticity(r, Bfunc, μ, t::Number = 0.0; species = Proton, vpar = 0)
@@ -115,7 +122,7 @@ end
 function get_adiabaticity(xv, p::NamedTuple, t; model = _state_model(xv))
     x = get_x(xv)
     mp = get_magnetic_properties(x, t, p.B)
-    iszero(mp.Bmag) && return Inf
+    iszero(mp.Bmag) && return oftype(float(mp.Bmag), Inf)
     q, m, vpar, μ = _adiabatic_particle(
         model, xv, p, _eval_E_with_B(p.E, p.B, mp.B, x, t), mp.b̂, mp.Bmag
     )
@@ -178,16 +185,22 @@ callers that already have the field derivatives in hand.
 """
 @inline function _adiabaticity_components(mp, q, m, μ, vpar = 0)
     (; ∇B, κ, Bmag, JB) = mp
-    iszero(Bmag) && return (Inf, Inf, Inf)
+    if iszero(Bmag)
+        inf_T = oftype(float(Bmag), Inf)
+        return (inf_T, inf_T, inf_T)
+    end
 
     q2m = q / m
-    ρ = hypot(vpar, sqrt(2 * (μ / m) * Bmag)) / (abs(q2m) * Bmag)
-    ε_curv = ρ * norm(κ)
-    ε_gradB = ρ * norm(∇B) / Bmag
+    ρ = _total_speed(vpar, μ, m, Bmag) / (abs(q2m) * Bmag)
+    k2 = sum(abs2, κ)
+    g2 = sum(abs2, ∇B)
+    j2 = sum(abs2, JB)
+    ε_curv = iszero(k2) ? zero(float(k2)) : ρ * sqrt(k2)
+    ε_gradB = iszero(g2) ? zero(float(g2)) : ρ * sqrt(g2) / Bmag
 
     # CHIMP's full criterion: ε = ρ · ‖JB‖_F / |B|, where ‖JB‖_F is the
     # Frobenius norm of the B-Jacobian. This dominates both ε_curv and ε_gradB.
-    ε_jac = ρ * sqrt(sum(abs2, JB)) / Bmag
+    ε_jac = iszero(j2) ? zero(float(j2)) : ρ * sqrt(j2) / Bmag
 
     return (ε_curv, ε_gradB, ε_jac)
 end

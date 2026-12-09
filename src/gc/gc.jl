@@ -162,10 +162,13 @@ true
 ```
 """
 function full_to_gc(xv, p; t = 0, model = GuidingCenter())
-    T = float(eltype(xv))
     X, vpar, _, _, μ, _ = _get_gc_parameters(
         xv, p.E, p.B, p.q, p.m, t, model, _speed_of_light(p)
     )
+    T = float(eltype(xv))
+    T = _promote_ad_type(T, eltype(X))
+    T = _promote_ad_type(T, typeof(vpar))
+    T = _promote_ad_type(T, typeof(μ))
     state = SVector{5, T}(X[1], X[2], X[3], vpar, μ)
     return xv isa StaticArray ? state : Vector(state)
 end

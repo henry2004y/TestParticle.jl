@@ -20,6 +20,8 @@ struct ZeroVector end
 
 Base.getindex(::ZeroVector, I...) = 0
 Base.length(::ZeroVector) = 3
+Base.eltype(::Type{ZeroVector}) = Int
+Base.eltype(::ZeroVector) = Int
 Base.iterate(::ZeroVector, state = 1) = state > 3 ? nothing : (0, state + 1)
 
 # Field interface. Field values are also stored, differentiated and combined with
@@ -37,5 +39,12 @@ end
 
 # Field value as `SVector{3, T}`, for the equations that add up field terms. A `ZeroField`
 # term becomes a `ZeroVector`, which the arithmetic drops by dispatch.
-@inline _eval_field(::Type{T}, f, x, t) where {T} = SVector{3, T}(f(x, t))
+@inline _promote_ad_type(::Type{T}, ::Type{<:Union{AbstractFloat, Integer}}) where {T} = T
+@inline _promote_ad_type(::Type{T}, ::Type{Any}) where {T} = T
+@inline _promote_ad_type(::Type{T}, ::Type{S}) where {T, S} = promote_type(T, S)
+
+@inline function _eval_field(::Type{T}, f, x, t) where {T}
+    val = f(x, t)
+    return SVector{3, _promote_ad_type(T, eltype(val))}(val)
+end
 _eval_field(::Type, ::ZeroField, x, t) = ZeroVector()
