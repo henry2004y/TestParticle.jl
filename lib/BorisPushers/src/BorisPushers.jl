@@ -4,7 +4,9 @@ using Reexport
 @reexport using SciMLBase
 import SciMLBase: AbstractODEProblem, EnsembleProblem, EnsembleSolution,
     EnsembleSerial, EnsembleThreads, BasicEnsembleAlgorithm,
-    ReturnCode, build_solution, LinearInterpolation, solve
+    ReturnCode, build_solution, LinearInterpolation, solve,
+    reeval_internals_due_to_modification!
+import OrdinaryDiffEqCore
 import OrdinaryDiffEqCore: OrdinaryDiffEqAlgorithm, OrdinaryDiffEqAdaptiveAlgorithm,
     OrdinaryDiffEqMutableCache, OrdinaryDiffEqConstantCache,
     AbstractController, AbstractControllerCache,
@@ -34,6 +36,7 @@ include("boris_solve.jl")
 include("saveat.jl")
 include("kernels.jl")
 include("ensemble_kernel.jl")
+include("boris_trace.jl")
 
 export Boris, AdaptiveBoris
 export Vay, AdaptiveVay, HigueraCary, AdaptiveHigueraCary
@@ -41,11 +44,13 @@ export MultistepBoris, MultistepBoris2, MultistepBoris4, MultistepBoris6
 export AdaptiveMultistepBoris
 export EnsembleKernel
 export advance_boris, update_velocity, update_velocity_half, update_velocity_node
+export trace_boris, trace_boris!
 
 public AbstractBoris
 public adapt_field_to_gpu, adapt_params, eval_fields
 public SavingPlan, use_saveat, saveat_reached, saveat_interpolate
 public update_velocity_boris, update_velocity_multistep, update_velocity_resync,
     update_velocity_vay, update_velocity_higuera_cary
+public trace_boris_checkpointed
 
 end

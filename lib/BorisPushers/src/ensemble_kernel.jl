@@ -314,15 +314,21 @@ end
 function _init_particles!(
         xv_init::AbstractMatrix{T}, prob, prob_func, n_particles::Int, seed
     ) where {T}
+    n_particles == 0 && return xv_init
     sim_seeds = _sim_seeds(seed, n_particles)
-    if n_particles == 1
-        _init_particle!(xv_init, prob, prob_func, 1, sim_seeds)
-    else
-        _foreach_chunked(n_particles) do i
-            _init_particle!(xv_init, prob, prob_func, i, sim_seeds)
+    new_prob1 = prob_func(prob, _ensemble_context(1, sim_seeds))
+    u0_1 = new_prob1.u0
+    T1 = _promote_ad_type(T, eltype(u0_1))
+    xv_out = T1 === T ? xv_init : zeros(T1, size(xv_init, 1), size(xv_init, 2))
+    @inbounds for c in 1:6
+        xv_out[1, c] = u0_1[c]
+    end
+    if n_particles > 1
+        _foreach_chunked(n_particles - 1) do k
+            _init_particle!(xv_out, prob, prob_func, k + 1, sim_seeds)
         end
     end
-    return xv_init
+    return xv_out
 end
 
 @inline function _store_state!(::Nothing, traj, i, idx, y)
@@ -727,13 +733,12 @@ end
 
 function _solve_kernel_serial(
         prob, backend::Backend, irange;
-        dt, plan, save_start::Bool,
+        dt, tspan = prob.tspan, plan, save_start::Bool,
         save_end::Bool, save_everystep::Bool, workgroup_size::Int,
         xv_current, xv_init, is_cpu_accessible::Bool,
         p_gpu, p_host, alg, nout::Int, nt::Int,
         pin::Bool = false, isoutside::F = ODE_DEFAULT_ISOUTOFDOMAIN
     ) where {F}
-    (; tspan) = prob
     T = eltype(xv_current)
     n_particles = length(irange)
     offset = irange.start - 1
@@ -853,37 +858,10 @@ function _solve_kernel_serial(
     return sols
 end
 
-function _prepare_ensemble_solve(
-        prob, prob_func, backend::Backend, trajectories::Int, dt::Real,
-        plan, save_start::Bool, save_end::Bool, save_everystep::Bool, maxiters::Int;
-        seed = nothing, u0 = nothing, pin::Bool = false
-    )
-    (; tspan, p) = prob
-    prob_u0 = prob.u0
-    T = eltype(prob_u0)
-    dt_T = T(dt)
-    tspan_T = (T(tspan[1]), T(tspan[2]))
+@inline _promote_ad_val(::Type{T}, x::Union{AbstractFloat, Integer}) where {T} = T(x)
+@inline _promote_ad_val(::Type{T}, x) where {T} = promote_type(T, typeof(x))(x)
 
-    timescale = max(abs(tspan_T[1]), abs(tspan_T[2]), abs(tspan_T[2] - tspan_T[1]))
-    min_dt = 10 * eps(T) * timescale
-    if abs(dt_T) < min_dt
-        throw(
-            ArgumentError(
-                "time step dt is too small, violating min_dt = 10 * eps(typeof(dt))"
-            )
-        )
-    end
-
-    p_gpu = adapt_params(p, backend)
-    p_host = p
-
-    ttotal = tspan_T[2] - tspan_T[1]
-    nt = round(Int, abs(ttotal / dt_T))
-
-    if nt > maxiters
-        throw(ArgumentError("number of iterations nt ($nt) exceeds maxiters ($maxiters)"))
-    end
-
+function _count_saved_points(nt::Int, plan, save_start::Bool, save_end::Bool, save_everystep::Bool)
     nout = save_start ? 1 : 0
     if use_saveat(plan)
         nout += length(plan.times) + (save_end ? 1 : 0)
@@ -898,6 +876,51 @@ function _prepare_ensemble_solve(
         end
     elseif save_end
         nout += 1
+    end
+    return nout
+end
+
+function _prepare_ensemble_solve(
+        prob, prob_func, backend::Backend, trajectories::Int, dt::Real,
+        saveat, save_start::Bool, save_end::Bool, save_everystep::Bool, maxiters::Int;
+        seed = nothing, u0 = nothing, pin::Bool = false
+    )
+    (; tspan, p) = prob
+    prob_u0 = prob.u0
+    r0_probe = SVector(prob_u0[1], prob_u0[2], prob_u0[3])
+    v0_probe = SVector(prob_u0[4], prob_u0[5], prob_u0[6])
+    E_probe, B_probe = eval_fields(p.E, p.B, r0_probe, tspan[1])
+    T = _step_eltype(v0_probe, p.q2m, dt, E_probe, B_probe, _speed_of_light(p))
+    T = _promote_ad_type(T, typeof(tspan[1]))
+    T = _promote_ad_type(T, typeof(tspan[2]))
+    if u0 !== nothing
+        T = _promote_ad_type(T, eltype(u0))
+    end
+
+    dt_T = _promote_ad_val(T, dt)
+    tspan_T = (_promote_ad_val(T, tspan[1]), _promote_ad_val(T, tspan[2]))
+
+    dt_val = SciMLBase.value(dt_T)
+    t0_val = SciMLBase.value(tspan_T[1])
+    t1_val = SciMLBase.value(tspan_T[2])
+    timescale = max(abs(t0_val), abs(t1_val), abs(t1_val - t0_val))
+    min_dt = 10 * eps(typeof(dt_val)) * timescale
+    if abs(dt_val) < min_dt
+        throw(
+            ArgumentError(
+                "time step dt is too small, violating min_dt = 10 * eps(typeof(dt))"
+            )
+        )
+    end
+
+    p_gpu = adapt_params(p, backend)
+    p_host = p
+
+    ttotal_val = t1_val - t0_val
+    nt = round(Int, abs(ttotal_val / dt_val))
+
+    if nt > maxiters
+        throw(ArgumentError("number of iterations nt ($nt) exceeds maxiters ($maxiters)"))
     end
 
     n_particles = trajectories
@@ -918,14 +941,29 @@ function _prepare_ensemble_solve(
         _staging_array(backend, T, (n_particles, 6); pin)
     end
 
-    u0 === nothing && _init_particles!(xv_init, prob, prob_func, n_particles, seed)
+    if u0 === nothing
+        xv_init = _init_particles!(xv_init, prob, prob_func, n_particles, seed)
+        if eltype(xv_init) !== T
+            T = eltype(xv_init)
+            dt_T = T(dt_T)
+            tspan_T = (T(tspan_T[1]), T(tspan_T[2]))
+            xv_current = backend isa CPU ? xv_init : KA.zeros(backend, T, n_particles, 6)
+            is_cpu_accessible = xv_current isa Array
+            pin && !is_cpu_accessible && _pin_array!(backend, xv_init)
+        end
+    end
 
     if xv_current !== xv_init
         copyto!(xv_current, xv_init)
     end
+
+    time_type = typeof(tspan_T[1] + dt_T)
+    plan = SavingPlan(saveat, tspan_T, time_type)
+    nout = _count_saved_points(nt, plan, save_start, save_end, save_everystep)
+
     return (;
         nt, nout, xv_current, xv_init, is_cpu_accessible,
-        p_gpu, p_host, tspan = tspan_T, u0 = prob_u0, T, dt = dt_T,
+        p_gpu, p_host, tspan = tspan_T, u0 = prob_u0, T, dt_T, plan, time_type,
     )
 end
 
@@ -956,17 +994,12 @@ function _execute_ensemble_kernel(
     effective_pin = _should_pin(
         backend, pin !== nothing ? pin : ens.pin, raw_output, trajectories
     )
-    T = eltype(base_prob.u0)
-    dt_T = T(dt)
-    tspan_T = (T(base_prob.tspan[1]), T(base_prob.tspan[2]))
-    time_type = typeof(tspan_T[1] + dt_T)
-    plan = SavingPlan(saveat, tspan_T, time_type)
 
     (;
         nt, nout, xv_current, xv_init, is_cpu_accessible,
-        p_gpu, p_host, tspan,
+        p_gpu, p_host, tspan, T, dt_T, plan, time_type,
     ) = _prepare_ensemble_solve(
-        base_prob, prob_func, backend, trajectories, dt_T, plan,
+        base_prob, prob_func, backend, trajectories, dt, saveat,
         save_start, save_end, save_everystep, maxiters;
         seed, u0, pin = effective_pin
     )
@@ -993,7 +1026,7 @@ function _execute_ensemble_kernel(
         Threads.@threads for irange in chunks
             chunk_sols = _solve_kernel_serial(
                 base_prob, backend, irange;
-                dt = dt_T, plan, save_start, save_end, save_everystep, workgroup_size,
+                dt = dt_T, tspan, plan, save_start, save_end, save_everystep, workgroup_size,
                 xv_current, xv_init, is_cpu_accessible,
                 p_gpu, p_host, alg, nout, nt, pin = effective_pin, isoutside
             )
@@ -1005,7 +1038,7 @@ function _execute_ensemble_kernel(
     else
         _solve_kernel_serial(
             base_prob, backend, 1:trajectories;
-            dt = dt_T, plan, save_start, save_end, save_everystep, workgroup_size,
+            dt = dt_T, tspan, plan, save_start, save_end, save_everystep, workgroup_size,
             xv_current, xv_init, is_cpu_accessible,
             p_gpu, p_host, alg, nout, nt, pin = effective_pin, isoutside
         )

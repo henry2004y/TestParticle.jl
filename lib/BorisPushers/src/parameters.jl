@@ -1,8 +1,12 @@
+@inline _promote_ad_type(::Type{T}, ::Type{<:Union{AbstractFloat, Integer}}) where {T} = T
+@inline _promote_ad_type(::Type{T}, ::Type{Any}) where {T} = T
+@inline _promote_ad_type(::Type{T}, ::Type{S}) where {T, S} = promote_type(T, S)
+
 @inline _speed_of_light(p) = hasproperty(p, :c) ? p.c : nothing
 
 @inline _lorentz_factor(u, ::Nothing) = one(eltype(u))
 @inline function _lorentz_factor(u, c::Real)
-    T = float(eltype(u))
+    T = _promote_ad_type(float(eltype(u)), typeof(c))
     return sqrt(one(T) + sum(abs2, u) / T(c)^2)
 end
 
@@ -30,10 +34,12 @@ end
 @inline eval_fields(Efunc, Bfunc, r, t) = (Efunc(r, t), Bfunc(r, t))
 
 @inline function _node_fields(p, r, t)
-    T = eltype(r)
     E_raw, B_raw = eval_fields(p.E, p.B, r, t)
-    E = SVector{3, T}(E_raw)
-    B = SVector{3, T}(B_raw)
+    T0 = _promote_ad_type(float(eltype(r)), typeof(t))
+    TE = _promote_ad_type(T0, eltype(E_raw))
+    TB = _promote_ad_type(T0, eltype(B_raw))
+    E = SVector{3, TE}(E_raw)
+    B = SVector{3, TB}(B_raw)
     return CachedFields(p.q2m, Returns(E), Returns(B), r, t, _speed_of_light(p))
 end
 
