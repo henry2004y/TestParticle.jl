@@ -47,8 +47,8 @@ end
                 end
                 ad_u0 = ForwardDiff.derivative(f_u0, u0_base[4])
                 fd_u0 = _fd_deriv(f_u0, u0_base[4])
-                # Adaptive controllers keep step sizes primal (`SciMLBase.value`), so FD also
-                # sees O(dt^2) step-size perturbation while AD differentiates at fixed step sizes.
+                # Adaptive controllers keep step sizes primal (`SciMLBase.value`), so FD
+                # also sees O(dt^2) step-size noise while AD differentiates at fixed dt.
                 tol_u0 = BorisPushers.SciMLBase.isadaptive(alg) ? 1.0e-3 : 1.0e-5
                 @test ad_u0 ≈ fd_u0 rtol = tol_u0
 
@@ -72,10 +72,13 @@ end
             f_dt(h) = begin
                 p = prepare(; E = E_fn, B = B_fn(1.0), q = 1.0, m = 1.0, c = 2.0)
                 prob = TraceProblem{RelativisticOrbit}(u0_base, (0.0, 20 * h), p)
-                sol = solve(prob, Boris(); dt = h, save_everystep = false, save_start = false)
+                sol = solve(
+                    prob, Boris(); dt = h, save_everystep = false, save_start = false
+                )
                 return sol.u[end][1]
             end
-            @test ForwardDiff.derivative(f_dt, 0.025) ≈ _fd_deriv(f_dt, 0.025; h = 1.0e-7) rtol = 1.0e-4
+            @test ForwardDiff.derivative(f_dt, 0.025) ≈
+                _fd_deriv(f_dt, 0.025; h = 1.0e-7) rtol = 1.0e-4
 
             f_q(q_val) = begin
                 p = prepare(; E = E_fn, B = B_fn(1.0), q = q_val, m = 1.0, c = 2.0)
@@ -88,7 +91,9 @@ end
             f_c(c_val) = begin
                 p = prepare(; E = E_fn, B = B_fn(1.0), q = 1.0, m = 1.0, c = c_val)
                 prob = TraceProblem{RelativisticOrbit}(u0_base, tspan, p)
-                sol = solve(prob, HigueraCary(); dt, save_everystep = false, save_start = false)
+                sol = solve(
+                    prob, HigueraCary(); dt, save_everystep = false, save_start = false
+                )
                 return sol.u[end][1]
             end
             @test ForwardDiff.derivative(f_c, 2.0) ≈ _fd_deriv(f_c, 2.0) rtol = 1.0e-5
@@ -140,7 +145,8 @@ end
                 sols = solve(prob, Boris(), CPU(); dt, trajectories = 2, saveat = 0.25)
                 return sols.u[1].u[end][1] + sols.u[2].u[end][2]
             end
-            @test ForwardDiff.derivative(f_ens_B, 1.0) ≈ _fd_deriv(f_ens_B, 1.0) rtol = 1.0e-5
+            @test ForwardDiff.derivative(f_ens_B, 1.0) ≈
+                _fd_deriv(f_ens_B, 1.0) rtol = 1.0e-5
 
             f_ens_raw(B0) = begin
                 p = prepare(; E = E_fn, B = r -> SA[0.0, 0.0, B0], q = 1.0, m = 1.0)
@@ -151,7 +157,8 @@ end
                 )
                 return raw.u[1, 1, end]
             end
-            @test ForwardDiff.derivative(f_ens_raw, 1.0) ≈ _fd_deriv(f_ens_raw, 1.0) rtol = 1.0e-5
+            @test ForwardDiff.derivative(f_ens_raw, 1.0) ≈
+                _fd_deriv(f_ens_raw, 1.0) rtol = 1.0e-5
 
             # prob_func introducing Dual
             f_ens_pf(vx0) = begin
@@ -164,7 +171,8 @@ end
                 sols = solve(eprob, Boris(), CPU(); dt, trajectories = 2)
                 return sols.u[2].u[end][1]
             end
-            @test ForwardDiff.derivative(f_ens_pf, 1.0) ≈ _fd_deriv(f_ens_pf, 1.0) rtol = 1.0e-5
+            @test ForwardDiff.derivative(f_ens_pf, 1.0) ≈
+                _fd_deriv(f_ens_pf, 1.0) rtol = 1.0e-5
         end
     end
 
@@ -208,7 +216,8 @@ end
                 )
                 return sol.u[end][2]
             end
-            @test ForwardDiff.derivative(f_gc_dt, 0.05) ≈ _fd_deriv(f_gc_dt, 0.05; h = 1.0e-7) rtol = 1.0e-4
+            @test ForwardDiff.derivative(f_gc_dt, 0.05) ≈
+                _fd_deriv(f_gc_dt, 0.05; h = 1.0e-7) rtol = 1.0e-4
 
             # Full-orbit 6-vector u0 converted inside TraceGCProblem with Dual in B
             f_gc_fo(B0) = begin
@@ -216,7 +225,8 @@ end
                 sol = solve(TraceGCProblem(u0_fo, tspan, p), Vern7(); reltol = 1.0e-8)
                 return sol.u[end][2]
             end
-            @test ForwardDiff.derivative(f_gc_fo, 1.0) ≈ _fd_deriv(f_gc_fo, 1.0) rtol = 1.0e-4
+            @test ForwardDiff.derivative(f_gc_fo, 1.0) ≈
+                _fd_deriv(f_gc_fo, 1.0) rtol = 1.0e-4
         end
     end
 
@@ -231,13 +241,15 @@ end
                 u = SA[x, 0.0, 0.0, 1.0e5, 0.0, 0.0]
                 return solve(TraceProblem(u, tspan, p), alg).u[1].u[end][1]
             end
-            @test ForwardDiff.derivative(f_u, 0.0) ≈ _fd_deriv(f_u, 0.0; h = 1.0e-4) rtol = 1.0e-4
+            @test ForwardDiff.derivative(f_u, 0.0) ≈
+                _fd_deriv(f_u, 0.0; h = 1.0e-4) rtol = 1.0e-4
 
             f_b(B0) = begin
                 p = prepare(; B = B_fn(B0), species = Proton)
                 return solve(TraceProblem(u0, tspan, p), alg).u[1].u[end][1]
             end
-            @test ForwardDiff.derivative(f_b, 1.0e-5) ≈ _fd_deriv(f_b, 1.0e-5; h = 1.0e-10) rtol = 1.0e-4
+            @test ForwardDiff.derivative(f_b, 1.0e-5) ≈
+                _fd_deriv(f_b, 1.0e-5; h = 1.0e-10) rtol = 1.0e-4
         end
     end
 
@@ -299,13 +311,15 @@ end
                 )
             )
 
-            J_sph_zero = ForwardDiff.jacobian(r -> cart2sph(r[1], r[2], r[3]), SA[0.0, 0.0, 0.0])
+            J_sph_zero = ForwardDiff.jacobian(
+                r -> cart2sph(r[1], r[2], r[3]), SA[0.0, 0.0, 0.0]
+            )
             @test all(isfinite, J_sph_zero)
             J_sph = ForwardDiff.jacobian(r -> cart2sph(r[1], r[2], r[3]), SA[1.0, 2.0, 3.0])
             @test J_sph[:, 1] ≈ [
                 ForwardDiff.derivative(
-                        x -> cart2sph(x, 2.0, 3.0)[i], 1.0
-                    ) for i in 1:3
+                    x -> cart2sph(x, 2.0, 3.0)[i], 1.0
+                ) for i in 1:3
             ]
         end
     end
@@ -318,12 +332,18 @@ end
             @test_throws ArgumentError TestParticle.ErasedField(r -> SA[0.0, 0.0, d])
             @test_throws ArgumentError prepare(; B = r -> SA[0.0, 0.0, d], erased = true)
             @test_throws ArgumentError TestParticle.ErasedField(r -> arr_sv[1])
-            @test_throws ArgumentError TestParticle.ErasedField(r -> SA[0.0, 0.0, arr_any[1]])
+            @test_throws ArgumentError TestParticle.ErasedField(
+                r -> SA[0.0, 0.0, arr_any[1]]
+            )
         end
     end
 
     @testset "TestParticle solve callback merging and mutable Vector u0" begin
-        let p = prepare(; E = (r, t) -> SA[0.0, 0.0, 0.0], B = (r, t) -> SA[0.0, 0.0, 1.0], q = 1.0, m = 1.0),
+        let p = prepare(;
+                E = (r, t) -> SA[0.0, 0.0, 0.0],
+                B = (r, t) -> SA[0.0, 0.0, 1.0],
+                q = 1.0, m = 1.0
+            ),
                 u0_vec = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
                 kicked = Ref(false)
 
@@ -372,7 +392,9 @@ end
             @test @allocated(trace_first_crossing(u0, p, (0, 5), dt, plane, Boris())) == 0
             @test @allocated(trace_first_crossing(u0, p, tspan, dt, disk, Boris())) == 0
             @test @allocated(trace_first_crossing(u0, p, tspan, dt, sphere, Boris())) == 0
-            @test_throws ArgumentError trace_first_crossing(u0, p, tspan, 0.0, plane, Boris())
+            @test_throws ArgumentError trace_first_crossing(
+                u0, p, tspan, 0.0, plane, Boris()
+            )
 
             # Compare with Meshes / get_first_crossing
             sol = solve(TraceProblem(u0, tspan, p), Boris(); dt)

@@ -89,7 +89,10 @@ function orbit end
 function monitor end
 
 """
-    trace_first_crossing(u0, param, tspan, dt, detector::AbstractDetector, alg; isoutside = ODE_DEFAULT_ISOUTOFDOMAIN) -> SVector{6}
+    trace_first_crossing(
+        u0, param, tspan, dt, detector::AbstractDetector, alg;
+        isoutside = ODE_DEFAULT_ISOUTOFDOMAIN
+    ) -> SVector{6}
 
 Trace a single trajectory from `u0` over `tspan` with step `dt` using `alg` without storing
 the trajectory, returning the linearly interpolated state `[x..., v...]` at the first

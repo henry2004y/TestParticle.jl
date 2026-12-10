@@ -861,7 +861,9 @@ end
 @inline _promote_ad_val(::Type{T}, x::Union{AbstractFloat, Integer}) where {T} = T(x)
 @inline _promote_ad_val(::Type{T}, x) where {T} = promote_type(T, typeof(x))(x)
 
-function _count_saved_points(nt::Int, plan, save_start::Bool, save_end::Bool, save_everystep::Bool)
+function _count_saved_points(
+        nt::Int, plan, save_start::Bool, save_end::Bool, save_everystep::Bool
+    )
     nout = save_start ? 1 : 0
     if use_saveat(plan)
         nout += length(plan.times) + (save_end ? 1 : 0)
@@ -1026,7 +1028,8 @@ function _execute_ensemble_kernel(
         Threads.@threads for irange in chunks
             chunk_sols = _solve_kernel_serial(
                 base_prob, backend, irange;
-                dt = dt_T, tspan, plan, save_start, save_end, save_everystep, workgroup_size,
+                dt = dt_T, tspan, plan, save_start, save_end, save_everystep,
+                workgroup_size,
                 xv_current, xv_init, is_cpu_accessible,
                 p_gpu, p_host, alg, nout, nt, pin = effective_pin, isoutside
             )

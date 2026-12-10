@@ -45,7 +45,10 @@ end
 end
 
 """
-    trace_boris!(xv_out, xv_in, p, dt, t0, nt, alg = Boris(); backend = KA.get_backend(xv_in), workgroup_size = 256)
+    trace_boris!(
+        xv_out, xv_in, p, dt, t0, nt, alg = Boris();
+        backend = KA.get_backend(xv_in), workgroup_size = 256
+    )
 
 Advance a batch of `N` particles stored in `(N, 6)` matrix `xv_in` for `nt` fixed steps of
 size `dt`, writing final `(r, v)` states into `xv_out`. Aliasing `xv_out === xv_in` is

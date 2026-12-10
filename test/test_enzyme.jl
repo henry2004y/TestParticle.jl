@@ -102,7 +102,8 @@ end
             @test g_chk[2] ≈ g_plain[2] rtol = 1.0e-12
             @test g_chk[3] ≈ g_plain[3] rtol = 1.0e-12
 
-            # Edge cases: nt = 0, nt = 1, nt < checkpoints, Int t0, negative dt, time-dependent fields
+            # Edge cases: nt = 0, nt = 1, nt < checkpoints, Int t0, negative dt,
+            # time-dependent fields
             E_td(r, t) = SA[0.1 * r[1] + 0.05 * sin(t), 0.5, -0.1]
             for (nsteps, t0_use, dt_use, scheme, alg_c) in (
                     (0, 0.0, dt, Revolve(1), Boris()),
@@ -128,8 +129,12 @@ end
                     )
                     return sum(abs2, r_end) + 0.1 * sum(abs2, v_end)
                 end
-                gp = Enzyme.autodiff(Reverse, l_plain, Active, Active(r0), Active(v0), Active(1.0))[1]
-                gc = Enzyme.autodiff(Reverse, l_chk, Active, Active(r0), Active(v0), Active(1.0))[1]
+                gp = Enzyme.autodiff(
+                    Reverse, l_plain, Active, Active(r0), Active(v0), Active(1.0)
+                )[1]
+                gc = Enzyme.autodiff(
+                    Reverse, l_chk, Active, Active(r0), Active(v0), Active(1.0)
+                )[1]
                 @test gc[1] ≈ gp[1] rtol = 1.0e-12
                 @test gc[2] ≈ gp[2] rtol = 1.0e-12
                 @test gc[3] ≈ gp[3] rtol = 1.0e-12

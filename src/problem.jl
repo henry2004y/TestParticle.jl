@@ -9,8 +9,12 @@ const PARTICLE_CONSTANTS = (:q, :q2m, :m, :c)
 @inline _promote_ad_val(::Type{T}, x::Union{AbstractFloat, Integer}) where {T} = T(x)
 @inline _promote_ad_val(::Type{T}, x) where {T} = promote_type(T, typeof(x))(x)
 
-@inline _promote_p(::Type{T}, p::NamedTuple{K}) where {T <: AbstractFloat, K} = NamedTuple{K}(
-    map((k, x) -> k in PARTICLE_CONSTANTS && x isa Real ? _promote_ad_val(T, x) : x, K, values(p))
+@inline _promote_p(::Type{T}, p::NamedTuple{K}) where {T <: AbstractFloat, K} =
+    NamedTuple{K}(
+    map(
+        (k, x) -> k in PARTICLE_CONSTANTS && x isa Real ? _promote_ad_val(T, x) : x,
+        K, values(p)
+    )
 )
 @inline _promote_p(::Type{T}, p) where {T} = p
 

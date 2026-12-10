@@ -556,7 +556,9 @@ end
         # Empty batch and error paths
         xv_empty = zeros(0, 6)
         @test trace_boris!(xv_empty, xv_empty, param, dt, t0, nt) === xv_empty
-        @test_throws DimensionMismatch trace_boris!(zeros(2, 5), zeros(2, 5), param, dt, t0, nt)
+        @test_throws DimensionMismatch trace_boris!(
+            zeros(2, 5), zeros(2, 5), param, dt, t0, nt
+        )
         @test_throws DimensionMismatch trace_boris!(zeros(3, 6), xv_in, param, dt, t0, nt)
     end
 end

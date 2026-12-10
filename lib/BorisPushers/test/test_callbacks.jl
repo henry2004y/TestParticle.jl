@@ -42,7 +42,9 @@ const dummy_f!(du, u, p, t) = nothing
                 @test kicked_s[]
 
                 # Reference solve starting directly from the post-callback state
-                prob_ref = ODEProblem(dummy_f, state_at_kick_s[], (t_at_kick_s[], t_end), param)
+                prob_ref = ODEProblem(
+                    dummy_f, state_at_kick_s[], (t_at_kick_s[], t_end), param
+                )
                 # Fixed-step algorithms match to machine precision when dt is unchanged;
                 # adaptive stepping agrees to second order even if dt differs slightly.
                 if !(alg isa AdaptiveBoris)
