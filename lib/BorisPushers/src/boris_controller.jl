@@ -52,9 +52,10 @@ function gyroperiod_dt(integrator, safety)
     return integrator.tdir * (2π * safety * γ) / (abs(q2m) * Bmag)
 end
 
-function stepsize_controller!(integrator, cache::BorisControllerCache, alg)
+function stepsize_controller!(integrator, cache::BorisControllerCache{QT}, alg) where {QT}
     dt_proposed = gyroperiod_dt(integrator, cache.controller.safety)
-    cache.q = dt_proposed === nothing ? one(cache.q) : integrator.dt / dt_proposed
+    q_raw = dt_proposed === nothing ? one(QT) : integrator.dt / dt_proposed
+    cache.q = q_raw isa QT ? q_raw : QT(SciMLBase.value(q_raw))
     return cache.q
 end
 
@@ -67,4 +68,8 @@ end
 
 function step_reject_controller!(integrator, ::BorisControllerCache, alg)
     return nothing
+end
+
+if isdefined(OrdinaryDiffEqCore, :_discontinuity_detection_enabled)
+    OrdinaryDiffEqCore._discontinuity_detection_enabled(::BorisControllerCache) = false
 end

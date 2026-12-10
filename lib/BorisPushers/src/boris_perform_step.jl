@@ -23,27 +23,47 @@ advances relativistic proper velocity `u = γ v` using `inv_c2 = 1 / c^2`.
     return _boris_rotate(v + qE2m, qdt2m * B) + qE2m
 end
 
+@inline function _step_eltype(v, q2m, dt, E_raw, B_raw, c)
+    T = float(eltype(v))
+    T = _promote_ad_type(T, typeof(q2m))
+    T = _promote_ad_type(T, typeof(dt))
+    T = _promote_ad_type(T, eltype(E_raw))
+    T = _promote_ad_type(T, eltype(B_raw))
+    if c !== nothing
+        T = _promote_ad_type(T, typeof(c))
+    end
+    return T
+end
+
 @inline @muladd function update_velocity_boris(u, E, B, qdt2m, inv_c2)
-    T = eltype(u)
+    T = promote_type(eltype(u), eltype(E), eltype(B), typeof(qdt2m), typeof(inv_c2))
+    u_T = SVector{3, T}(u)
     qE2m = qdt2m * E
-    u⁻ = u + qE2m
+    u⁻ = u_T + qE2m
     γ⁻ = sqrt(one(T) + sum(abs2, u⁻) * inv_c2)
     return _boris_rotate(u⁻, (qdt2m / γ⁻) * B) + qE2m
 end
 
-@inline @muladd function _quadratic_gamma(σ::T, τ2_plus_ustar2::T) where {T}
+@inline @muladd function _quadratic_gamma(σ, τ2_plus_ustar2)
+    T = promote_type(typeof(σ), typeof(τ2_plus_ustar2))
     d = sqrt(σ * σ + 4 * τ2_plus_ustar2)
     # Rationalized branch avoids catastrophic cancellation when σ < 0 (large B * dt).
-    γ2 = ifelse(σ >= 0, T(0.5) * (σ + d), 2 * τ2_plus_ustar2 / (d - σ))
+    # Explicit `if` prevents evaluating `0 / 0` in the unselected branch when B = 0.
+    γ2 = if σ >= 0
+        T(0.5) * (σ + d)
+    else
+        2 * τ2_plus_ustar2 / (d - σ)
+    end
     return sqrt(γ2)
 end
 
 @inline @muladd function update_velocity_vay(u, E, B, qdt2m, inv_c2)
-    T = eltype(u)
-    γ = sqrt(one(T) + sum(abs2, u) * inv_c2)
-    v = u / γ
+    T = promote_type(eltype(u), eltype(E), eltype(B), typeof(qdt2m), typeof(inv_c2))
+    u_T = SVector{3, T}(u)
+    γ = sqrt(one(T) + sum(abs2, u_T) * inv_c2)
+    v = u_T / γ
     τ = qdt2m * B
-    u′ = u + (2 * qdt2m) * E + (v × τ)
+    u′ = u_T + (2 * qdt2m) * E + (v × τ)
 
     τ2 = sum(abs2, τ)
     u_star2 = abs2(u′ ⋅ τ) * inv_c2
@@ -56,9 +76,10 @@ end
 end
 
 @inline @muladd function update_velocity_higuera_cary(u, E, B, qdt2m, inv_c2)
-    T = eltype(u)
+    T = promote_type(eltype(u), eltype(E), eltype(B), typeof(qdt2m), typeof(inv_c2))
+    u_T = SVector{3, T}(u)
     qE2m = qdt2m * E
-    u⁻ = u + qE2m
+    u⁻ = u_T + qE2m
     τ = qdt2m * B
 
     τ2 = sum(abs2, τ)
@@ -84,9 +105,8 @@ end
         t_n::SVector{3, T}, n::Int
     ) where {T}
     t_n_mag2 = sum(abs2, t_n)
-    t_n_mag = sqrt(t_n_mag2)
 
-    if t_n_mag < T(TN_MAG_THRESHOLD)
+    if t_n_mag2 < T(TN_MAG_THRESHOLD)^2
         c_n1 = one(T) - T(2 * n * n) * t_n_mag2
 
         n_term1 = T(2 * n)
@@ -96,6 +116,7 @@ end
         c_n2 = n_term1 - c_n6 * t_n_mag2
         c_n3 = T(2 * n * n) - T(4 * n * n + 2 * n * n * n * n) / T(3) * t_n_mag2
     else
+        t_n_mag = sqrt(t_n_mag2)
         alpha_n = atan(t_n_mag)
         n_alpha_n = T(n) * alpha_n
         sin_n_alpha, cos_n_alpha = sincos(n_alpha_n)
@@ -112,13 +133,14 @@ end
 end
 
 @muladd function update_velocity_multistep(v, r, dt, t, n::Int, ::Val{N}, param) where {N}
-    T = eltype(v)
     q2m, Efunc, Bfunc = param.q2m, param.E, param.B
 
     E_raw, B_raw = eval_fields(Efunc, Bfunc, r, t)
+    c = _speed_of_light(param)
+    T = _step_eltype(v, q2m, dt, E_raw, B_raw, c)
+    v_T = SVector{3, T}(v)
     E = SVector{3, T}(E_raw)
     B = SVector{3, T}(B_raw)
-    c = _speed_of_light(param)
 
     if c === nothing
         factor = T(q2m) * T(dt) / (2 * n)
@@ -133,18 +155,18 @@ end
         end
 
         c_n1, c_n2, c_n3, c_n6 = _multistep_rotation_coeffs(t_n, n)
-        v_dot_t = v ⋅ t_n
+        v_dot_t = v_T ⋅ t_n
         e_dot_t = e_n ⋅ t_n
-        v_cross_t = v × t_n
+        v_cross_t = v_T × t_n
         e_cross_t = e_n × t_n
         t_coeff = muladd(c_n3, v_dot_t, c_n6 * e_dot_t)
 
-        return c_n1 * v + c_n2 * (v_cross_t + e_n) + c_n3 * e_cross_t + t_coeff * t_n
+        return c_n1 * v_T + c_n2 * (v_cross_t + e_n) + c_n3 * e_cross_t + t_coeff * t_n
     end
 
     half_qdt2m = T(q2m) * (T(0.5) * T(dt))
     qE2m = half_qdt2m * E
-    u⁻ = v + qE2m
+    u⁻ = v_T + qE2m
     γ⁻ = sqrt(one(T) + sum(abs2, u⁻) / T(c)^2)
     t_n = (half_qdt2m / (n * γ⁻)) * B
     if N != 2
@@ -163,14 +185,15 @@ Advance the velocity `v` (or relativistic momentum-per-mass `γv`) by `dt`, eval
 fields at `(r, t)`.
 """
 @inline @muladd function update_velocity(v, r, dt, t, p, ::Union{Boris, AdaptiveBoris})
-    T = eltype(v)
-    qdt2m = T(p.q2m) * (T(0.5) * T(dt))
     E_raw, B_raw = eval_fields(p.E, p.B, r, t)
+    c = _speed_of_light(p)
+    T = _step_eltype(v, p.q2m, dt, E_raw, B_raw, c)
+    v_T = SVector{3, T}(v)
+    qdt2m = T(p.q2m) * (T(0.5) * T(dt))
     E = SVector{3, T}(E_raw)
     B = SVector{3, T}(B_raw)
-    c = _speed_of_light(p)
-    c === nothing && return update_velocity_boris(v, E, B, qdt2m)
-    return update_velocity_boris(v, E, B, qdt2m, inv(T(c)^2))
+    c === nothing && return update_velocity_boris(v_T, E, B, qdt2m)
+    return update_velocity_boris(v_T, E, B, qdt2m, inv(T(c)^2))
 end
 
 @inline @muladd function update_velocity(
@@ -184,12 +207,13 @@ end
     c === nothing && throw(
         ArgumentError("$(nameof(typeof(alg))) requires speed of light `c` in `p`.")
     )
-    T = eltype(v)
-    qdt2m = T(p.q2m) * (T(0.5) * T(dt))
     E_raw, B_raw = eval_fields(p.E, p.B, r, t)
+    T = _step_eltype(v, p.q2m, dt, E_raw, B_raw, c)
+    v_T = SVector{3, T}(v)
+    qdt2m = T(p.q2m) * (T(0.5) * T(dt))
     E = SVector{3, T}(E_raw)
     B = SVector{3, T}(B_raw)
-    return update_velocity_vay(v, E, B, qdt2m, inv(T(c)^2))
+    return update_velocity_vay(v_T, E, B, qdt2m, inv(T(c)^2))
 end
 
 @inline @muladd function update_velocity(
@@ -199,12 +223,13 @@ end
     c === nothing && throw(
         ArgumentError("$(nameof(typeof(alg))) requires speed of light `c` in `p`.")
     )
-    T = eltype(v)
-    qdt2m = T(p.q2m) * (T(0.5) * T(dt))
     E_raw, B_raw = eval_fields(p.E, p.B, r, t)
+    T = _step_eltype(v, p.q2m, dt, E_raw, B_raw, c)
+    v_T = SVector{3, T}(v)
+    qdt2m = T(p.q2m) * (T(0.5) * T(dt))
     E = SVector{3, T}(E_raw)
     B = SVector{3, T}(B_raw)
-    return update_velocity_higuera_cary(v, E, B, qdt2m, inv(T(c)^2))
+    return update_velocity_higuera_cary(v_T, E, B, qdt2m, inv(T(c)^2))
 end
 
 # The velocity is carried at the half step, as in a leapfrog scheme: the cache
@@ -300,6 +325,27 @@ end
     integrator.u[5] = v_new[2]
     integrator.u[6] = v_new[3]
     return
+end
+
+function SciMLBase.reeval_internals_due_to_modification!(
+        integrator::ODEIntegrator{<:AbstractBoris}, continuous_modification = true;
+        callback_initializealg = nothing
+    )
+    u = integrator.u
+    t = integrator.t
+    dt = integrator.dt
+    p = integrator.p
+    cache = integrator.cache
+    r = SVector(u[1], u[2], u[3])
+    v = SVector(u[4], u[5], u[6])
+
+    fields = _node_fields(p, r, t)
+    cache.v_half = update_velocity_half(v, r, dt, t, fields, integrator.alg)
+    cache.fields = fields
+    cache.dt_prev = dt
+
+    integrator.derivative_discontinuity = false
+    return integrator.reeval_fsal = true
 end
 
 function postamble!(integrator::ODEIntegrator{<:AbstractBoris})

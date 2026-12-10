@@ -41,7 +41,7 @@ function _saveat_times(saveat, tspan, dir, ::Type{T}) where {T}
     raw = if saveat isa Number
         step = abs(T(saveat))
         step == 0 && throw(ArgumentError("saveat must not be zero"))
-        n = floor(Int, abs(t1 - t0) / step)
+        n = floor(Int, SciMLBase.value(abs(t1 - t0) / step))
         T[t0 + dir * k * step for k in 1:n]
     else
         T[T(t) for t in saveat]

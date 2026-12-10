@@ -79,13 +79,18 @@ Adapt.@adapt_structure GPUGrid
     end
 end
 
+@inline _primal_float(x::AbstractFloat) = x
+@inline _primal_float(x::ForwardDiff.Dual) = _primal_float(ForwardDiff.value(x))
+@inline _primal_float(x::Real) = float(x)
+
 @inline _lerp(c0, c1, w) = muladd(w, c1 - c0, c0)
 
-@inline function _search_bracket(coords::AbstractVector{T}, val::T, n::Int32) where {T}
+@inline function _search_bracket(coords::AbstractVector{T}, val::Real, n::Int32) where {T}
+    TW = promote_type(T, typeof(val))
     c_first = @inbounds coords[1]
     c_last = @inbounds coords[n]
-    val <= c_first && return (Int32(1), zero(T))
-    val >= c_last && return (n - Int32(1), one(T))
+    val <= c_first && return (Int32(1), zero(TW))
+    val >= c_last && return (n - Int32(1), one(TW))
 
     low = Int32(1)
     high = n
@@ -103,24 +108,24 @@ end
         c_next = coords[i + 1]
     end
     w = (val - c_i) / (c_next - c_i)
-    return (i, clamp(w, zero(T), one(T)))
+    return (i, clamp(w, zero(TW), one(TW)))
 end
 
 @inline function _axis_bc(
         ax::Union{GPUUniformAxis{T}, GPUNonUniformAxis{T}}, val::Real
     ) where {T}
-    v = T(val)
+    v = val isa Union{AbstractFloat, Integer} ? T(val) : promote_type(T, typeof(val))(val)
     isnan(v) && return (v, true)
     return _apply_extrap(v, ax.x0, ax.xmax, ax.bc)
 end
 
-@inline function _axis_cell(ax::GPUUniformAxis{T}, v_adj::T) where {T}
+@inline function _axis_cell(ax::GPUUniformAxis{T}, v_adj::Real) where {T}
     fv = clamp((v_adj - ax.x0) * ax.inv_dx, zero(T), T(ax.n - Int32(1)))
-    i0 = min(unsafe_trunc(Int32, fv), ax.n - Int32(2))
+    i0 = min(unsafe_trunc(Int32, _primal_float(fv)), ax.n - Int32(2))
     return (i0 + Int32(1), fv - T(i0))
 end
 
-@inline function _axis_cell(ax::GPUNonUniformAxis{T}, v_adj::T) where {T}
+@inline function _axis_cell(ax::GPUNonUniformAxis{T}, v_adj::Real) where {T}
     return _search_bracket(ax.coords, v_adj, ax.n)
 end
 
@@ -128,7 +133,7 @@ end
         ax::Union{GPUUniformAxis{T}, GPUNonUniformAxis{T}}, val::Real
     ) where {T}
     v_adj, out = _axis_bc(ax, val)
-    out && return (Int32(1), zero(T), true)
+    out && return (Int32(1), zero(v_adj), true)
     i, w = _axis_cell(ax, v_adj)
     return (i, w, false)
 end
@@ -153,7 +158,7 @@ end
 # across per-axis out-of-bounds branches (which otherwise spills registers to local memory).
 @inline function _interpolate(g::GPUGrid{N}, q::NTuple{N, Real}) where {N}
     bcs = map(_axis_bc, g.axes, q)
-    _any_out(bcs) && return g.fill
+    _any_out(bcs) && return g.fill + zero(first(bcs)[1]) * zero(g.fill)
     cells = map(_axis_cell, g.axes, map(first, bcs))
     return _multilinear(g.data, map(first, cells), map(last, cells))
 end

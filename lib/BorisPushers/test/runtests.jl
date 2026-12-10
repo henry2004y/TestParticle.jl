@@ -12,6 +12,7 @@ struct CustomParam{E, B}
 end
 
 @testset "step API" include("test_step_api.jl")
+@testset "callbacks" include("test_callbacks.jl")
 
 @testset "BorisPushers.jl" begin
     # Definitions
@@ -513,5 +514,97 @@ end
         )
         @test E_eval == SA[0.0, 1.0, 0.0]
         @test B_eval == SA[0.0, 0.0, 1.0]
+    end
+
+    @testset "trace_boris and trace_boris!" begin
+        param = (; q2m = 1.0, E = constant_Ey, B = constant_Bz, c = 2.0)
+        r0 = SA[0.1, -0.2, 0.3]
+        v0 = SA[0.8, 0.2, -0.1]
+        dt = 0.05
+        nt = 40
+        t0 = 0.0
+        u0 = vcat(r0, v0)
+        prob = ODEProblem(dummy_f, u0, (t0, t0 + nt * dt), param)
+
+        for alg in (
+                Boris(), MultistepBoris2(; n = 2), MultistepBoris4(; n = 2),
+                MultistepBoris6(; n = 2), Vay(), HigueraCary(),
+            )
+            sol = solve(prob, alg; dt, save_everystep = false, save_start = false)
+            r_end, v_end = trace_boris(r0, v0, param, dt, t0, nt, alg)
+            @test vcat(r_end, v_end) ≈ sol.u[end] rtol = 1.0e-13
+        end
+
+        trace_boris(r0, v0, param, dt, t0, 10, Boris())
+        @test @allocated(trace_boris(r0, v0, param, dt, t0, 100, Boris())) == 0
+        @test trace_boris(r0, v0, param, dt, t0, 0, Boris()) == (r0, v0)
+        @test_throws ArgumentError trace_boris(r0, v0, param, dt, t0, -1, Boris())
+
+        xv_in = [0.1 -0.2 0.3 0.8 0.2 -0.1; -0.5 0.4 0.0 0.3 -0.6 0.2]
+        xv_out = similar(xv_in)
+        trace_boris!(xv_out, xv_in, param, dt, t0, nt, Boris())
+        for i in 1:2
+            ri, vi = trace_boris(xv_in[i, 1:3], xv_in[i, 4:6], param, dt, t0, nt, Boris())
+            @test xv_out[i, 1:3] ≈ collect(ri)
+            @test xv_out[i, 4:6] ≈ collect(vi)
+        end
+        # Aliased in-place update (both CPU and KA kernel)
+        xv_alias = copy(xv_in)
+        trace_boris!(xv_alias, xv_alias, param, dt, t0, nt, Boris())
+        @test xv_alias ≈ xv_out
+        xv_ka = copy(xv_in)
+        BorisPushers._trace_boris_kernel!(CPU(), 2)(
+            xv_ka, xv_ka, param, dt, t0, nt, Boris(); ndrange = size(xv_ka, 1)
+        )
+        KernelAbstractions.synchronize(CPU())
+        @test xv_ka ≈ xv_out
+
+        # prob_func called once per particle and placeholder prob.u0 never evaluated
+        calls_small = zeros(Int, 5)
+        B_guard(r, t) = r[1] < 0.5 ?
+            throw(ErrorException("placeholder prob.u0 evaluated")) :
+            constant_Bz(r, t)
+        prob_guard = ODEProblem(
+            dummy_f, SA[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], (0.0, 1.0),
+            (; q2m = 1.0, E = constant_Ey, B = B_guard)
+        )
+        eprob_once = EnsembleProblem(
+            prob_guard;
+            prob_func = (pr, ctx) -> (
+                calls_small[ctx.sim_id] += 1;
+                remake(pr; u0 = SA[1.0, 0.0, 0.0, Float64(ctx.sim_id), 0.0, 0.0])
+            )
+        )
+        sol_once = solve(eprob_once, Boris(), CPU(); dt = 0.1, trajectories = 5)
+        @test all(==(1), calls_small)
+        @test length(sol_once.u) == 5
+
+        calls_large = zeros(Int, 1200)
+        eprob_large = EnsembleProblem(
+            prob_guard;
+            prob_func = (pr, ctx) -> (
+                calls_large[ctx.sim_id] += 1;
+                remake(pr; u0 = SA[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+            )
+        )
+        solve(
+            eprob_large, Boris(), CPU();
+            dt = 0.1, trajectories = 1200, raw_output = true, save_everystep = false
+        )
+        @test all(==(1), calls_large)
+
+        # Empty batch and error paths
+        raw_zero = solve(
+            prob, Boris(), CPU();
+            dt = 0.1, trajectories = 0, raw_output = true, save_everystep = false
+        )
+        @test size(raw_zero.u) == (0, 6, 2)
+        @test isempty(raw_zero.terminated)
+        xv_empty = zeros(0, 6)
+        @test trace_boris!(xv_empty, xv_empty, param, dt, t0, nt) === xv_empty
+        @test_throws DimensionMismatch trace_boris!(
+            zeros(2, 5), zeros(2, 5), param, dt, t0, nt
+        )
+        @test_throws DimensionMismatch trace_boris!(zeros(3, 6), xv_in, param, dt, t0, nt)
     end
 end

@@ -4,6 +4,7 @@
     opts = integrator.opts
     t0, t1 = integrator.sol.prob.tspan
     dt = integrator.dt
+    (dt isa AbstractFloat && t0 isa AbstractFloat && t1 isa AbstractFloat) || return false
     iszero(dt) && return false
 
     !opts.adaptive || return false

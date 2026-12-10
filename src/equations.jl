@@ -6,13 +6,18 @@ get_v(u) = @inbounds SA[u[4], u[5], u[6]]
 @inline function get_dv(v::AbstractVector{T}, x, p, t) where {T <: AbstractFloat}
     E, B = _eval_EB(T, p.E, p.B, x, t)
     F = _eval_field(T, p.F, x, t)
-
-    return SVector{3, T}(T(p.q2m) * (v × B + E) + F / T(p.m))
+    q2m = p.q2m isa Union{AbstractFloat, Integer} ? T(p.q2m) : p.q2m
+    m = p.m isa Union{AbstractFloat, Integer} ? T(p.m) : p.m
+    dv = q2m * (v × B + E) + F / m
+    return dv isa ZeroVector ?
+        zero(SVector{3, _promote_ad_type(T, typeof(q2m))}) : SVector{3}(dv)
 end
 
 @inline function get_dv(v, x, p, t)
     E, B = _eval_EB(p.E, p.B, x, t)
-    return p.q2m * (v × B + E) + p.F(x, t) / p.m
+    dv = p.q2m * (v × B + E) + p.F(x, t) / p.m
+    return dv isa ZeroVector ?
+        zero(SVector{3, promote_type(eltype(v), typeof(p.q2m))}) : dv
 end
 
 """

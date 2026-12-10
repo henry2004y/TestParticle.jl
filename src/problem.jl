@@ -6,15 +6,22 @@
 # user data, keep theirs.
 const PARTICLE_CONSTANTS = (:q, :q2m, :m, :c)
 
-@inline _promote_p(::Type{T}, p::NamedTuple{K}) where {T <: AbstractFloat, K} = NamedTuple{K}(
-    map((k, x) -> k in PARTICLE_CONSTANTS && x isa Real ? T(x) : x, K, values(p))
+@inline _promote_ad_val(::Type{T}, x::Union{AbstractFloat, Integer}) where {T} = T(x)
+@inline _promote_ad_val(::Type{T}, x) where {T} = promote_type(T, typeof(x))(x)
+
+@inline _promote_p(::Type{T}, p::NamedTuple{K}) where {T <: AbstractFloat, K} =
+    NamedTuple{K}(
+    map(
+        (k, x) -> k in PARTICLE_CONSTANTS && x isa Real ? _promote_ad_val(T, x) : x,
+        K, values(p)
+    )
 )
 @inline _promote_p(::Type{T}, p) where {T} = p
 
 @inline function _promote_trace_args(u0, tspan, p)
     T = eltype(u0)
     if T <: AbstractFloat
-        tspan_T = (T(tspan[1]), T(tspan[2]))
+        tspan_T = (_promote_ad_val(T, tspan[1]), _promote_ad_val(T, tspan[2]))
         p_T = _promote_p(T, p)
         return tspan_T, p_T
     else
@@ -187,14 +194,14 @@ end
 end
 
 function _gc_initial_dt(prob::TraceProblem{M}, ::Type{T}) where {M <: _GCModel, T}
-    q2m = prob.p.q2m
-    Bmag = norm(prob.p.B(get_x(prob.u0), prob.tspan[1]))
+    q2m = SciMLBase.value(prob.p.q2m)
+    Bmag = SciMLBase.value(norm(prob.p.B(get_x(prob.u0), prob.tspan[1])))
     if Bmag == 0 || q2m == 0
         return T(1.0e-6)
     end
-    tdir = sign(prob.tspan[2] - prob.tspan[1])
+    tdir = sign(SciMLBase.value(prob.tspan[2] - prob.tspan[1]))
     tdir == 0 && (tdir = one(tdir))
-    γ = _gc_gamma(M(), prob.u0[4], prob.u0[5], Bmag, prob.p)
+    γ = SciMLBase.value(_gc_gamma(M(), prob.u0[4], prob.u0[5], Bmag, prob.p))
     return T(tdir * 0.5 * 2π * γ / abs(q2m * Bmag))
 end
 
@@ -225,6 +232,7 @@ function solve(
             ArgumentError("$(nameof(typeof(alg))) needs a time step `dt`.")
         )
         step = _gc_initial_dt(prob, T)
+        T_sol = T
     else
         ttotal = prob.tspan[2] - prob.tspan[1]
         if !adaptive && sign(dt) != sign(ttotal) && ttotal != 0
@@ -235,19 +243,25 @@ function solve(
                 )
             )
         end
-        step = T(dt)
+        step = _promote_ad_val(T, dt)
+        T_sol = _promote_ad_type(T, typeof(step))
     end
+    T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[1]))
+    T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[2]))
+
+    D_p = _static_dual_type(typeof(prob.p))
+    D_p !== Union{} && (T_sol = _promote_ad_type(T_sol, D_p))
 
     default_f = _gc_default_func(M)
-    ode_prob = if prob.u0 isa SVector{5, T} && prob.tspan isa Tuple{T, T} &&
+    ode_prob = if prob.u0 isa SVector{5, T_sol} && prob.tspan isa Tuple{T_sol, T_sol} &&
             prob.f === default_f
         prob
     else
         # The constructor already promoted `p` and a float `tspan` to `T`.
-        tspan = (T(prob.tspan[1]), T(prob.tspan[2]))
+        tspan = (T_sol(prob.tspan[1]), T_sol(prob.tspan[2]))
         f = prob.f.f in _equations(M) ? default_f :
             ODEFunction{false, FullSpecialize}(prob.f.f)
-        _gc_ode_problem(M, SVector{5, T}(prob.u0), tspan, prob.p, f, prob.prob_func)
+        _gc_ode_problem(M, SVector{5, T_sol}(prob.u0), tspan, prob.p, f, prob.prob_func)
     end
 
     cb_out = _isoutside_callback(isoutside)

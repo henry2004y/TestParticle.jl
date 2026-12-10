@@ -31,6 +31,12 @@ if "makie" in ARGS
     include("test_Makie.jl")
 end
 
+if "enzyme" in ARGS
+    include("test_enzyme.jl")
+end
+
+include("test_ad.jl")
+
 include("test_hybrid.jl")
 include("test_adiabaticity.jl")
 include("test_boris_kernel.jl")

@@ -63,12 +63,14 @@ public ReturnCode, Field, ErasedField, ZeroField, PerpField, PotentialField,
     get_dx!, get_dv!,
     LazyTimeInterpolator,
     GPUGrid, GPUUniformAxis, GPUNonUniformAxis,
+    AbstractDetector, PlaneDetector, DiskDetector, SphereDetector, trace_first_crossing,
     sph2cart, cart2sph, sph2cartvec, cart2sphvec,
     bin_velocity_space, project_vdf,
     FillExtrap, ClampExtrap, WrapExtrap, PeriodicBC, OnTheFly, PreCompute, StorePolicy
 
 include("types.jl")
 include("utility/utility.jl")
+include("utility/detectors.jl")
 include("utility/field_geometry.jl")
 include("utility/work.jl")
 include("utility/interpolation.jl")
@@ -85,6 +87,18 @@ include("deprecated.jl")
 function orbit end
 
 function monitor end
+
+"""
+    trace_first_crossing(
+        u0, param, tspan, dt, detector::AbstractDetector, alg;
+        isoutside = ODE_DEFAULT_ISOUTOFDOMAIN
+    ) -> SVector{6}
+
+Trace a single trajectory from `u0` over `tspan` with step `dt` using `alg` without storing
+the trajectory, returning the linearly interpolated state `[x..., v...]` at the first
+crossing of `detector`, or a `NaN`-filled `SVector{6}` if no crossing occurs.
+"""
+function trace_first_crossing end
 
 function save_trajectory end
 

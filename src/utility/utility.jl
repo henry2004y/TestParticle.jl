@@ -124,10 +124,12 @@ end
 Convert from Cartesian to spherical coordinates vector.
 """
 function cart2sph(x, y, z)
-    r = hypot(x, y, z)
-    if r == 0
-        return SVector{3, eltype(r)}(0, 0, 0)
+    if iszero(SciMLBase.value(x)) && iszero(SciMLBase.value(y)) &&
+            iszero(SciMLBase.value(z))
+        T = float(promote_type(typeof(x), typeof(y), typeof(z)))
+        return zero(SVector{3, T})
     end
+    r = hypot(x, y, z)
     θ = acos(z / r)
     ϕ = atan(y, x)
     # Not `mod2pi`: it computes in Float64, which device kernels may lack or throttle.

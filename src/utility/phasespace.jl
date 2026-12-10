@@ -270,5 +270,5 @@ _bin_centers(e) = range(first(e) + step(e) / 2; step = step(e), length = length(
 _triple(x::Tuple) = x
 _triple(x) = (x, x, x)
 
-_detector_point(x::Real) = SA[Float64(x), 0.0, 0.0]
-_detector_point(p) = SA[Float64(p[1]), Float64(p[2]), Float64(p[3])]
+_detector_point(x::Real) = SA[float(x), zero(float(x)), zero(float(x))]
+_detector_point(p) = SVector{3}(float(p[1]), float(p[2]), float(p[3]))
