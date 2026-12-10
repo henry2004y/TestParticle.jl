@@ -364,6 +364,20 @@ function _copy_override_chunk!(xv_out::Matrix, buf::Matrix, irange)
 end
 
 function _init_particles!(
+        xv_init::Matrix{T}, prob, ::typeof(SciMLBase.DEFAULT_PROB_FUNC),
+        n_particles::Int, seed
+    ) where {T}
+    u0 = prob.u0
+    @inbounds for c in 1:6
+        uc = T(u0[c])
+        for i in 1:n_particles
+            xv_init[i, c] = uc
+        end
+    end
+    return xv_init
+end
+
+function _init_particles!(
         xv_init::Matrix{T}, prob, prob_func, n_particles::Int, seed
     ) where {T}
     n_particles == 0 && return xv_init
@@ -375,6 +389,19 @@ function _init_particles!(
     end
 
     chunks = collect(index_chunks(1:n_particles; n = Threads.nthreads()))
+    OV = Base.promote_op(
+        _init_particles_chunk!, typeof(xv_init), typeof(prob), typeof(prob_func),
+        UnitRange{Int}, typeof(sim_seeds)
+    )
+    if OV === Nothing
+        Threads.@threads for k in eachindex(chunks)
+            _init_particles_chunk!(
+                xv_init, prob, prob_func, chunks[k], sim_seeds
+            )
+        end
+        return xv_init
+    end
+
     overrides = Vector{Union{Nothing, Matrix}}(nothing, length(chunks))
     Threads.@threads for k in eachindex(chunks)
         overrides[k] = _init_particles_chunk!(
@@ -955,7 +982,12 @@ function _count_saved_points(
     return nout
 end
 
-function _prepare_ensemble_solve(
+@noinline function _probe_field_zero(p, r, t)
+    E_probe, B_probe = eval_fields(p.E, p.B, r, t)
+    return zero(eltype(E_probe)) + zero(eltype(B_probe))
+end
+
+@inline function _prepare_ensemble_solve(
         prob, prob_func, backend::Backend, trajectories::Int, dt::Real,
         saveat, save_start::Bool, save_end::Bool, save_everystep::Bool, maxiters::Int;
         seed = nothing, u0 = nothing, pin::Bool = false
@@ -1021,9 +1053,8 @@ function _prepare_ensemble_solve(
     else
         SVector(prob_u0[1], prob_u0[2], prob_u0[3])
     end
-    E_probe, B_probe = eval_fields(p.E, p.B, r_probe, tspan_T[1])
-    T_final = _promote_ad_type(T_cur, eltype(E_probe))
-    T_final = _promote_ad_type(T_final, eltype(B_probe))
+    probe_zero = _probe_field_zero(p, r_probe, tspan_T[1])
+    T_final = _promote_ad_type(T_cur, typeof(probe_zero))
 
     if T_final !== T_cur
         dt_T = _promote_ad_val(T_final, dt)
@@ -1051,22 +1082,21 @@ function _prepare_ensemble_solve(
 
     return (;
         nt, nout, xv_current, xv_init, is_cpu_accessible,
-        p_gpu, p_host, tspan = tspan_T, u0 = prob_u0, T, dt_T, plan, time_type,
+        p_gpu, p_host, tspan = tspan_T, u0 = prob_u0, dt_T, plan,
     )
 end
 
 function _execute_ensemble_kernel(
-        base_prob, prob_func, alg::AbstractBoris, ens::EnsembleKernel;
+        ::Val{Raw}, base_prob, prob_func, alg::AbstractBoris, ens::EnsembleKernel;
         dt::Real, trajectories::Int = 1,
         saveat = (),
         save_start::Bool = true, save_end::Bool = true, save_everystep::Bool = true,
         maxiters::Int = 1_000_000,
         seed = nothing,
         u0 = nothing,
-        raw_output::Bool = false,
         pin::Union{Nothing, Bool} = nothing,
         isoutside::F = ODE_DEFAULT_ISOUTOFDOMAIN
-    ) where {F}
+    ) where {Raw, F}
     if SciMLBase.isadaptive(alg)
         throw(
             ArgumentError(
@@ -1080,21 +1110,23 @@ function _execute_ensemble_kernel(
     backend = ens.backend
     workgroup_size = ens.workgroup_size
     effective_pin = _should_pin(
-        backend, pin !== nothing ? pin : ens.pin, raw_output, trajectories
+        backend, pin !== nothing ? pin : ens.pin, Raw, trajectories
     )
 
     (;
         nt, nout, xv_current, xv_init, is_cpu_accessible,
-        p_gpu, p_host, tspan, T, dt_T, plan, time_type,
+        p_gpu, p_host, tspan, dt_T, plan,
     ) = _prepare_ensemble_solve(
         base_prob, prob_func, backend, trajectories, dt, saveat,
         save_start, save_end, save_everystep, maxiters;
         seed, u0, pin = effective_pin
     )
+    T = eltype(xv_current)
+    time_type = typeof(tspan[1] + dt_T)
 
     t0 = time_ns()
 
-    sols = if raw_output
+    sols = if Raw
         _solve_raw!(
             backend, xv_current, xv_init, 1:trajectories;
             dt = dt_T, tspan, plan, workgroup_size, p_gpu, p_host, alg,
@@ -1173,13 +1205,20 @@ function SciMLBase.__solve(
     output_func = eprob.output_func
     reduction = eprob.reduction
 
-    sols, elapsed_time = _execute_ensemble_kernel(
-        base_prob, prob_func, alg, ens;
-        dt, trajectories, saveat, save_start, save_end,
-        save_everystep, maxiters, seed, u0, raw_output, pin, isoutside
-    )
+    if raw_output
+        sols, _ = _execute_ensemble_kernel(
+            Val(true), base_prob, prob_func, alg, ens;
+            dt, trajectories, saveat, save_start, save_end,
+            save_everystep, maxiters, seed, u0, pin, isoutside
+        )
+        return sols
+    end
 
-    raw_output && return sols
+    sols, elapsed_time = _execute_ensemble_kernel(
+        Val(false), base_prob, prob_func, alg, ens;
+        dt, trajectories, saveat, save_start, save_end,
+        save_everystep, maxiters, seed, u0, pin, isoutside
+    )
 
     final_sols = if output_func !== SciMLBase.DEFAULT_OUTPUT_FUNC
         # States are initialized by now, so `ctx.rng` restarts from the trajectory's seed

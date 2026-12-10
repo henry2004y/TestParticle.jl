@@ -1,14 +1,6 @@
-"""
-    trace_boris(r0, v0, p, dt, t0, nt, alg = Boris()) -> (r, v)
-
-Advance a single particle from `(r0, v0)` at time `t0` for `nt` fixed steps of size `dt`
-using algorithm `alg`, returning the final `(r, v)` without constructing an `ODEIntegrator`
-or allocating trajectory storage.
-"""
-@muladd function trace_boris(
+@inline @muladd function _trace_boris_unchecked(
         r0, v0, p, dt, t0, nt::Integer, alg::AbstractBoris = Boris()
     )
-    nt >= 0 || throw(ArgumentError("nt must be non-negative; got $nt."))
     r_init = SVector{3}(r0[1], r0[2], r0[3])
     v_init = SVector{3}(v0[1], v0[2], v0[3])
     nt == 0 && return (r_init, v_init)
@@ -25,6 +17,20 @@ or allocating trajectory storage.
     return (r, v_end)
 end
 
+"""
+    trace_boris(r0, v0, p, dt, t0, nt, alg = Boris()) -> (r, v)
+
+Advance a single particle from `(r0, v0)` at time `t0` for `nt` fixed steps of size `dt`
+using algorithm `alg`, returning the final `(r, v)` without constructing an `ODEIntegrator`
+or allocating trajectory storage.
+"""
+@muladd function trace_boris(
+        r0, v0, p, dt, t0, nt::Integer, alg::AbstractBoris = Boris()
+    )
+    nt >= 0 || throw(ArgumentError("nt must be non-negative; got $nt."))
+    return _trace_boris_unchecked(r0, v0, p, dt, t0, nt, alg)
+end
+
 @kernel function _trace_boris_kernel!(
         xv_out, xv_in, p, @Const(dt), @Const(t0), @Const(nt), @Const(alg)
     )
@@ -33,7 +39,7 @@ end
         r0 = SVector(xv_in[i, 1], xv_in[i, 2], xv_in[i, 3])
         v0 = SVector(xv_in[i, 4], xv_in[i, 5], xv_in[i, 6])
     end
-    r, v = trace_boris(r0, v0, p, dt, t0, nt, alg)
+    r, v = _trace_boris_unchecked(r0, v0, p, dt, t0, nt, alg)
     @inbounds begin
         xv_out[i, 1] = r[1]
         xv_out[i, 2] = r[2]
