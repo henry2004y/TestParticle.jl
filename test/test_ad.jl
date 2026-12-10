@@ -15,8 +15,20 @@ using KernelAbstractions: CPU
 
 const _FD_H = 1.0e-6
 
+struct _CustomRelParam{Q, E_T, B_T, C}
+    q2m::Q
+    E::E_T
+    B::B_T
+    c::C
+end
+
 function _fd_deriv(f, x::Real; h::Real = _FD_H)
     return (f(x + h) - f(x - h)) / (2 * h)
+end
+
+function _trace_crossing_allocs(u0, p, tspan, dt, det, alg)
+    trace_first_crossing(u0, p, tspan, dt, det, alg)
+    return @allocated trace_first_crossing(u0, p, tspan, dt, det, alg)
 end
 
 @testset "Automatic Differentiation and Detectors" begin
@@ -173,6 +185,56 @@ end
             end
             @test ForwardDiff.derivative(f_ens_pf, 1.0) ≈
                 _fd_deriv(f_ens_pf, 1.0) rtol = 1.0e-5
+
+            # prob_func introducing Dual only on i > 1 (small serial & large threaded)
+            f_ens_pf_late(vx0, n_traj) = begin
+                p = prepare(; E = E_fn, B = r -> SA[0.0, 0.0, 1.0], q = 1.0, m = 1.0)
+                prob = TraceProblem(u0, tspan, p)
+                target = n_traj ÷ 2 + 1
+                pf = (pr, ctx) -> ctx.sim_id == target ?
+                    remake(pr; u0 = SA[0.0, 0.0, 0.0, vx0, 0.0, 0.0]) : pr
+                eprob = EnsembleProblem(prob; prob_func = pf)
+                sols = solve(eprob, Boris(), CPU(); dt, trajectories = n_traj)
+                return sols.u[target].u[end][1]
+            end
+            @test ForwardDiff.derivative(vx -> f_ens_pf_late(vx, 4), 1.0) ≈
+                _fd_deriv(vx -> f_ens_pf_late(vx, 4), 1.0) rtol = 1.0e-5
+            @test ForwardDiff.derivative(vx -> f_ens_pf_late(vx, 1200), 1.0) ≈
+                _fd_deriv(vx -> f_ens_pf_late(vx, 1200), 1.0) rtol = 1.0e-5
+
+            # prob.u0 placeholder never evaluated when prob_func / matrix u0 overrides it
+            f_ens_placeholder(B0) = begin
+                B_guarded(r, t) = r[1] < 0.5 ?
+                    throw(ErrorException("placeholder prob.u0 evaluated")) :
+                    SA[0.0, 0.0, B0]
+                p = prepare(; E = E_fn, B = B_guarded, q = 1.0, m = 1.0)
+                prob = TraceProblem(SA[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], tspan, p)
+                pf = (pr, ctx) -> remake(
+                    pr; u0 = SA[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+                )
+                eprob = EnsembleProblem(prob; prob_func = pf)
+                sols = solve(eprob, Boris(), CPU(); dt, trajectories = 2)
+                return sols.u[1].u[end][2]
+            end
+            @test ForwardDiff.derivative(f_ens_placeholder, 1.0) ≈
+                _fd_deriv(f_ens_placeholder, 1.0) rtol = 1.0e-5
+
+            # Matrix u0 stays unmutated even with raw_output or Dual widening
+            u0_mat = [1.0 0.0 0.0 1.0 0.0 0.0; 2.0 0.0 0.0 1.0 0.0 0.0]
+            u0_mat_orig = copy(u0_mat)
+            f_ens_mat(B0) = begin
+                p = prepare(; E = E_fn, B = r -> SA[0.0, 0.0, B0], q = 1.0, m = 1.0)
+                prob = TraceProblem(u0, tspan, p)
+                raw = solve(
+                    prob, Boris(), CPU();
+                    dt, trajectories = 2, u0 = u0_mat, raw_output = true,
+                    save_everystep = false
+                )
+                return raw.u[1, 1, end]
+            end
+            @test ForwardDiff.derivative(f_ens_mat, 1.0) ≈
+                _fd_deriv(f_ens_mat, 1.0) rtol = 1.0e-5
+            @test u0_mat == u0_mat_orig
         end
     end
 
@@ -227,6 +289,25 @@ end
             end
             @test ForwardDiff.derivative(f_gc_fo, 1.0) ≈
                 _fd_deriv(f_gc_fo, 1.0) rtol = 1.0e-4
+
+            # Dual tspan with automatic dt === nothing in TraceGCProblem
+            f_gc_tspan(t1) = begin
+                sol = solve(
+                    TraceGCProblem(u0_gc, (0.0, t1), p_gc0), Vern7(); reltol = 1.0e-8
+                )
+                return sol.u[end][1]
+            end
+            @test ForwardDiff.derivative(f_gc_tspan, 0.5) ≈
+                _fd_deriv(f_gc_tspan, 0.5) rtol = 1.0e-4
+
+            f_gc_tspan0(t0) = begin
+                sol = solve(
+                    TraceGCProblem(u0_gc, (t0, 0.5), p_gc0), Vern7(); reltol = 1.0e-8
+                )
+                return sol.u[end][1]
+            end
+            @test ForwardDiff.derivative(f_gc_tspan0, 0.0) ≈
+                _fd_deriv(f_gc_tspan0, 0.0) rtol = 1.0e-4
         end
     end
 
@@ -321,6 +402,9 @@ end
                     x -> cart2sph(x, 2.0, 3.0)[i], 1.0
                 ) for i in 1:3
             ]
+            @test cart2sph(1.0e-200, 1.0e-200, 1.0e-200)[1] ≈ sqrt(3) * 1.0e-200
+            @test cart2sph(1.0e200, 1.0e200, 1.0e200)[1] ≈ sqrt(3) * 1.0e200
+            @test cart2sph(0.0, 0.0, 0.0) == SA[0.0, 0.0, 0.0]
         end
     end
 
@@ -388,12 +472,119 @@ end
             @test st_plane[1] ≈ 3.0 atol = 1.0e-12
 
             # Zero heap allocation check (including Int tspan)
-            @test @allocated(trace_first_crossing(u0, p, tspan, dt, plane, Boris())) == 0
-            @test @allocated(trace_first_crossing(u0, p, (0, 5), dt, plane, Boris())) == 0
-            @test @allocated(trace_first_crossing(u0, p, tspan, dt, disk, Boris())) == 0
-            @test @allocated(trace_first_crossing(u0, p, tspan, dt, sphere, Boris())) == 0
+            @test _trace_crossing_allocs(u0, p, tspan, dt, plane, Boris()) == 0
+            @test _trace_crossing_allocs(u0, p, (0, 5), dt, plane, Boris()) == 0
+            @test _trace_crossing_allocs(u0, p, tspan, dt, disk, Boris()) == 0
+            @test _trace_crossing_allocs(u0, p, tspan, dt, sphere, Boris()) == 0
             @test_throws ArgumentError trace_first_crossing(
                 u0, p, tspan, 0.0, plane, Boris()
+            )
+
+            # Reject nonzero external force F; allow low-level param without :F
+            p_forced = prepare(;
+                B = (r, t) -> SA[0.0, 0.0, 0.1], F = r -> SA[1.0, 0.0, 0.0]
+            )
+            @test_throws ArgumentError trace_first_crossing(
+                u0, p_forced, tspan, dt, plane, Boris()
+            )
+            p_nof = (;
+                q2m = 1.0, E = (r, t) -> SA[0.0, 0.0, 0.0],
+                B = (r, t) -> SA[0.0, 0.0, 0.1],
+            )
+            @test trace_first_crossing(u0, p_nof, tspan, dt, plane, Boris()) ≈ st_plane
+
+            # Electron-scale small tspan remainder step is not skipped by floor tol
+            p_free = (;
+                q2m = 1.0, E = (r, t) -> SA[0.0, 0.0, 0.0],
+                B = (r, t) -> SA[0.0, 0.0, 0.0],
+            )
+            st_tiny = trace_first_crossing(
+                SA[0.0, 0.0, 0.0, 1.0e15, 0.0, 0.0], p_free, (0.0, 1.5e-15), 1.0e-15,
+                PlaneDetector(SA[1.2, 0.0, 0.0], SA[1.0, 0.0, 0.0]), Boris()
+            )
+            @test st_tiny[1] ≈ 1.2 atol = 1.0e-12
+
+            # SphereDetector exact segment-sphere intersection & signed distance safety
+            @test all(
+                isfinite,
+                ForwardDiff.jacobian(
+                    r -> SA[TestParticle._detector_signed_distance(r, sphere)],
+                    SA[0.0, 0.0, 0.0]
+                )
+            )
+            @test ForwardDiff.derivative(
+                R -> TestParticle._detector_signed_distance(
+                    SA[0.0, 0.0, 0.0], SphereDetector(SA[0.0, 0.0, 0.0], R)
+                ),
+                3.0
+            ) == -1.0
+            @test TestParticle._detector_signed_distance(
+                SA[3.0e-200, 4.0e-200, 0.0], SphereDetector(SA[0.0, 0.0, 0.0], 1.0e-200)
+            ) ≈ 4.0e-200
+            @test TestParticle._detector_signed_distance(
+                SA[3.0e200, 4.0e200, 0.0], SphereDetector(SA[0.0, 0.0, 0.0], 1.0e200)
+            ) ≈ 4.0e200
+
+            # SphereDetector crossing at extreme scales (1e-200 and 1e200) and Dual radius
+            let sph_tiny = SphereDetector(SA[0.0, 0.0, 0.0], 1.0e-200),
+                    sph_huge = SphereDetector(SA[0.0, 0.0, 0.0], 1.0e200)
+                st_tiny_sph = trace_first_crossing(
+                    SA[0.5e-200, 0.0, 0.0, 1.0e-200, 0.0, 0.0], p_free,
+                    (0.0, 1.0), 1.0, sph_tiny, Boris()
+                )
+                @test st_tiny_sph[1] ≈ 1.0e-200
+                st_huge_sph = trace_first_crossing(
+                    SA[0.5e200, 0.0, 0.0, 1.0e200, 0.0, 0.0], p_free,
+                    (0.0, 1.0), 1.0, sph_huge, Boris()
+                )
+                @test st_huge_sph[1] ≈ 1.0e200
+            end
+            @test ForwardDiff.derivative(
+                R -> trace_first_crossing(
+                    SA[-5.0, 0.0, 0.0, 10.0, 0.0, 0.0], p_free, (0.0, 1.0), 1.0,
+                    SphereDetector(SA[0.0, 0.0, 0.0], R), Boris()
+                )[1],
+                3.0
+            ) ≈ -1.0
+            @test ForwardDiff.derivative(
+                R -> get_first_crossing(
+                    solve(
+                        TraceProblem(
+                            SA[-5.0, 0.0, 0.0, 10.0, 0.0, 0.0], (0.0, 1.0),
+                            prepare(; B = (r, t) -> SA[0.0, 0.0, 0.0], q = 1.0, m = 1.0)
+                        ),
+                        Boris(); dt = 1.0
+                    ),
+                    SphereDetector(SA[0.0, 0.0, 0.0], R)
+                )[1],
+                3.0
+            ) ≈ -1.0
+
+            # Single-step chord entering and exiting sphere (s1 > 0 and s2 > 0)
+            st_chord = trace_first_crossing(
+                SA[-5.0, 0.0, 0.0, 10.0, 0.0, 0.0], p_free, (0.0, 1.0), 1.0,
+                sphere, Boris()
+            )
+            @test st_chord[1] ≈ -3.0 atol = 1.0e-12
+            p_free_tp = prepare(; B = (r, t) -> SA[0.0, 0.0, 0.0], q = 1.0, m = 1.0)
+            sol_chord = solve(
+                TraceProblem(SA[-5.0, 0.0, 0.0, 10.0, 0.0, 0.0], (0.0, 1.0), p_free_tp),
+                Boris(); dt = 1.0
+            )
+            @test get_first_crossing(sol_chord, sphere) ≈ st_chord rtol = 1.0e-12
+
+            # Exact surface radius at crossing and finite AD at tangency
+            st_sph_cross = trace_first_crossing(u0, p, tspan, dt, sphere, Boris())
+            @test hypot(st_sph_cross[1], st_sph_cross[2], st_sph_cross[3]) ≈ 3.0 rtol =
+                1.0e-12
+            @test isfinite(
+                ForwardDiff.derivative(
+                    y -> trace_first_crossing(
+                        SA[-5.0, y, 0.0, 10.0, 0.0, 0.0], p_free, (0.0, 1.0), 1.0,
+                        sphere, Boris()
+                    )[1],
+                    3.0
+                )
             )
 
             # Compare with Meshes / get_first_crossing
@@ -461,6 +652,58 @@ end
                 tspan = (0.0, -4.0), adaptive = false, alg = Boris()
             )
             @test d_det.f ≈ d_mesh.f rtol = 1.0e-12
+
+            # Backward pass rejects nonzero F and RelOnlyBoris, allows no-:F, strips :c
+            p_vdf_forced = prepare(;
+                E = p_vdf.E, B = p_vdf.B, F = r -> SA[1.0, 0.0, 0.0], species = Proton
+            )
+            @test_throws ArgumentError vdf_backward_trace(
+                p_vdf_forced, -200.0e3, src_det, f_src;
+                v_range = 200.0e3, dv = 100.0e3, dt = dt_vdf,
+                tspan = (0.0, -4.0), adaptive = false, alg = Boris()
+            )
+            for rel_alg in (Vay(), AdaptiveVay(), HigueraCary(), AdaptiveHigueraCary())
+                @test_throws ArgumentError vdf_backward_trace(
+                    p_vdf, -200.0e3, src_det, f_src;
+                    v_range = 200.0e3, dv = 100.0e3, dt = dt_vdf,
+                    tspan = (0.0, -4.0), adaptive = false, alg = rel_alg
+                )
+            end
+            p_vdf_nof = (; q2m = p_vdf.q2m, E = p_vdf.E, B = p_vdf.B)
+            d_nof = vdf_backward_trace(
+                p_vdf_nof, -200.0e3, src_det, f_src;
+                v_range = 200.0e3, dv = 100.0e3, dt = dt_vdf,
+                tspan = (0.0, -4.0), adaptive = false, alg = Boris()
+            )
+            @test d_nof.f ≈ d_det.f rtol = 1.0e-12
+
+            # Stripping c keeps FullOrbit non-relativistic even with small c in param
+            p_small_c = prepare(;
+                E = (r, t) -> SA[0.0, B_mag * V_drift, 0.0],
+                B = (r, t) -> SA[0.0, 0.0, B_mag],
+                species = Proton, c = 100.0e3
+            )
+            d_det_c = vdf_backward_trace(
+                p_small_c, -200.0e3, src_det, f_src;
+                v_range = 200.0e3, dv = 100.0e3, dt = dt_vdf,
+                tspan = (0.0, -4.0), adaptive = false, alg = Boris()
+            )
+            d_mesh_c = vdf_backward_trace(
+                p_small_c, -200.0e3, src_mesh, f_src;
+                v_range = 200.0e3, dv = 100.0e3, dt = dt_vdf,
+                tspan = (0.0, -4.0), adaptive = false, alg = Boris()
+            )
+            @test d_det_c.f ≈ d_mesh_c.f rtol = 1.0e-12
+
+            p_custom_c = _CustomRelParam(
+                p_small_c.q2m, p_small_c.E, p_small_c.B, p_small_c.c
+            )
+            d_custom_c = vdf_backward_trace(
+                p_custom_c, -200.0e3, src_det, f_src;
+                v_range = 200.0e3, dv = 100.0e3, dt = dt_vdf,
+                tspan = (0.0, -4.0), adaptive = false, alg = Boris()
+            )
+            @test d_custom_c.f ≈ d_det_c.f rtol = 1.0e-12
         end
     end
 end

@@ -89,8 +89,66 @@ end
 
 @inline function _detector_signed_distance(r, d::SphereDetector)
     δ = r - d.center
-    d2 = sum(abs2, δ)
-    return iszero(d2) ? -oftype(float(d2), d.radius) : sqrt(d2) - d.radius
+    T = promote_type(float(eltype(δ)), typeof(d.radius))
+    return (
+            iszero(SciMLBase.value(δ[1])) && iszero(SciMLBase.value(δ[2])) &&
+            iszero(SciMLBase.value(δ[3]))
+        ) ? -T(d.radius) : hypot(δ[1], δ[2], δ[3]) - d.radius
+end
+
+@inline function _segment_crossing_fraction(
+        r1, r2, s1, s2, detector::Union{PlaneDetector, DiskDetector}
+    )
+    T = promote_type(float(eltype(r1)), float(eltype(r2)), typeof(s1), typeof(s2))
+    if s1 * s2 < 0 || (!iszero(s1) && iszero(s2))
+        θ = T(s1 / (s1 - s2))
+        r_cross = r1 + θ * (r2 - r1)
+        if _detector_valid_intersection(r_cross, detector)
+            return true, θ
+        end
+    end
+    return false, zero(T)
+end
+
+@inline function _segment_crossing_fraction(r1, r2, s1, s2, detector::SphereDetector)
+    d = r2 - r1
+    δ = r1 - detector.center
+    R = detector.radius
+    T = promote_type(
+        float(eltype(d)), float(eltype(δ)), typeof(s1), typeof(s2), typeof(R)
+    )
+    scale = float(
+        max(
+            maximum(abs, SciMLBase.value.(d)),
+            maximum(abs, SciMLBase.value.(δ)),
+            abs(SciMLBase.value(R))
+        )
+    )
+    (iszero(scale) || !isfinite(scale)) && return false, zero(T)
+    d_s = d / scale
+    δ_s = δ / scale
+    R_s = R / scale
+    a = T(sum(abs2, d_s))
+    iszero(SciMLBase.value(a)) && return false, zero(T)
+    b = T(δ_s ⋅ d_s)
+    c = T(sum(abs2, δ_s) - R_s * R_s)
+    Δ = b * b - a * c
+    if Δ >= 0
+        sqrt_Δ = iszero(SciMLBase.value(Δ)) ? zero(T) : sqrt(Δ)
+        inv_a = inv(a)
+        θ1 = (-b - sqrt_Δ) * inv_a
+        if zero(T) < θ1 <= one(T)
+            return true, θ1
+        end
+        θ2 = (-b + sqrt_Δ) * inv_a
+        if zero(T) < θ2 <= one(T)
+            return true, θ2
+        end
+    end
+    if !iszero(s1) && iszero(s2)
+        return true, one(T)
+    end
+    return false, zero(T)
 end
 
 @inline _detector_valid_intersection(r, ::Union{PlaneDetector, SphereDetector}) = true
@@ -114,12 +172,9 @@ function get_first_crossing(sol, detector::AbstractDetector)
         u2 = u[i]
         r2 = get_x(u2)
         s2 = _detector_signed_distance(r2, detector)
-        if s1 * s2 < 0 || (!iszero(s1) && iszero(s2))
-            θ = s1 / (s1 - s2)
-            r_cross = r1 + θ * (r2 - r1)
-            if _detector_valid_intersection(r_cross, detector)
-                return SVector{6, T}(muladd.(θ, u2 - u1, u1))
-            end
+        crossed, θ = _segment_crossing_fraction(r1, r2, s1, s2, detector)
+        if crossed
+            return SVector{6, T}(muladd.(θ, u2 - u1, u1))
         end
         u1, r1, s1 = u2, r2, s2
     end

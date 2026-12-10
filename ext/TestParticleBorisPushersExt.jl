@@ -12,7 +12,7 @@ import TestParticle: TraceProblem, FullOrbit, RelativisticOrbit, AdaptiveHybrid,
     is_time_dependent, _foreach_chunk, ODE_DEFAULT_ISOUTOFDOMAIN, DEFAULT_PROB_FUNC,
     _isoutside_callback,
     AbstractDetector, _detector_signed_distance, _detector_valid_intersection,
-    trace_first_crossing, _run_backward_pass
+    _segment_crossing_fraction, trace_first_crossing, _run_backward_pass
 
 using BorisPushers
 import BorisPushers: AbstractBoris, Boris, AdaptiveBoris, MultistepBoris,
@@ -1055,6 +1055,9 @@ end
         alg::AbstractBoris = Boris(); isoutside = ODE_DEFAULT_ISOUTOFDOMAIN
     )
     !iszero(dt) || throw(ArgumentError("dt must not be zero."))
+    if hasproperty(param, :F) && !(param.F isa ZeroField)
+        throw(ArgumentError("Boris solvers need equations without external force `F`."))
+    end
     t0_raw, t1_raw = tspan
     tdir = t1_raw >= t0_raw ? 1 : -1
     step_raw = tdir * abs(dt)
@@ -1083,7 +1086,8 @@ end
     span_val = abs(t1_val - t0_val)
     abs_step = abs(step_val)
     n_full = abs_step == 0 ? 0 : floor(Int, span_val / abs_step)
-    tol = 100 * eps(typeof(abs_step)) * max(abs(t0_val), abs(t1_val), one(abs_step))
+    time_scale = max(abs(t0_val), abs(t1_val), span_val)
+    tol = 100 * eps(typeof(abs_step)) * time_scale
 
     t_prev = t0
     for it in 1:n_full
@@ -1096,13 +1100,11 @@ end
             return fill(T(NaN), SVector{6, T})
         end
         s_next = T(_detector_signed_distance(r_next, source))
-        if s_prev * s_next < 0 || (!iszero(s_prev) && iszero(s_next))
-            θ = s_prev / (s_prev - s_next)
+        crossed, θ = _segment_crossing_fraction(r_prev, r_next, s_prev, s_next, source)
+        if crossed
             r_cross = r_prev + θ * (r_next - r_prev)
-            if _detector_valid_intersection(r_cross, source)
-                v_cross = v_prev + θ * (v_next - v_prev)
-                return vcat(r_cross, v_cross)
-            end
+            v_cross = v_prev + θ * (v_next - v_prev)
+            return vcat(r_cross, v_cross)
         end
         r_prev = SVector{3, T}(r_next)
         v_prev = SVector{3, T}(v_next)
@@ -1123,13 +1125,13 @@ end
         if isoutside === ODE_DEFAULT_ISOUTOFDOMAIN ||
                 !isoutside(vcat(r_next, v_next), param, t1)
             s_next = T(_detector_signed_distance(r_next, source))
-            if s_prev * s_next < 0 || (!iszero(s_prev) && iszero(s_next))
-                θ = s_prev / (s_prev - s_next)
+            crossed, θ = _segment_crossing_fraction(
+                r_prev, r_next, s_prev, s_next, source
+            )
+            if crossed
                 r_cross = r_prev + θ * (r_next - r_prev)
-                if _detector_valid_intersection(r_cross, source)
-                    v_cross = v_prev + θ * (v_next - v_prev)
-                    return vcat(r_cross, v_cross)
-                end
+                v_cross = v_prev + θ * (v_next - v_prev)
+                return vcat(r_cross, v_cross)
             end
         end
     end
@@ -1141,13 +1143,21 @@ function TestParticle._run_backward_pass(
         vx, vy, vz, x0, param, tspan, dt, source::AbstractDetector,
         f_src, isoutside, alg::AbstractBoris, ensemblealg
     )
-    param.F isa ZeroField || throw(
-        ArgumentError("Boris solvers need equations without external force `F`.")
-    )
-    if alg isa RelOnlyBoris && !hasproperty(param, :c)
+    if hasproperty(param, :F) && !(param.F isa ZeroField)
+        throw(ArgumentError("Boris solvers need equations without external force `F`."))
+    end
+    if alg isa RelOnlyBoris
         throw(
-            ArgumentError("$(nameof(typeof(alg))) requires speed of light `c` in `param`.")
+            ArgumentError(
+                "$(nameof(typeof(alg))) requires `TraceProblem{RelativisticOrbit}`."
+            )
         )
+    end
+    p_fo = if hasproperty(param, :c)
+        param isa NamedTuple ? (; param..., c = nothing) :
+            (; q2m = param.q2m, E = param.E, B = param.B)
+    else
+        param
     end
 
     isoutside_fn = isoutside === nothing ? ODE_DEFAULT_ISOUTOFDOMAIN : isoutside
@@ -1158,7 +1168,7 @@ function TestParticle._run_backward_pass(
 
     u0_probe = SVector{6}(x0[1], x0[2], x0[3], vx[1], vy[1], vz[1])
     st_probe = trace_first_crossing(
-        u0_probe, param, tspan, dt_back, source, alg; isoutside = isoutside_fn
+        u0_probe, p_fo, tspan, dt_back, source, alg; isoutside = isoutside_fn
     )
     f_probe = f_src(SVector{3, eltype(st_probe)}(vx[1], vy[1], vz[1]))
     T_out = promote_type(eltype(st_probe), typeof(f_probe))
@@ -1171,7 +1181,7 @@ function TestParticle._run_backward_pass(
             ix, iy, iz = Tuple(grid[idx])
             u0 = SVector{6}(x0[1], x0[2], x0[3], vx[ix], vy[iy], vz[iz])
             st = trace_first_crossing(
-                u0, param, tspan, dt_back, source, alg; isoutside = isoutside_fn
+                u0, p_fo, tspan, dt_back, source, alg; isoutside = isoutside_fn
             )
             f3d[ix, iy, iz] = any(isnan, st) ? zero(T_out) :
                 T_out(f_src(st[SA[4, 5, 6]]))

@@ -245,9 +245,9 @@ function solve(
         end
         step = _promote_ad_val(T, dt)
         T_sol = _promote_ad_type(T, typeof(step))
-        T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[1]))
-        T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[2]))
     end
+    T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[1]))
+    T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[2]))
 
     D_p = _first_dual_type(prob.p)
     D_p !== Union{} && (T_sol = _promote_ad_type(T_sol, D_p))
