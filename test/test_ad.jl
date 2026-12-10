@@ -331,6 +331,39 @@ end
             end
             @test ForwardDiff.derivative(f_b, 1.0e-5) ≈
                 _fd_deriv(f_b, 1.0e-5; h = 1.0e-10) rtol = 1.0e-4
+
+            # Dual propagation must keep the exact same GC/FO mode sequence as primal
+            alg_adia = AdaptiveHybrid(;
+                dtmax = 1.0e-3, threshold = 0.1, save_adiabaticity = true
+            )
+            sol_primal = solve(
+                TraceProblem(u0, tspan, prepare(; B = B_fn(1.0e-5), species = Proton)),
+                alg_adia
+            ).u[1]
+            modes_du = Ref{Vector{Symbol}}()
+            vals_du = Ref{SVector{6, Float64}}()
+            ForwardDiff.derivative(0.0) do x
+                p = prepare(; B = B_fn(1.0e-5), species = Proton)
+                u = SA[x, 0.0, 0.0, 1.0e5, 0.0, 0.0]
+                sol = solve(TraceProblem(u, tspan, p), alg_adia).u[1]
+                modes_du[] = sol.stats.adiabaticity.mode
+                vals_du[] = ForwardDiff.value.(sol.u[end])
+                return sol.u[end][1]
+            end
+            @test modes_du[] == sol_primal.stats.adiabaticity.mode
+            @test vals_du[] ≈ sol_primal.u[end]
+
+            modes_db = Ref{Vector{Symbol}}()
+            vals_db = Ref{SVector{6, Float64}}()
+            ForwardDiff.derivative(1.0e-5) do B0
+                p = prepare(; B = B_fn(B0), species = Proton)
+                sol = solve(TraceProblem(u0, tspan, p), alg_adia).u[1]
+                modes_db[] = sol.stats.adiabaticity.mode
+                vals_db[] = ForwardDiff.value.(sol.u[end])
+                return sol.u[end][1]
+            end
+            @test modes_db[] == sol_primal.stats.adiabaticity.mode
+            @test vals_db[] ≈ sol_primal.u[end]
         end
     end
 

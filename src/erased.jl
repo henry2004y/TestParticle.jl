@@ -34,19 +34,27 @@ end
 @inline (ef::ErasedFunction)(xu, t) = ef.itd ? ef.raw(xu, t) : ef.raw(xu)
 @inline (ef::ErasedFunction)(xu) = ef.itd ? ef.raw(xu, 0.0) : ef.raw(xu)
 
-function _first_dual_in_type(::Type{T}, depth::Int = 0) where {T}
+function _first_dual_in_type(
+        ::Type{T}, depth::Int = 0, seen::Base.IdSet{Any} = Base.IdSet{Any}()
+    ) where {T}
     T <: ForwardDiff.Dual && return T
-    depth >= 4 && return Union{}
+    depth >= 12 && return Union{}
+    T in seen && return Union{}
+    push!(seen, T)
     if T <: AbstractArray
         ET = eltype(T)
-        return ET === T ? Union{} : _first_dual_in_type(ET, depth + 1)
+        return ET === T ? Union{} : _first_dual_in_type(ET, depth + 1, seen)
     end
     isconcretetype(T) || return Union{}
     for i in 1:fieldcount(T)
-        D = _first_dual_in_type(fieldtype(T, i), depth + 1)
+        D = _first_dual_in_type(fieldtype(T, i), depth + 1, seen)
         D !== Union{} && return D
     end
     return Union{}
+end
+
+@generated function _static_dual_type(::Type{T}) where {T}
+    return :($(_first_dual_in_type(T)))
 end
 
 function _first_dual_type(x, seen = Base.IdSet{Any}())

@@ -97,6 +97,8 @@ end
 # center and back returns the particle where it was. An iteration is kept only if it reduces
 # the residual `‖x - (X + ρ(X))‖`, so where the map stops contracting the result is no worse
 # than zeroth order.
+@inline _primal_norm(v) = norm(SciMLBase.value.(v))
+
 @inline function _gc_switch_state_checked(xv, E, B, q, m, t, niter)
     x, v = _split_xv(xv)
     X, vpar, _, _, μ, phase = _get_gc_parameters(xv, E, B, q, m, t)
@@ -104,7 +106,7 @@ end
     niter > 0 || return state, phase, true
 
     x_rec = _gc_to_full(state, E, B, q, m, t, phase)
-    residual = norm(x - get_x(x_rec))
+    residual = _primal_norm(x - get_x(x_rec))
 
     for _ in 1:niter
         X_next = X + (x - get_x(x_rec))
@@ -112,7 +114,7 @@ end
         phase_next = _gc_phase(f.b̂, f.w)
         state_next = SVector(X_next[1], X_next[2], X_next[3], f.vpar, f.μ)
         x_rec_next = _gc_to_full(state_next, E, B, q, m, t, phase_next)
-        residual_next = norm(x - get_x(x_rec_next))
+        residual_next = _primal_norm(x - get_x(x_rec_next))
         residual_next < residual || break
 
         X, state, phase = X_next, state_next, phase_next
@@ -122,11 +124,11 @@ end
     # issue #667: reject the switch when the gyro-orbit spans a field reversal
     # so `X = x - ρ(X)` fails to invert or `B` flips across `X ± ρ`.
     T = typeof(residual)
-    ρ_len = norm(x - X)
-    tol_pos = 16 * eps(T) * max(norm(x), norm(X), one(T))
+    ρ_len = _primal_norm(x - X)
+    tol_pos = 16 * eps(T) * max(_primal_norm(x), _primal_norm(X), one(T))
     inv_ok = residual <= max(ρ_len / 4, tol_pos)
-    B_X = B(X, t)
-    B_opp = B(2 * X - x, t)
+    B_X = SciMLBase.value.(B(X, t))
+    B_opp = SciMLBase.value.(B(2 * X - x, t))
     B_prod = norm(B_X) * norm(B_opp)
     same_dir = !iszero(B_prod) && (B_X ⋅ B_opp) > (B_prod / 2)
     return state, phase, inv_ok && same_dir

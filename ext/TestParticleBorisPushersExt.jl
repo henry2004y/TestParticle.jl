@@ -135,12 +135,17 @@ function SciMLBase.__solve(
     )
 end
 
+@inline _is_mutable_boris_u0(::Nothing, ::StaticArray) = Val(false)
+@inline _is_mutable_boris_u0(::Nothing, u0) = Val(false)
+@inline _is_mutable_boris_u0(callback, ::StaticArray) = Val(false)
+@inline _is_mutable_boris_u0(callback, u0) = Val(true)
+
 function _boris_problem(
-        prob::BorisProblem, ::Type{T} = eltype(prob.u0), mutable_u0::Bool = false
-    ) where {T}
+        prob::BorisProblem, ::Type{T} = eltype(prob.u0), ::Val{Mutable} = Val(false)
+    ) where {T, Mutable}
     tspan = (_promote_ad_val(T, prob.tspan[1]), _promote_ad_val(T, prob.tspan[2]))
     p = _boris_promote_p(prob, T, prob.p)
-    if mutable_u0
+    if Mutable
         rhs! = prob isa RelFOProblem ? _boris_rel_rhs! : _boris_rhs!
         return ODEProblem{true, FullSpecialize}(rhs!, Vector{T}(prob.u0), tspan, p)
     else
@@ -215,8 +220,7 @@ function SciMLBase.solve(
 
     T_sol = _promote_ad_type(typeof(step), typeof(prob.tspan[1]))
     T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[2]))
-    mutable_u0 = callback !== nothing && !(prob.u0 isa StaticArray)
-    ode_prob = _boris_problem(prob, T_sol, mutable_u0)
+    ode_prob = _boris_problem(prob, T_sol, _is_mutable_boris_u0(callback, prob.u0))
     cb_out = _isoutside_callback(isoutside)
     cb = cb_out === nothing ? callback :
         callback === nothing ? cb_out : CallbackSet(cb_out, callback)

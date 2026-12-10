@@ -249,7 +249,7 @@ function solve(
     T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[1]))
     T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[2]))
 
-    D_p = _first_dual_type(prob.p)
+    D_p = _static_dual_type(typeof(prob.p))
     D_p !== Union{} && (T_sol = _promote_ad_type(T_sol, D_p))
 
     default_f = _gc_default_func(M)
