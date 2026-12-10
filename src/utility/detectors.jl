@@ -112,35 +112,58 @@ end
 
 @inline function _segment_crossing_fraction(r1, r2, s1, s2, detector::SphereDetector)
     d = r2 - r1
-    δ = r1 - detector.center
+    δ1 = r1 - detector.center
     R = detector.radius
     T = promote_type(
-        float(eltype(d)), float(eltype(δ)), typeof(s1), typeof(s2), typeof(R)
+        float(eltype(d)), float(eltype(δ1)), typeof(s1), typeof(s2), typeof(R)
     )
-    scale = float(
-        max(
-            maximum(abs, SciMLBase.value.(d)),
-            maximum(abs, SciMLBase.value.(δ)),
-            abs(SciMLBase.value(R))
-        )
-    )
-    (iszero(scale) || !isfinite(scale)) && return false, zero(T)
-    d_s = d / scale
-    δ_s = δ / scale
-    R_s = R / scale
+    scale_d = float(maximum(abs, SciMLBase.value.(d)))
+    (iszero(scale_d) || !isfinite(scale_d)) && return false, zero(T)
+
+    d_s = d / scale_d
     a = T(sum(abs2, d_s))
     iszero(SciMLBase.value(a)) && return false, zero(T)
-    b = T(δ_s ⋅ d_s)
-    c = T(sum(abs2, δ_s) - R_s * R_s)
-    Δ = b * b - a * c
-    if Δ >= 0
-        sqrt_Δ = iszero(SciMLBase.value(Δ)) ? zero(T) : sqrt(Δ)
-        inv_a = inv(a)
-        θ1 = (-b - sqrt_Δ) * inv_a
+
+    # Parameter of closest approach along segment: θ_mid = -(δ1 ⋅ d) / (d ⋅ d).
+    θ_mid = -T(((δ1 / scale_d) ⋅ d_s) / a)
+    d_norm = T(scale_d) * sqrt(a)
+    R_T = T(R)
+    R_over_d = R_T / d_norm
+    if θ_mid + R_over_d <= zero(T) || θ_mid - R_over_d > one(T)
+        if !iszero(s1) && iszero(s2)
+            return true, one(T)
+        end
+        return false, zero(T)
+    end
+
+    # Compute perpendicular closest-approach vector from the nearer segment endpoint
+    # to avoid catastrophic cancellation between large longitudinal terms.
+    p_perp = if SciMLBase.value(θ_mid) <= 0.5
+        δ1 + θ_mid * d
+    else
+        (r2 - detector.center) + (θ_mid - one(T)) * d
+    end
+    p_norm = if iszero(SciMLBase.value(p_perp[1])) &&
+            iszero(SciMLBase.value(p_perp[2])) && iszero(SciMLBase.value(p_perp[3]))
+        zero(T)
+    else
+        T(hypot(p_perp[1], p_perp[2], p_perp[3]))
+    end
+
+    if p_norm <= R_T
+        Δθ = if iszero(SciMLBase.value(R_T))
+            zero(T)
+        else
+            u_p = p_norm / R_T
+            Δu = one(T) - u_p
+            iszero(SciMLBase.value(Δu)) ? zero(T) :
+                R_over_d * sqrt(Δu * (one(T) + u_p))
+        end
+        θ1 = θ_mid - Δθ
         if zero(T) < θ1 <= one(T)
             return true, θ1
         end
-        θ2 = (-b + sqrt_Δ) * inv_a
+        θ2 = θ_mid + Δθ
         if zero(T) < θ2 <= one(T)
             return true, θ2
         end

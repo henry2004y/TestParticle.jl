@@ -278,6 +278,43 @@ end
             @test ForwardDiff.derivative(f_ens_mat, 1.0) ≈
                 _fd_deriv(f_ens_mat, 1.0) rtol = 1.0e-5
             @test u0_mat == u0_mat_orig
+
+            # EnsembleKernel with Any[...] field return & branching Dual on later particles
+            p_any = prepare(;
+                E = (r, t) -> Any[0.0, 0.0, 0.0],
+                B = (r, t) -> Any[0.0, 0.0, 1.0],
+                q = 1.0, m = 1.0
+            )
+            sol_any = solve(TraceProblem(u0, tspan, p_any), Boris(), CPU(); dt, trajectories = 2)
+            @test length(sol_any.u) == 2
+
+            f_ens_branch_B(B0) = begin
+                B_br(r, t) = r[1] > 1.0 ? SA[0.0, 0.0, B0] : SA[0.0, 0.0, 1.0]
+                p = prepare(; E = E_fn, B = B_br, q = 1.0, m = 1.0)
+                u0_br = [0.0 0.0 0.0 1.0 0.0 0.0; 2.0 0.0 0.0 1.0 0.0 0.0]
+                sols = solve(
+                    TraceProblem(u0, tspan, p), Boris(), CPU();
+                    dt, trajectories = 2, u0 = u0_br
+                )
+                return sols.u[2].u[end][2]
+            end
+            @test ForwardDiff.derivative(f_ens_branch_B, 1.0) ≈
+                _fd_deriv(f_ens_branch_B, 1.0) rtol = 1.0e-5
+
+            # Dynamic Core.Box / Ref{Any} field capturing Dual on i == 2 only
+            f_ens_dyn_box(B0) = begin
+                box = Ref{Any}(B0)
+                B_dyn(r, t) = r[1] > 1.0 ? SA[0.0, 0.0, box[]] : SA[0.0, 0.0, 1.0]
+                p = prepare(; E = E_fn, B = B_dyn, q = 1.0, m = 1.0)
+                u0_br = [0.0 0.0 0.0 1.0 0.0 0.0; 2.0 0.0 0.0 1.0 0.0 0.0]
+                sols = solve(
+                    TraceProblem(u0, tspan, p), Boris(), CPU();
+                    dt, trajectories = 2, u0 = u0_br
+                )
+                return sols.u[2].u[end][2]
+            end
+            @test ForwardDiff.derivative(f_ens_dyn_box, 1.0) ≈
+                _fd_deriv(f_ens_dyn_box, 1.0) rtol = 1.0e-5
         end
     end
 
@@ -414,6 +451,63 @@ end
             end
             @test modes_db[] == sol_primal.stats.adiabaticity.mode
             @test vals_db[] ≈ sol_primal.u[end]
+
+            # AdaptiveHybrid multi-trajectory placeholder safety, trajectories = 0, & Dual tspan
+            @test let B_guard(r, t) = r[1] < 0.0 ?
+                    throw(DomainError(r[1], "placeholder prob.u0 evaluated")) :
+                    SA[0.0, 0.0, 1.0],
+                    p_g = prepare(; B = B_guard, species = Proton),
+                    calls = zeros(Int, 4)
+                pf = (pr, ctx) -> (
+                    calls[ctx.sim_id] += 1;
+                    remake(pr; u0 = SA[1.0 + 0.1 * ctx.sim_id, 0.0, 0.0, 1.0e4, 0.0, 0.0])
+                )
+                prob_g = TraceProblem(
+                    SA[-1.0, 0.0, 0.0, 1.0e4, 0.0, 0.0], (0.0, 1.0e-5), p_g;
+                    prob_func = pf
+                )
+                alg_h = AdaptiveHybrid(; threshold = 0.1, dtmax = 1.0e-6)
+                s_ser = solve(prob_g, alg_h, EnsembleSerial(); trajectories = 4)
+                s_thr = solve(prob_g, alg_h, EnsembleThreads(); trajectories = 4)
+                all(==(2), calls) &&
+                    length(s_ser.u) == 4 && length(s_thr.u) == 4 &&
+                    s_ser.u[4].u[end] ≈ s_thr.u[4].u[end]
+            end
+
+            @test let alg_h = AdaptiveHybrid(; threshold = 0.1, dtmax = 1.0e-6)
+                f_hyb_ens_t(tf) = begin
+                    p = prepare(; B = (r, t) -> SA[0.0, 0.0, 1.0], species = Proton)
+                    prob = TraceProblem(
+                        SA[0.0, 0.0, 0.0, 1.0e4, 0.0, 0.0], (zero(tf), tf), p
+                    )
+                    sols = solve(prob, alg_h, EnsembleThreads(); trajectories = 2)
+                    return sols.u[2].u[end][1]
+                end
+                isapprox(
+                    ForwardDiff.derivative(f_hyb_ens_t, 1.0e-5),
+                    _fd_deriv(f_hyb_ens_t, 1.0e-5; h = 1.0e-11);
+                    rtol = 1.0e-4,
+                )
+            end
+
+            @test let alg_h = AdaptiveHybrid(; threshold = 0.1, dtmax = 1.0e-6)
+                f_hyb_late_dual(vx0) = begin
+                    p = prepare(; B = (r, t) -> SA[0.0, 0.0, 1.0], species = Proton)
+                    pf = (pr, ctx) -> ctx.sim_id == 2 ?
+                        remake(pr; u0 = SA[0.0, 0.0, 0.0, vx0, 0.0, 0.0]) : pr
+                    prob = TraceProblem(
+                        SA[0.0, 0.0, 0.0, 1.0e4, 0.0, 0.0], (0.0, 1.0e-5), p;
+                        prob_func = pf
+                    )
+                    sols = solve(prob, alg_h, EnsembleThreads(); trajectories = 2)
+                    return sols.u[2].u[end][1]
+                end
+                isapprox(
+                    ForwardDiff.derivative(f_hyb_late_dual, 1.0e4),
+                    _fd_deriv(f_hyb_late_dual, 1.0e4; h = 1.0e-1);
+                    rtol = 1.0e-4,
+                )
+            end
         end
     end
 
@@ -625,6 +719,21 @@ end
                     (0.0, 1.0), 1.0, sph_huge, Boris()
                 )
                 @test st_huge_sph[1] ≈ 1.0e200
+            end
+
+            # Perpendicular-distance SphereDetector avoids cancellation on long grazing misses
+            let sph_unit = SphereDetector(SA[0.0, 0.0, 0.0], 1.0)
+                st_miss = trace_first_crossing(
+                    SA[-1.0e9, 2.0, 0.0, 1.0e9, 0.0, 0.0], p_free,
+                    (0.0, 2.0), 2.0, sph_unit, Boris()
+                )
+                @test all(isnan, st_miss)
+                st_hit = trace_first_crossing(
+                    SA[-1.0e9, 0.5, 0.0, 1.0e9, 0.0, 0.0], p_free,
+                    (0.0, 2.0), 2.0, sph_unit, Boris()
+                )
+                @test st_hit[1] ≈ -sqrt(0.75) rtol = 1.0e-5
+                @test st_hit[2] ≈ 0.5 atol = 1.0e-12
             end
             @test ForwardDiff.derivative(
                 R -> trace_first_crossing(
@@ -838,6 +947,26 @@ end
                 tspan = (0.0, -4.0), adaptive = false, alg = Boris()
             )
             @test d_custom_c.f ≈ d_det_c.f rtol = 1.0e-12
+
+            # Fixed-step restriction: trace_first_crossing rejects adaptive algs;
+            # vdf_backward_trace keeps AdaptiveBoris on the adaptive solve path.
+            @test_throws ArgumentError trace_first_crossing(
+                SA[0.0, 0.0, 0.0, 1.0e5, 0.0, 0.0], p_vdf, (0.0, -4.0), dt_vdf,
+                src_det, AdaptiveBoris(safety = 0.05)
+            )
+            d_adap_det = vdf_backward_trace(
+                p_vdf, -200.0e3, src_det, f_src;
+                v_range = 200.0e3, dv = 100.0e3, dt = dt_vdf,
+                tspan = (0.0, -4.0), adaptive = false,
+                alg = AdaptiveBoris(safety = 0.05)
+            )
+            d_adap_mesh = vdf_backward_trace(
+                p_vdf, -200.0e3, src_mesh, f_src;
+                v_range = 200.0e3, dv = 100.0e3, dt = dt_vdf,
+                tspan = (0.0, -4.0), adaptive = false,
+                alg = AdaptiveBoris(safety = 0.05)
+            )
+            @test d_adap_det.f ≈ d_adap_mesh.f rtol = 1.0e-12
         end
     end
 end

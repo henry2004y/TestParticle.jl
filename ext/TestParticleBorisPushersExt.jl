@@ -272,6 +272,8 @@ end
     # The seeds of SciMLBase's ensemble solve, so every solver draws the same states.
     sim_seeds = (isnothing(seed) || prob.prob_func === DEFAULT_PROB_FUNC) ? nothing :
         generate_sim_seeds(nothing, seed, trajectories)
+    trajectories >= 1 ||
+        throw(ArgumentError("trajectories must be >= 1; got $trajectories."))
     if trajectories == 1
         t0 = time_ns()
         sol_1 = _hybrid_one(
@@ -281,47 +283,33 @@ end
         elapsed_time = (time_ns() - t0) * 1.0e-9
         return EnsembleSolution([sol_1], elapsed_time, true)
     end
-    sample_stats = _adia_sample_stats(prob, SaveAdia)
-    sol_type = _get_sol_type(prob, zero(eltype(prob.tspan)), sample_stats)
-    sols = Vector{sol_type}(undef, trajectories)
 
-    elapsed_time = @elapsed _foreach_chunk(ensemblealg, trajectories) do irange
-        _hybrid_adaptive!(
-            sols, prob, irange, alg, plan, isoutside,
+    t0 = time_ns()
+    sol_1, integrator_gc_1 = _hybrid_one(
+        prob, 1, alg, plan, isoutside, save_start, save_end, save_everystep,
+        verbose, sim_seeds, nothing, v_save, Val(true)
+    )
+    sols = Vector{typeof(sol_1)}(undef, trajectories)
+    sols[1] = sol_1
+    sols_out = if ensemblealg isa EnsembleSerial
+        _hybrid_adaptive_serial!(
+            sols, prob, 2:trajectories, alg, plan, isoutside,
+            save_start, save_end, save_everystep, verbose, sim_seeds,
+            integrator_gc_1, v_save
+        )
+    else
+        _hybrid_adaptive_threads!(
+            sols, prob, trajectories, alg, plan, isoutside,
             save_start, save_end, save_everystep, verbose, sim_seeds, v_save
         )
     end
+    elapsed_time = (time_ns() - t0) * 1.0e-9
 
-    return EnsembleSolution(sols, elapsed_time, true)
-end
-
-function _hybrid_state_eltype(prob::FOProblem)
-    (; u0, tspan, p) = prob
-    r = SVector(u0[1], u0[2], u0[3])
-    E_probe, B_probe = BorisPushers.eval_fields(p.E, p.B, r, tspan[1])
-    T = float(eltype(u0))
-    T = _promote_ad_type(T, typeof(p.q2m))
-    T = _promote_ad_type(T, typeof(p.m))
-    T = _promote_ad_type(T, eltype(E_probe))
-    T = _promote_ad_type(T, eltype(B_probe))
-    return T
+    return EnsembleSolution(sols_out, elapsed_time, true)
 end
 
 @inline _to_time_type(::Type{Tt}, x) where {Tt <: AbstractFloat} = Tt(value(x))
 @inline _to_time_type(::Type{Tt}, x) where {Tt} = Tt(x)
-
-function _get_sol_type(prob::FOProblem, dt, stats = nothing)
-    tspan = prob.tspan
-    T_t = typeof(tspan[1] + dt)
-    t = Vector{T_t}(undef, 0)
-    T = _hybrid_state_eltype(prob)
-    u = Vector{SVector{6, T}}(undef, 0)
-    interp = LinearInterpolation(t, u)
-    alg = :hybrid
-
-    sol = build_solution(prob, alg, t, u; interp, stats)
-    return typeof(sol)
-end
 
 @inline function _adia_value(mp, q, m, vpar, μ, alg::AdaptiveHybrid)
     (; ∇B, κ, Bmag, JB) = mp
@@ -377,18 +365,6 @@ end
     mp_r = get_magnetic_properties(r, t, Bfunc)
     ϵ = _fo_adia_from_mp(r, v, E_r, mp_r, Efunc, Bfunc, q, m, t, alg, false)
     return ϵ, mp_r.Bmag
-end
-
-function _adia_sample_stats(prob::FOProblem, save_adiabaticity::Bool)
-    save_adiabaticity || return nothing
-    T = _hybrid_state_eltype(prob)
-    return (
-        adiabaticity = (
-            t = typeof(prob.tspan[1])[],
-            components = T[],
-            mode = Symbol[],
-        ),
-    )
 end
 
 @inline function _fo_dt(alg, q2m, Bmag)
@@ -631,6 +607,8 @@ function _hybrid_one(
     T = float(eltype(new_prob.u0))
     T = _promote_ad_type(T, typeof(q2m))
     T = _promote_ad_type(T, typeof(m))
+    T = _promote_ad_type(T, typeof(tspan[1]))
+    T = _promote_ad_type(T, typeof(tspan[2]))
     T = _promote_ad_type(T, eltype(fields.E.value))
     T = _promote_ad_type(T, eltype(fields.B.value))
     overshoot_limit = T(2) * T(alg.threshold_gc_to_fo)
@@ -1036,20 +1014,98 @@ function _hybrid_one(
     return KeepInteg ? (sol, integrator_gc) : sol
 end
 
-@inline function _hybrid_adaptive!(
-        sols, prob::FOProblem, irange, alg::AdaptiveHybrid,
+function _hybrid_adaptive_serial!(
+        sols::Vector{S}, prob::FOProblem, irange, alg::AdaptiveHybrid,
         plan, isoutside::F,
-        save_start, save_end, save_everystep, verbose, sim_seeds, v_save::Val{SaveAdia}
-    ) where {F, SaveAdia}
-    integrator_gc = nothing
+        save_start, save_end, save_everystep, verbose, sim_seeds,
+        integrator_gc, v_save::Val{SaveAdia}
+    ) where {S, F, SaveAdia}
+    out = sols
     @inbounds for i in irange
         sol, integrator_gc = _hybrid_one(
             prob, i, alg, plan, isoutside, save_start, save_end, save_everystep,
             verbose, sim_seeds, integrator_gc, v_save
         )
-        sols[i] = sol
+        if out isa Vector{S} && sol isa S
+            out[i] = sol
+        else
+            if !(sol isa eltype(out))
+                S_new = promote_type(eltype(out), typeof(sol))
+                widened = Vector{S_new}(undef, length(out))
+                for k in 1:(i - 1)
+                    widened[k] = out[k]
+                end
+                out = widened
+            end
+            out[i] = sol
+        end
     end
-    return
+    return out
+end
+
+function _hybrid_adaptive_chunk!(
+        sols::Vector{S}, prob::FOProblem, irange, alg::AdaptiveHybrid,
+        plan, isoutside::F,
+        save_start, save_end, save_everystep, verbose, sim_seeds, v_save::Val{SaveAdia}
+    ) where {S, F, SaveAdia}
+    integrator_gc = nothing
+    override = nothing
+    @inbounds for (local_idx, i) in enumerate(irange)
+        sol, integrator_gc = _hybrid_one(
+            prob, i, alg, plan, isoutside, save_start, save_end, save_everystep,
+            verbose, sim_seeds, integrator_gc, v_save
+        )
+        if override === nothing && sol isa S
+            sols[i] = sol
+        else
+            if override === nothing
+                override = Vector{Any}(undef, length(irange))
+                for k in 1:(local_idx - 1)
+                    override[k] = sols[irange[k]]
+                end
+            end
+            override[local_idx] = sol
+        end
+    end
+    return override
+end
+
+function _hybrid_adaptive_threads!(
+        sols::Vector{S}, prob::FOProblem, trajectories::Int, alg::AdaptiveHybrid,
+        plan, isoutside::F,
+        save_start, save_end, save_everystep, verbose, sim_seeds, v_save::Val{SaveAdia}
+    ) where {S, F, SaveAdia}
+    n_rem = trajectories - 1
+    overrides = Vector{Tuple{UnitRange{Int}, Vector{Any}}}()
+    lock_ov = ReentrantLock()
+    _foreach_chunk(EnsembleThreads(), n_rem) do subrange
+        irange = (first(subrange) + 1):(last(subrange) + 1)
+        ov = _hybrid_adaptive_chunk!(
+            sols, prob, irange, alg, plan, isoutside,
+            save_start, save_end, save_everystep, verbose, sim_seeds, v_save
+        )
+        if ov !== nothing
+            @lock lock_ov push!(overrides, (irange, ov))
+        end
+    end
+    isempty(overrides) && return sols
+
+    T_widened = S
+    for (_, ov) in overrides
+        for sol in ov
+            T_widened = promote_type(T_widened, typeof(sol))
+        end
+    end
+    widened = Vector{T_widened}(undef, trajectories)
+    for i in 1:trajectories
+        isassigned(sols, i) && (widened[i] = sols[i])
+    end
+    for (irange, ov) in overrides
+        for (local_idx, i) in enumerate(irange)
+            widened[i] = ov[local_idx]
+        end
+    end
+    return widened
 end
 
 # --- Zero-Storage Backward Liouville Tracing ---
@@ -1059,6 +1115,14 @@ end
         alg::AbstractBoris = Boris(); isoutside = ODE_DEFAULT_ISOUTOFDOMAIN
     )
     !iszero(dt) || throw(ArgumentError("dt must not be zero."))
+    if isadaptive(alg)
+        throw(
+            ArgumentError(
+                "$(nameof(typeof(alg))) is adaptive; `trace_first_crossing` requires a " *
+                    "fixed-step Boris algorithm."
+            )
+        )
+    end
     if hasproperty(param, :F) && !(param.F isa ZeroField)
         throw(ArgumentError("Boris solvers need equations without external force `F`."))
     end
@@ -1145,17 +1209,21 @@ end
 
 function TestParticle._run_backward_pass(
         vx, vy, vz, x0, param, tspan, dt, source::AbstractDetector,
-        f_src, isoutside, alg::AbstractBoris, ensemblealg
+        f_src, isoutside, alg::RelOnlyBoris, ensemblealg
+    )
+    throw(
+        ArgumentError(
+            "$(nameof(typeof(alg))) requires `TraceProblem{RelativisticOrbit}`."
+        )
+    )
+end
+
+function TestParticle._run_backward_pass(
+        vx, vy, vz, x0, param, tspan, dt, source::AbstractDetector,
+        f_src, isoutside, alg::Union{Boris, MultistepBoris}, ensemblealg
     )
     if hasproperty(param, :F) && !(param.F isa ZeroField)
         throw(ArgumentError("Boris solvers need equations without external force `F`."))
-    end
-    if alg isa RelOnlyBoris
-        throw(
-            ArgumentError(
-                "$(nameof(typeof(alg))) requires `TraceProblem{RelativisticOrbit}`."
-            )
-        )
     end
     p_fo = if hasproperty(param, :c)
         param isa NamedTuple ? (; param..., c = nothing) :
