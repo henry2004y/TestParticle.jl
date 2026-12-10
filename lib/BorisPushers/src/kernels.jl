@@ -1,3 +1,8 @@
+@inline function _sync(backend::B) where {B <: Backend}
+    nameof(B) === :JLBackend && return nothing
+    return synchronize(backend)
+end
+
 # GPU Boris kernels using KernelAbstractions.jl
 
 """
@@ -21,11 +26,25 @@ Adapt parameter container `p` for device execution.
 Default implementation adapts the field functions `p.E` and `p.B`.
 """
 adapt_params(p, ::CPU) = p
+adapt_params(pp::PerParticleParams, ::CPU) = pp
+
+function adapt_params(pp::PerParticleParams, backend::Backend)
+    base_gpu = adapt_params(pp.base, backend)
+    props_gpu = _is_on_backend(pp.props, backend) ? pp.props : Adapt.adapt(backend, pp.props)
+    return PerParticleParams(base_gpu, props_gpu)
+end
+
 function adapt_params(p, backend::Backend)
     B = adapt_field_to_gpu(p.B, backend)
     E = _adapt_E_to_gpu(p.E, backend, p.B, B)
     q2m = p.q2m
     c = _speed_of_light(p)
+    has_F = hasproperty(p, :F) && !_is_zero_force(p.F)
+    if has_F
+        F = adapt_field_to_gpu(p.F, backend)
+        m = p.m
+        return c === nothing ? (; q2m, m, E, B, F) : (; q2m, m, E, B, F, c)
+    end
     return c === nothing ? (; q2m, E, B) : (; q2m, E, B, c)
 end
 
@@ -35,7 +54,8 @@ end
         v_half = SVector(xv_in[i, 4], xv_in[i, 5], xv_in[i, 6])
     end
 
-    r_new, v_half_new = advance_boris(v_half, r, dt, t, p, alg)
+    p_i = _particle_params(p, i)
+    r_new, v_half_new = advance_boris(v_half, r, dt, t, p_i, alg)
 
     @inbounds begin
         xv_out[i, 1] = r_new[1]
@@ -55,7 +75,8 @@ end
         v = SVector(xv_in[i, 4], xv_in[i, 5], xv_in[i, 6])
     end
 
-    v_half = update_velocity_half(v, r, dt, t, p, alg)
+    p_i = _particle_params(p, i)
+    v_half = update_velocity_half(v, r, dt, t, p_i, alg)
 
     @inbounds begin
         xv_out[i, 4] = v_half[1]
@@ -89,7 +110,7 @@ end
     n_particles = length(irange)
     kernel! = boris_update_kernel!(backend, workgroup_size)
     kernel!(xv_in, xv_out, p, dt, t, offset, alg; ndrange = n_particles)
-    synchronize(backend)
+    _sync(backend)
     return
 end
 
@@ -107,7 +128,7 @@ end
     n_particles = length(irange)
     kernel! = boris_velocity_kernel!(backend, workgroup_size)
     kernel!(xv_out, xv_in, p, dt, t, offset, alg; ndrange = n_particles)
-    synchronize(backend)
+    _sync(backend)
     return
 end
 
@@ -141,15 +162,16 @@ end
         v = SVector(xv[i, 4], xv[i, 5], xv[i, 6])
     end
 
-    v_half = update_velocity_half(v, r, dt, t0, p, alg)
+    p_i = _particle_params(p, i)
+    v_half = update_velocity_half(v, r, dt, t0, p_i, alg)
 
     for it in 1:nt
         t = t0 + (it - 1) * dt
-        r, v_half = advance_boris(v_half, r, dt, t, p, alg)
+        r, v_half = advance_boris(v_half, r, dt, t, p_i, alg)
     end
 
     t_end = t0 + nt * dt
-    v_end = update_velocity_node(v_half, r, dt, t_end, p, alg)
+    v_end = update_velocity_node(v_half, r, dt, t_end, p_i, alg)
 
     @inbounds begin
         xv[i, 1] = r[1]
@@ -172,18 +194,19 @@ end
         v = SVector(xv[i, 4], xv[i, 5], xv[i, 6])
     end
 
-    v_half = update_velocity_half(v, r, dt, t0, p, alg)
+    p_i = _particle_params(p, i)
+    v_half = update_velocity_half(v, r, dt, t0, p_i, alg)
 
     t = t0
     rejected = 0
 
     for it in 1:nt
         t = t0 + (it - 1) * dt
-        r_new, v_half_new = advance_boris(v_half, r, dt, t, p, alg)
+        r_new, v_half_new = advance_boris(v_half, r, dt, t, p_i, alg)
 
         t_current = t0 + it * dt
-        v_node = update_velocity_node(v_half_new, r_new, dt, t_current, p, alg)
-        if isoutside(vcat(r_new, v_node), p, t_current)
+        v_node = update_velocity_node(v_half_new, r_new, dt, t_current, p_i, alg)
+        if isoutside(vcat(r_new, v_node), p_i, t_current)
             rejected = it
             break
         end
@@ -196,7 +219,7 @@ end
     end
 
     t_end = rejected > 0 ? t : (t0 + nt * dt)
-    v_end = update_velocity_node(v_half, r, dt, t_end, p, alg)
+    v_end = update_velocity_node(v_half, r, dt, t_end, p_i, alg)
 
     @inbounds begin
         xv[i, 1] = r[1]
@@ -233,7 +256,8 @@ end
         end
     end
 
-    v_half = update_velocity_half(v, r, dt, t0, p, alg)
+    p_i = _particle_params(p, i)
+    v_half = update_velocity_half(v, r, dt, t0, p_i, alg)
     isave = 1
     r_prev = r
     v_half_prev = v_half
@@ -241,11 +265,11 @@ end
 
     for it in 1:nt
         t_current = t0 + it * dt
-        r, v_half = advance_boris(v_half_prev, r_prev, dt, t_prev, p, alg)
+        r, v_half = advance_boris(v_half_prev, r_prev, dt, t_prev, p_i, alg)
 
         if isave <= nsave && @inbounds saveat_reached(plan_times[isave], t_current, dir)
-            v_prev = update_velocity_node(v_half_prev, r_prev, dt, t_prev, p, alg)
-            v_cur = update_velocity_node(v_half, r, dt, t_current, p, alg)
+            v_prev = update_velocity_node(v_half_prev, r_prev, dt, t_prev, p_i, alg)
+            v_cur = update_velocity_node(v_half, r, dt, t_current, p_i, alg)
 
             y_prev = SVector(
                 r_prev[1], r_prev[2], r_prev[3],
@@ -280,7 +304,7 @@ end
 
     if save_end
         t_end = t0 + nt * dt
-        v_end = update_velocity_node(v_half, r, dt, t_end, p, alg)
+        v_end = update_velocity_node(v_half, r, dt, t_end, p_i, alg)
         iout += 1
         @inbounds begin
             saved_data[i, 1, iout] = r[1]
@@ -319,7 +343,8 @@ end
         end
     end
 
-    v_half = update_velocity_half(v, r, dt, t0, p, alg)
+    p_i = _particle_params(p, i)
+    v_half = update_velocity_half(v, r, dt, t0, p_i, alg)
     isave = 1
     r_prev = r
     v_half_prev = v_half
@@ -331,18 +356,18 @@ end
 
     for it in 1:nt
         t_current = t0 + it * dt
-        r, v_half = advance_boris(v_half_prev, r_prev, dt, t_prev, p, alg)
+        r, v_half = advance_boris(v_half_prev, r_prev, dt, t_prev, p_i, alg)
 
-        v_node = update_velocity_node(v_half, r, dt, t_current, p, alg)
-        if isoutside(vcat(r, v_node), p, t_current)
+        v_node = update_velocity_node(v_half, r, dt, t_current, p_i, alg)
+        if isoutside(vcat(r, v_node), p_i, t_current)
             r, v_half = r_prev, v_half_prev
             rejected = it
             break
         end
 
         if isave <= nsave && @inbounds saveat_reached(plan_times[isave], t_current, dir)
-            v_prev = update_velocity_node(v_half_prev, r_prev, dt, t_prev, p, alg)
-            v_cur = update_velocity_node(v_half, r, dt, t_current, p, alg)
+            v_prev = update_velocity_node(v_half_prev, r_prev, dt, t_prev, p_i, alg)
+            v_cur = update_velocity_node(v_half, r, dt, t_current, p_i, alg)
 
             y_prev = SVector(
                 r_prev[1], r_prev[2], r_prev[3],
@@ -380,7 +405,7 @@ end
     t_end = rejected > 0 ? t_prev : (t0 + nt * dt)
 
     if save_end && (rejected == 0 || !has_out || dir * (t_end - t_out_last) > 0)
-        v_end = update_velocity_node(v_half, r, dt, t_end, p, alg)
+        v_end = update_velocity_node(v_half, r, dt, t_end, p_i, alg)
         iout += 1
         @inbounds begin
             saved_data[i, 1, iout] = r[1]
@@ -423,15 +448,16 @@ end
         end
     end
 
-    v_half = update_velocity_half(v, r, dt, t0, p, alg)
+    p_i = _particle_params(p, i)
+    v_half = update_velocity_half(v, r, dt, t0, p_i, alg)
 
     for it in 1:nt
         t_prev = t0 + (it - 1) * dt
-        r, v_half = advance_boris(v_half, r, dt, t_prev, p, alg)
+        r, v_half = advance_boris(v_half, r, dt, t_prev, p_i, alg)
         t_current = t0 + it * dt
 
         if it < nt || save_end
-            v_node = update_velocity_node(v_half, r, dt, t_current, p, alg)
+            v_node = update_velocity_node(v_half, r, dt, t_current, p_i, alg)
             iout += 1
             @inbounds begin
                 saved_data[i, 1, iout] = r[1]
@@ -471,18 +497,19 @@ end
         end
     end
 
-    v_half = update_velocity_half(v, r, dt, t0, p, alg)
+    p_i = _particle_params(p, i)
+    v_half = update_velocity_half(v, r, dt, t0, p_i, alg)
     rejected = 0
 
     for it in 1:nt
         t_prev = t0 + (it - 1) * dt
         r_prev = r
         v_half_prev = v_half
-        r, v_half = advance_boris(v_half, r, dt, t_prev, p, alg)
+        r, v_half = advance_boris(v_half, r, dt, t_prev, p_i, alg)
         t_current = t0 + it * dt
 
-        v_node = update_velocity_node(v_half, r, dt, t_current, p, alg)
-        if isoutside(vcat(r, v_node), p, t_current)
+        v_node = update_velocity_node(v_half, r, dt, t_current, p_i, alg)
+        if isoutside(vcat(r, v_node), p_i, t_current)
             r, v_half = r_prev, v_half_prev
             rejected = it
             break
@@ -505,4 +532,32 @@ end
         @inbounds status[i] = rejected
         @inbounds nout_out[i] = iout
     end
+end
+
+@kernel function _freeze_trailing_kernel!(u, @Const(status), @Const(nout_out), @Const(nout))
+    i = @index(Global)
+    @inbounds begin
+        k = status[i]
+        if k > 0
+            emitted = nout_out[i]
+            if emitted > 0 && emitted < nout
+                for j in (emitted + 1):nout, c in 1:6
+                    u[i, c, j] = u[i, c, emitted]
+                end
+            end
+        end
+    end
+end
+
+@kernel function _copy_slice_kernel!(u, @Const(src), @Const(offset), @Const(slot))
+    idx = @index(Global)
+    i = idx + offset
+    @inbounds for c in 1:6
+        u[i, c, slot] = src[i, c]
+    end
+end
+
+@kernel function _terminated_flags_kernel!(flags, @Const(status))
+    i = @index(Global)
+    @inbounds flags[i] = status[i] > 0
 end

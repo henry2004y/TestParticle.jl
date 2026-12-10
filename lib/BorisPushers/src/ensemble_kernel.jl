@@ -28,7 +28,11 @@ function EnsembleKernel(backend::B, workgroup_size::Int) where {B <: Backend}
     return EnsembleKernel(backend, workgroup_size, nothing)
 end
 
-@inline function _should_pin(
+@inline _is_on_backend(::Array, ::CPU) = true
+@inline _is_on_backend(::Array, ::Backend) = false
+@inline _is_on_backend(a::AbstractArray, backend::Backend) = KA.get_backend(a) == backend
+
+function _should_pin(
         backend::Backend, pin::Union{Nothing, Bool},
         raw_output::Bool, trajectories::Int
     )
@@ -300,16 +304,33 @@ end
 end
 
 
+@inline function _default_mass(p)
+    hasproperty(p, :m) && return p.m
+    return one(float(typeof(p.q2m)))
+end
+
 function _init_particles_local!(
-        xv_buf::Matrix{T}, prob, prob_func, irange, sim_seeds, start_idx::Int
+        xv_buf::Matrix{T}, props_buf, prob, prob_func, irange, sim_seeds, start_idx::Int
     ) where {T}
     a = first(irange)
     n_local = length(irange)
+    base_q2m = prob.p.q2m
+    base_m = _default_mass(prob.p)
+    props_vec = props_buf
     for idx in start_idx:n_local
         i = a + idx - 1
         new_prob = prob_func(prob, _ensemble_context(i, sim_seeds))
         u0_i = new_prob.u0
+        q2m_i = new_prob.p.q2m
+        m_i = _default_mass(new_prob.p)
         T_next = _promote_ad_type(T, eltype(u0_i))
+        T_next = _promote_ad_type(T_next, typeof(q2m_i))
+        T_next = _promote_ad_type(T_next, typeof(m_i))
+        if props_vec === nothing && (q2m_i != base_q2m || m_i != base_m)
+            props_vec = fill(
+                ParticleProps(T(base_q2m), T(base_m)), size(xv_buf, 1)
+            )
+        end
         if T_next !== T
             xv_new = Matrix{T_next}(undef, n_local, 6)
             @inbounds for c in 1:6, r in 1:(idx - 1)
@@ -318,25 +339,55 @@ function _init_particles_local!(
             @inbounds for c in 1:6
                 xv_new[idx, c] = u0_i[c]
             end
+            props_new = if props_vec === nothing
+                nothing
+            else
+                pv = Vector{ParticleProps{T_next}}(undef, length(props_vec))
+                @inbounds for r in eachindex(pv)
+                    pr = props_vec[r]
+                    pv[r] = ParticleProps{T_next}(
+                        T_next(pr.q2m), T_next(pr.m), T_next(pr.weight), pr.species_id
+                    )
+                end
+                pv[idx] = ParticleProps(T_next(q2m_i), T_next(m_i))
+                pv
+            end
             return _init_particles_local!(
-                xv_new, prob, prob_func, irange, sim_seeds, idx + 1
+                xv_new, props_new, prob, prob_func, irange, sim_seeds, idx + 1
             )
         end
         @inbounds for c in 1:6
             xv_buf[idx, c] = u0_i[c]
         end
+        if props_vec !== nothing
+            @inbounds props_vec[idx] = ParticleProps(T(q2m_i), T(m_i))
+        end
     end
-    return xv_buf
+    return xv_buf, props_vec
 end
 
 function _init_particles_chunk!(
-        xv_init::Matrix{T}, prob, prob_func, irange, sim_seeds
+        xv_init::Matrix{T}, props_init, prob, prob_func, irange, sim_seeds
     ) where {T}
     a = first(irange)
+    base_q2m = prob.p.q2m
+    base_m = _default_mass(prob.p)
+    props_local = props_init === nothing ? nothing :
+        fill(ParticleProps(T(base_q2m), T(base_m)), length(irange))
     for (idx, i) in enumerate(irange)
         new_prob = prob_func(prob, _ensemble_context(i, sim_seeds))
         u0_i = new_prob.u0
+        q2m_i = new_prob.p.q2m
+        m_i = _default_mass(new_prob.p)
         T_next = _promote_ad_type(T, eltype(u0_i))
+        T_next = _promote_ad_type(T_next, typeof(q2m_i))
+        T_next = _promote_ad_type(T_next, typeof(m_i))
+        if props_local === nothing && (q2m_i != base_q2m || m_i != base_m)
+            props_local = fill(ParticleProps(T(base_q2m), T(base_m)), length(irange))
+            @inbounds for r in 1:(idx - 1)
+                props_local[r] = ParticleProps(T(base_q2m), T(base_m))
+            end
+        end
         if T_next !== T
             local_buf = Matrix{T_next}(undef, length(irange), 6)
             @inbounds for c in 1:6, r in 1:(idx - 1)
@@ -345,15 +396,32 @@ function _init_particles_chunk!(
             @inbounds for c in 1:6
                 local_buf[idx, c] = u0_i[c]
             end
-            return _init_particles_local!(
-                local_buf, prob, prob_func, irange, sim_seeds, idx + 1
+            props_new = if props_local === nothing
+                nothing
+            else
+                pv = Vector{ParticleProps{T_next}}(undef, length(irange))
+                @inbounds for r in 1:(idx - 1)
+                    pr = props_local[r]
+                    pv[r] = ParticleProps{T_next}(
+                        T_next(pr.q2m), T_next(pr.m), T_next(pr.weight), pr.species_id
+                    )
+                end
+                pv[idx] = ParticleProps(T_next(q2m_i), T_next(m_i))
+                pv
+            end
+            xv_res, props_res = _init_particles_local!(
+                local_buf, props_new, prob, prob_func, irange, sim_seeds, idx + 1
             )
+            return xv_res, props_res, true
         end
         @inbounds for c in 1:6
             xv_init[i, c] = u0_i[c]
         end
+        if props_local !== nothing
+            @inbounds props_local[idx] = ParticleProps(T(q2m_i), T(m_i))
+        end
     end
-    return nothing
+    return nothing, props_local, false
 end
 
 function _copy_override_chunk!(xv_out::Matrix, buf::Matrix, irange)
@@ -374,61 +442,87 @@ function _init_particles!(
             xv_init[i, c] = uc
         end
     end
-    return xv_init
+    return xv_init, nothing
 end
 
 function _init_particles!(
         xv_init::Matrix{T}, prob, prob_func, n_particles::Int, seed
     ) where {T}
-    n_particles == 0 && return xv_init
+    n_particles == 0 && return xv_init, nothing
     sim_seeds = _sim_seeds(seed, n_particles)
     if Threads.nthreads() == 1 || n_particles < 1000
         return _init_particles_local!(
-            xv_init, prob, prob_func, 1:n_particles, sim_seeds, 1
+            xv_init, nothing, prob, prob_func, 1:n_particles, sim_seeds, 1
         )
     end
 
     chunks = collect(index_chunks(1:n_particles; n = Threads.nthreads()))
-    OV = Base.promote_op(
-        _init_particles_chunk!, typeof(xv_init), typeof(prob), typeof(prob_func),
-        UnitRange{Int}, typeof(sim_seeds)
-    )
-    if OV === Nothing
-        Threads.@threads for k in eachindex(chunks)
-            _init_particles_chunk!(
-                xv_init, prob, prob_func, chunks[k], sim_seeds
-            )
-        end
-        return xv_init
-    end
-
-    overrides = Vector{Union{Nothing, Matrix}}(nothing, length(chunks))
+    nchunks = length(chunks)
+    xv_overrides = Vector{Union{Nothing, Matrix}}(nothing, nchunks)
+    prop_overrides = Vector{Union{Nothing, Vector}}(nothing, nchunks)
     Threads.@threads for k in eachindex(chunks)
-        overrides[k] = _init_particles_chunk!(
-            xv_init, prob, prob_func, chunks[k], sim_seeds
+        xv_res, prop_res, _ = _init_particles_chunk!(
+            xv_init, nothing, prob, prob_func, chunks[k], sim_seeds
         )
+        xv_overrides[k] = xv_res
+        prop_overrides[k] = prop_res
     end
-
-    all(isnothing, overrides) && return xv_init
 
     T_final = T
-    for buf in overrides
+    for buf in xv_overrides
         buf === nothing && continue
         T_final = _promote_ad_type(T_final, eltype(buf))
     end
-    xv_out = Matrix{T_final}(undef, n_particles, 6)
-    @inbounds for k in eachindex(chunks)
-        irange = chunks[k]
-        buf = overrides[k]
-        if buf === nothing
-            for c in 1:6, i in irange
-                xv_out[i, c] = xv_init[i, c]
-            end
-        else
-            _copy_override_chunk!(xv_out, buf, irange)
-        end
+    has_props = false
+    for pbuf in prop_overrides
+        pbuf === nothing && continue
+        has_props = true
+        T_final = _promote_ad_type(T_final, _props_eltype(pbuf))
     end
-    return xv_out
+
+    xv_out = if T_final !== T || any(!isnothing, xv_overrides)
+        mat = Matrix{T_final}(undef, n_particles, 6)
+        @inbounds for k in eachindex(chunks)
+            irange = chunks[k]
+            buf = xv_overrides[k]
+            if buf === nothing
+                for c in 1:6, i in irange
+                    mat[i, c] = xv_init[i, c]
+                end
+            else
+                _copy_override_chunk!(mat, buf, irange)
+            end
+        end
+        mat
+    else
+        xv_init
+    end
+
+    props_out = if has_props
+        base_prop = ParticleProps(T_final(prob.p.q2m), T_final(_default_mass(prob.p)))
+        pvec = Vector{ParticleProps{T_final}}(undef, n_particles)
+        @inbounds for k in eachindex(chunks)
+            irange = chunks[k]
+            pbuf = prop_overrides[k]
+            if pbuf === nothing
+                for i in irange
+                    pvec[i] = base_prop
+                end
+            else
+                for (idx, i) in enumerate(irange)
+                    pr = pbuf[idx]
+                    pvec[i] = ParticleProps{T_final}(
+                        T_final(pr.q2m), T_final(pr.m), T_final(pr.weight), pr.species_id
+                    )
+                end
+            end
+        end
+        pvec
+    else
+        nothing
+    end
+
+    return xv_out, props_out
 end
 
 @inline function _store_state!(::Nothing, traj, i, idx, y)
@@ -458,12 +552,13 @@ function _solve_cpu_chunk_unchecked!(
         idx = 0
         r = SVector{3, T}(xv_current[i, 1], xv_current[i, 2], xv_current[i, 3])
         v = SVector{3, T}(xv_current[i, 4], xv_current[i, 5], xv_current[i, 6])
+        p_i = _particle_params(p_host, i)
 
         if save_start
             idx = _store_state!(raw_out, traj, i, idx, vcat(r, v))
         end
 
-        v_half = update_velocity_half(v, r, dt, tspan[1], p_host, alg)
+        v_half = update_velocity_half(v, r, dt, tspan[1], p_i, alg)
         isave = 1
         r_prev = r
         v_half_prev = v_half
@@ -471,14 +566,14 @@ function _solve_cpu_chunk_unchecked!(
 
         for it in 1:nt
             t_current = tspan[1] + it * dt
-            r, v_half = advance_boris(v_half_prev, r_prev, dt, t_prev, p_host, alg)
+            r, v_half = advance_boris(v_half_prev, r_prev, dt, t_prev, p_i, alg)
 
             if use_saveat(plan)
                 if isave <= nsave && saveat_reached(plan.times[isave], t_current, plan.dir)
                     v_prev = update_velocity_node(
-                        v_half_prev, r_prev, dt, t_prev, p_host, alg
+                        v_half_prev, r_prev, dt, t_prev, p_i, alg
                     )
-                    v_cur = update_velocity_node(v_half, r, dt, t_current, p_host, alg)
+                    v_cur = update_velocity_node(v_half, r, dt, t_current, p_i, alg)
                     y_prev = vcat(r_prev, v_prev)
                     y_cur = vcat(r, v_cur)
 
@@ -495,7 +590,7 @@ function _solve_cpu_chunk_unchecked!(
             elseif save_everystep
                 if it < nt || save_end
                     v_node = update_velocity_node(
-                        v_half, r, dt, t_current, p_host, alg
+                        v_half, r, dt, t_current, p_i, alg
                     )
                     idx = _store_state!(raw_out, traj, i, idx, vcat(r, v_node))
                 end
@@ -507,10 +602,10 @@ function _solve_cpu_chunk_unchecked!(
         end
 
         if save_end && (!use_saveat(plan) && !save_everystep)
-            v_node = update_velocity_node(v_half, r, dt, tspan[2], p_host, alg)
+            v_node = update_velocity_node(v_half, r, dt, tspan[2], p_i, alg)
             idx = _store_state!(raw_out, traj, i, idx, vcat(r, v_node))
         elseif save_end && use_saveat(plan) && idx < nout
-            v_node = update_velocity_node(v_half, r, dt, tspan[2], p_host, alg)
+            v_node = update_velocity_node(v_half, r, dt, tspan[2], p_i, alg)
             idx = _store_state!(raw_out, traj, i, idx, vcat(r, v_node))
         end
 
@@ -537,12 +632,13 @@ function _solve_cpu_chunk_checked!(
         idx = 0
         r = SVector{3, T}(xv_current[i, 1], xv_current[i, 2], xv_current[i, 3])
         v = SVector{3, T}(xv_current[i, 4], xv_current[i, 5], xv_current[i, 6])
+        p_i = _particle_params(p_host, i)
 
         if save_start
             idx = _store_state!(raw_out, traj, i, idx, vcat(r, v))
         end
 
-        v_half = update_velocity_half(v, r, dt, tspan[1], p_host, alg)
+        v_half = update_velocity_half(v, r, dt, tspan[1], p_i, alg)
         isave = 1
         r_prev = r
         v_half_prev = v_half
@@ -551,10 +647,10 @@ function _solve_cpu_chunk_checked!(
 
         for it in 1:nt
             t_current = tspan[1] + it * dt
-            r, v_half = advance_boris(v_half_prev, r_prev, dt, t_prev, p_host, alg)
+            r, v_half = advance_boris(v_half_prev, r_prev, dt, t_prev, p_i, alg)
 
-            v_node = update_velocity_node(v_half, r, dt, t_current, p_host, alg)
-            if isoutside(vcat(r, v_node), p_host, t_current)
+            v_node = update_velocity_node(v_half, r, dt, t_current, p_i, alg)
+            if isoutside(vcat(r, v_node), p_i, t_current)
                 r, v_half = r_prev, v_half_prev
                 rejected = it
                 break
@@ -563,9 +659,9 @@ function _solve_cpu_chunk_checked!(
             if use_saveat(plan)
                 if isave <= nsave && saveat_reached(plan.times[isave], t_current, plan.dir)
                     v_prev = update_velocity_node(
-                        v_half_prev, r_prev, dt, t_prev, p_host, alg
+                        v_half_prev, r_prev, dt, t_prev, p_i, alg
                     )
-                    v_cur = update_velocity_node(v_half, r, dt, t_current, p_host, alg)
+                    v_cur = update_velocity_node(v_half, r, dt, t_current, p_i, alg)
                     y_prev = vcat(r_prev, v_prev)
                     y_cur = vcat(r, v_cur)
 
@@ -599,10 +695,10 @@ function _solve_cpu_chunk_checked!(
             idx == 0 || plan.dir * (t_end - saved_times[idx]) > 0
 
         if save_end && (!use_saveat(plan) && !save_everystep) && fresh_end
-            v_node = update_velocity_node(v_half, r, dt, t_end, p_host, alg)
+            v_node = update_velocity_node(v_half, r, dt, t_end, p_i, alg)
             idx = _store_state!(raw_out, traj, i, idx, vcat(r, v_node))
         elseif save_end && use_saveat(plan) && idx < nout && fresh_end
-            v_node = update_velocity_node(v_half, r, dt, t_end, p_host, alg)
+            v_node = update_velocity_node(v_half, r, dt, t_end, p_i, alg)
             idx = _store_state!(raw_out, traj, i, idx, vcat(r, v_node))
         end
 
@@ -676,11 +772,11 @@ Their trailing slots hold the last state inside the domain, since `t` is shared 
 whole ensemble and cannot be shortened per particle.
 """
 function _solve_raw!(
-        backend::Backend, xv_current, xv_init, irange;
+        ::Val{DeviceOut}, backend::Backend, xv_current, xv_init, irange;
         dt, tspan, plan, workgroup_size, p_gpu, p_host, alg, nout, nt,
         save_start, save_end, save_everystep, prob, pin::Bool = false,
         isoutside::F = ODE_DEFAULT_ISOUTOFDOMAIN
-    ) where {F}
+    ) where {DeviceOut, F}
     T = eltype(xv_current)
     n_total = size(xv_current, 1)
     offset = irange.start - 1
@@ -697,7 +793,7 @@ function _solve_raw!(
     alias = !dense && !save_start && nout == 1
 
     if backend isa CPU
-        u = alias ? reshape(xv_current, n_total, 6, 1) : zeros(T, n_total, 6, nout)
+        u_cpu = alias ? reshape(xv_current, n_total, 6, 1) : zeros(T, n_total, 6, nout)
         status = check ? zeros(Int, n_total) : nothing
         nout_out = check ? zeros(Int, n_total) : nothing
         chunks = if Threads.nthreads() > 1 && n_particles > 16
@@ -709,12 +805,12 @@ function _solve_raw!(
             _solve_cpu_chunk!(
                 nothing, chunk, xv_current, plan, dt, tspan,
                 p_host, alg, nout, nt, save_start, save_end, save_everystep,
-                saved_times, prob, T; raw_out = u, isoutside,
+                saved_times, prob, T; raw_out = u_cpu, isoutside,
                 term_out = status, nout_out
             )
         end
-        _freeze_trailing!(u, status, nout_out, nout)
-        return (; u, t = saved_times, terminated = _terminated_flags(status, n_total))
+        _freeze_trailing!(u_cpu, status, nout_out, nout)
+        return (; u = u_cpu, t = saved_times, terminated = _terminated_flags(status, n_total))
     end
 
     if !dense
@@ -733,7 +829,37 @@ function _solve_raw!(
                 ndrange = n_particles
             )
         end
-        synchronize(backend)
+        synchronize_target = backend
+        _sync(synchronize_target)
+
+        if DeviceOut
+            terminated_dev = if check
+                flags = KA.zeros(backend, Bool, n_total)
+                fkernel! = _terminated_flags_kernel!(backend, workgroup_size)
+                fkernel!(flags, status; ndrange = n_particles)
+                _sync(backend)
+                flags
+            else
+                KA.zeros(backend, Bool, n_total)
+            end
+            if alias
+                return (;
+                    u = reshape(xv_current, n_total, 6, 1),
+                    t = saved_times,
+                    terminated = terminated_dev,
+                )
+            end
+            u_dev = KA.zeros(backend, T, n_total, 6, nout)
+            ckernel! = _copy_slice_kernel!(backend, workgroup_size)
+            if save_start
+                ckernel!(u_dev, xv_init, offset, 1; ndrange = n_particles)
+            end
+            if save_end
+                ckernel!(u_dev, xv_current, offset, nout; ndrange = n_particles)
+            end
+            _sync(backend)
+            return (; u = u_dev, t = saved_times, terminated = terminated_dev)
+        end
 
         xv_host = _staging_array(backend, T, (n_total, 6); pin)
         copyto!(xv_host, xv_current)
@@ -744,15 +870,15 @@ function _solve_raw!(
                 terminated = _terminated_flags(status_host, n_total),
             )
         end
+        xv_init_host = xv_init isa Array ? xv_init : _copy_matrix_to_host(xv_init)
         u = _staging_array(backend, T, (n_total, 6, nout); pin)
-        save_start && _copy_column!(u, xv_init, irange, 1)
+        save_start && _copy_column!(u, xv_init_host, irange, 1)
         save_end && _copy_column!(u, xv_host, irange, nout)
         return (;
             u, t = saved_times, terminated = _terminated_flags(status_host, n_total),
         )
     end
 
-    u = _staging_array(backend, T, (n_total, 6, nout); pin)
     saved_gpu = KA.zeros(backend, T, n_total, 6, nout)
     if check
         status = KA.zeros(backend, Int, n_particles)
@@ -797,7 +923,24 @@ function _solve_raw!(
             )
         end
     end
-    synchronize(backend)
+    _sync(backend)
+
+    if DeviceOut
+        terminated_dev = if check
+            fkernel! = _freeze_trailing_kernel!(backend, workgroup_size)
+            fkernel!(saved_gpu, status, nout_out, nout; ndrange = n_total)
+            flags = KA.zeros(backend, Bool, n_total)
+            tkernel! = _terminated_flags_kernel!(backend, workgroup_size)
+            tkernel!(flags, status; ndrange = n_particles)
+            _sync(backend)
+            flags
+        else
+            KA.zeros(backend, Bool, n_total)
+        end
+        return (; u = saved_gpu, t = saved_times, terminated = terminated_dev)
+    end
+
+    u = _staging_array(backend, T, (n_total, 6, nout); pin)
     copyto!(u, saved_gpu)
 
     status_host = _copy_to_host(status, n_particles)
@@ -805,6 +948,12 @@ function _solve_raw!(
     _freeze_trailing!(u, status_host, nout_out_host, nout)
 
     return (; u, t = saved_times, terminated = _terminated_flags(status_host, n_total))
+end
+
+function _copy_matrix_to_host(a::AbstractMatrix{T}) where {T}
+    host = Matrix{T}(undef, size(a))
+    copyto!(host, a)
+    return host
 end
 
 """
@@ -877,15 +1026,16 @@ function _solve_kernel_serial(
                 ndrange = n_particles
             )
         end
-        synchronize(backend)
+        _sync(backend)
 
         xv_cpu_end = is_cpu_accessible ? xv_current : zeros(T, size(xv_current, 1), 6)
         if !is_cpu_accessible
             copyto!(xv_cpu_end, xv_current)
         end
 
+        xv_init_host = xv_init isa Array ? xv_init : _copy_matrix_to_host(xv_init)
         _unpack_endpoint_solutions!(
-            sols, irange, xv_init, xv_cpu_end, saved_times, nout, save_start,
+            sols, irange, xv_init_host, xv_cpu_end, saved_times, nout, save_start,
             save_end, prob, alg, T;
             status = _copy_to_host(status, n_particles),
             t0 = tspan[1], dt
@@ -937,7 +1087,7 @@ function _solve_kernel_serial(
                 )
             end
         end
-        synchronize(backend)
+        _sync(backend)
 
         saved_data_buf = if is_cpu_accessible
             saved_data_gpu
@@ -1013,11 +1163,19 @@ end
 @inline function _prepare_ensemble_solve(
         prob, prob_func, backend::Backend, trajectories::Int, dt::Real,
         saveat, save_start::Bool, save_end::Bool, save_everystep::Bool, maxiters::Int;
-        seed = nothing, u0 = nothing, pin::Bool = false
+        seed = nothing, u0 = nothing, props = nothing, pin::Bool = false
     )
     (; tspan, p) = prob
     prob_u0 = prob.u0
     n_particles = trajectories
+
+    if props !== nothing && length(props) != n_particles
+        throw(
+            DimensionMismatch(
+                "props length $(length(props)) must match trajectories $n_particles."
+            )
+        )
+    end
 
     T = float(eltype(prob_u0))
     T = _promote_ad_type(T, typeof(p.q2m))
@@ -1030,6 +1188,9 @@ end
     T = _promote_ad_type(T, typeof(tspan[2]))
     if u0 !== nothing
         T = _promote_ad_type(T, eltype(u0))
+    end
+    if props !== nothing
+        T = _promote_ad_type(T, _props_eltype(props))
     end
 
     dt_T = _promote_ad_val(T, dt)
@@ -1055,14 +1216,20 @@ end
         throw(ArgumentError("number of iterations nt ($nt) exceeds maxiters ($maxiters)"))
     end
 
-    xv_init = if u0 !== nothing
+    xv_init, props_init = if u0 !== nothing
         # One bulk copy instead of one `prob_func` (and one `remake`) per particle.
         size(u0) == (n_particles, 6) ||
             throw(ArgumentError("u0 must be a $n_particles x 6 matrix"))
-        u0 isa Matrix{T} ? u0 : Matrix{T}(u0)
+        xv_mat = if !(backend isa CPU) && _is_on_backend(u0, backend)
+            eltype(u0) === T ? u0 : T.(u0)
+        else
+            u0 isa Matrix{T} ? u0 : Matrix{T}(u0)
+        end
+        (xv_mat, props)
     else
         buf = zeros(T, n_particles, 6)
-        _init_particles!(buf, prob, prob_func, n_particles, seed)
+        xv_res, props_res = _init_particles!(buf, prob, prob_func, n_particles, seed)
+        (xv_res, props === nothing ? props_res : props)
     end
 
     T_cur = _static_ad_type(eltype(xv_init), typeof(p))
@@ -1074,7 +1241,7 @@ end
         tspan_T = (_promote_ad_val(T_cur, tspan[1]), _promote_ad_val(T_cur, tspan[2]))
     end
 
-    r_probe = if n_particles > 0
+    r_probe = if xv_init isa Array && n_particles > 0
         @inbounds SVector(xv_init[1, 1], xv_init[1, 2], xv_init[1, 3])
     else
         SVector(prob_u0[1], prob_u0[2], prob_u0[3])
@@ -1088,16 +1255,32 @@ end
     if T_final !== T_cur
         dt_T = _promote_ad_val(T_final, dt)
         tspan_T = (_promote_ad_val(T_final, tspan[1]), _promote_ad_val(T_final, tspan[2]))
-        xv_init = Matrix{T_final}(xv_init)
+        xv_init = xv_init isa Array ? Matrix{T_final}(xv_init) : T_final.(xv_init)
     end
     T = T_final
-    pin && !(backend isa CPU) && _pin_array!(backend, xv_init)
+    pin && !(backend isa CPU) && xv_init isa Array && _pin_array!(backend, xv_init)
 
     p_gpu = adapt_params(p, backend)
     p_host = p
 
+    props_dev = if props_init === nothing || backend isa CPU
+        props_init
+    elseif _is_on_backend(props_init, backend)
+        props_init
+    else
+        Adapt.adapt(backend, props_init)
+    end
+
     xv_current = if backend isa CPU
-        (u0 !== nothing && xv_init === u0) ? copy(xv_init) : xv_init
+        if u0 !== nothing && xv_init === u0
+            copy(xv_init)
+        elseif !(xv_init isa Array)
+            copy(xv_init)
+        else
+            xv_init
+        end
+    elseif _is_on_backend(xv_init, backend)
+        copy(xv_init)
     else
         dev = KA.zeros(backend, T, n_particles, 6)
         copyto!(dev, xv_init)
@@ -1111,21 +1294,24 @@ end
 
     return (;
         nt, nout, xv_current, xv_init, is_cpu_accessible,
-        p_gpu, p_host, tspan = tspan_T, u0 = prob_u0, dt_T, plan,
+        p_gpu, p_host, props_host = props_init, props_dev,
+        tspan = tspan_T, u0 = prob_u0, dt_T, plan,
     )
 end
 
 function _execute_ensemble_kernel(
-        ::Val{Raw}, base_prob, prob_func, alg::AbstractBoris, ens::EnsembleKernel;
+        ::Val{Raw}, ::Val{DeviceOut}, base_prob, prob_func, alg::AbstractBoris,
+        ens::EnsembleKernel;
         dt::Real, trajectories::Int = 1,
         saveat = (),
         save_start::Bool = true, save_end::Bool = true, save_everystep::Bool = true,
         maxiters::Int = 1_000_000,
         seed = nothing,
         u0 = nothing,
+        props = nothing,
         pin::Union{Nothing, Bool} = nothing,
         isoutside::F = ODE_DEFAULT_ISOUTOFDOMAIN
-    ) where {Raw, F}
+    ) where {Raw, DeviceOut, F}
     if SciMLBase.isadaptive(alg)
         throw(
             ArgumentError(
@@ -1139,17 +1325,32 @@ function _execute_ensemble_kernel(
     backend = ens.backend
     workgroup_size = ens.workgroup_size
     effective_pin = _should_pin(
-        backend, pin !== nothing ? pin : ens.pin, Raw, trajectories
+        backend, pin !== nothing ? pin : ens.pin, Raw && !DeviceOut, trajectories
     )
 
     (;
         nt, nout, xv_current, xv_init, is_cpu_accessible,
-        p_gpu, p_host, tspan, dt_T, plan,
+        p_gpu, p_host, props_host, props_dev, tspan, dt_T, plan,
     ) = _prepare_ensemble_solve(
         base_prob, prob_func, backend, trajectories, dt, saveat,
         save_start, save_end, save_everystep, maxiters;
-        seed, u0, pin = effective_pin
+        seed, u0, props, pin = effective_pin
     )
+    return _dispatch_ensemble_solve(
+        Val(Raw), Val(DeviceOut), base_prob, alg, backend, workgroup_size,
+        effective_pin, trajectories, nt, nout, xv_current, xv_init,
+        is_cpu_accessible, _wrap_props(p_gpu, props_dev),
+        _wrap_props(p_host, props_host), tspan, dt_T, plan,
+        save_start, save_end, save_everystep, isoutside
+    )
+end
+
+function _dispatch_ensemble_solve(
+        ::Val{Raw}, ::Val{DeviceOut}, base_prob, alg, backend, workgroup_size,
+        effective_pin, trajectories, nt, nout, xv_current, xv_init,
+        is_cpu_accessible, p_gpu, p_host, tspan, dt_T, plan,
+        save_start, save_end, save_everystep, isoutside::F
+    ) where {Raw, DeviceOut, F}
     T = eltype(xv_current)
     time_type = typeof(tspan[1] + dt_T)
 
@@ -1157,7 +1358,7 @@ function _execute_ensemble_kernel(
 
     sols = if Raw
         _solve_raw!(
-            backend, xv_current, xv_init, 1:trajectories;
+            Val(DeviceOut), backend, xv_current, xv_init, 1:trajectories;
             dt = dt_T, tspan, plan, workgroup_size, p_gpu, p_host, alg,
             nout, nt, save_start, save_end, save_everystep, prob = base_prob,
             pin = effective_pin, isoutside
@@ -1200,17 +1401,26 @@ function _execute_ensemble_kernel(
 end
 
 """
-    solve(prob, alg, backend; trajectories, dt, u0 = nothing, raw_output = false)
+    solve(
+        prob, alg, backend;
+        trajectories, dt, u0 = nothing, props = nothing,
+        raw_output = false, device_output = false
+    )
 
 Trace an ensemble on a hardware backend.
 
-  - `u0`: a `(trajectories, 6)` matrix of initial states. When given, `prob_func` is
-    skipped entirely, which avoids one problem copy per particle.
+  - `u0`: a `(trajectories, 6)` matrix of initial states (host or already resident on
+    `backend`). When given, `prob_func` is skipped entirely, which avoids one problem copy
+    per particle.
+  - `props`: optional length-`trajectories` vector of [`ParticleProps`](@ref) (host or on
+    `backend`) overriding `q2m` and `m` per particle for multi-species runs.
   - `raw_output`: return a NamedTuple `(; u, t, terminated)` instead of an
     `EnsembleSolution`, where `u` is a `(trajectories, 6, nout)` array of the saved
     states and `t` the matching times. No `ODESolution` is built, which is what makes
     large ensembles affordable. `terminated` flags the traces that stopped early
     because they left the domain, whose trailing states are the last inside it.
+  - `device_output`: when `true` alongside `raw_output = true`, keep `u` and
+    `terminated` on `backend` without copying them back to host memory.
   - `isoutside`: boundary check `(u, p, t)`. A step that ends outside the domain is
     rolled back and the trace stops at the last state inside it, reported with
     `ReturnCode.Terminated`. On a device the check runs inside the kernel, with the
@@ -1224,29 +1434,43 @@ function SciMLBase.__solve(
         maxiters::Int = 1_000_000,
         seed = nothing,
         u0 = nothing,
+        props = nothing,
         raw_output::Bool = false,
+        device_output::Bool = false,
         pin::Union{Nothing, Bool} = nothing,
         isoutside::F = ODE_DEFAULT_ISOUTOFDOMAIN,
         kwargs...
     ) where {F}
+    if device_output && !raw_output
+        throw(ArgumentError("device_output = true requires raw_output = true."))
+    end
+
     base_prob = eprob.prob
     prob_func = eprob.prob_func
     output_func = eprob.output_func
     reduction = eprob.reduction
 
     if raw_output
-        sols, _ = _execute_ensemble_kernel(
-            Val(true), base_prob, prob_func, alg, ens;
-            dt, trajectories, saveat, save_start, save_end,
-            save_everystep, maxiters, seed, u0, pin, isoutside
-        )
+        sols, _ = if device_output
+            _execute_ensemble_kernel(
+                Val(true), Val(true), base_prob, prob_func, alg, ens;
+                dt, trajectories, saveat, save_start, save_end,
+                save_everystep, maxiters, seed, u0, props, pin, isoutside
+            )
+        else
+            _execute_ensemble_kernel(
+                Val(true), Val(false), base_prob, prob_func, alg, ens;
+                dt, trajectories, saveat, save_start, save_end,
+                save_everystep, maxiters, seed, u0, props, pin, isoutside
+            )
+        end
         return sols
     end
 
     sols, elapsed_time = _execute_ensemble_kernel(
-        Val(false), base_prob, prob_func, alg, ens;
+        Val(false), Val(false), base_prob, prob_func, alg, ens;
         dt, trajectories, saveat, save_start, save_end,
-        save_everystep, maxiters, seed, u0, pin, isoutside
+        save_everystep, maxiters, seed, u0, props, pin, isoutside
     )
 
     final_sols = if output_func !== SciMLBase.DEFAULT_OUTPUT_FUNC

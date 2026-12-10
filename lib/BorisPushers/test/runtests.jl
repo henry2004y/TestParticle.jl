@@ -607,4 +607,85 @@ end
         )
         @test_throws DimensionMismatch trace_boris!(zeros(3, 6), xv_in, param, dt, t0, nt)
     end
+
+    @testset "ParticleProps, External Force, and Device Output" begin
+        pp1 = ParticleProps(1.0, 2.0)
+        @test isbitstype(typeof(pp1))
+        @test pp1.q2m == 1.0 && pp1.m == 2.0 && pp1.weight == 1.0 && pp1.species_id == 0
+        pp2 = ParticleProps(; q = 3.0, m = 6.0, weight = 0.5, species_id = 2)
+        @test pp2.q2m == 0.5 && pp2.m == 6.0 && pp2.weight == 0.5 && pp2.species_id == 2
+        pp_duck = ParticleProps((; q = -1.6, m = 3.2))
+        @test pp_duck.q2m ≈ -0.5
+
+        # Multi-species props in trace_boris! and EnsembleKernel
+        p_ms = (; q2m = 1.0, m = 1.0, E = ZeroField(), B = constant_Bz)
+        props = [ParticleProps(1.0, 1.0), ParticleProps(-2.0, 1.0)]
+        xv_ms = [0.0 0.0 0.0 1.0 0.0 0.0; 0.0 0.0 0.0 1.0 0.0 0.0]
+        xv_ms_out = similar(xv_ms)
+        trace_boris!(xv_ms_out, xv_ms, p_ms, 0.05, 0.0, 20; props)
+        r1, v1 = trace_boris(
+            xv_ms[1, 1:3], xv_ms[1, 4:6], (; q2m = 1.0, E = ZeroField(), B = constant_Bz),
+            0.05, 0.0, 20
+        )
+        r2, v2 = trace_boris(
+            xv_ms[2, 1:3], xv_ms[2, 4:6], (; q2m = -2.0, E = ZeroField(), B = constant_Bz),
+            0.05, 0.0, 20
+        )
+        @test xv_ms_out[1, :] ≈ vcat(r1, v1)
+        @test xv_ms_out[2, :] ≈ vcat(r2, v2)
+        @test_throws DimensionMismatch trace_boris!(
+            xv_ms_out, xv_ms, p_ms, 0.05, 0.0, 20; props = props[1:1]
+        )
+
+        prob_ms = ODEProblem(dummy_f, SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 1.0), p_ms)
+        sol_ms = solve(prob_ms, Boris(), CPU(); dt = 0.05, trajectories = 2, props)
+        @test sol_ms.u[1].u[end] ≈ vcat(r1, v1)
+        @test sol_ms.u[2].u[end] ≈ vcat(r2, v2)
+        @test_throws DimensionMismatch solve(
+            prob_ms, Boris(), CPU(); dt = 0.05, trajectories = 1, props
+        )
+
+        # prob_func overriding q2m dynamically
+        eprob_q2m = EnsembleProblem(
+            prob_ms;
+            prob_func = (pr, ctx) -> remake(
+                pr;
+                p = (; q2m = ctx.sim_id == 1 ? 1.0 : -2.0, m = 1.0, E = ZeroField(), B = constant_Bz)
+            )
+        )
+        sol_q2m = solve(eprob_q2m, Boris(), CPU(); dt = 0.05, trajectories = 2)
+        @test sol_q2m.u[1].u[end] ≈ vcat(r1, v1)
+        @test sol_q2m.u[2].u[end] ≈ vcat(r2, v2)
+
+        # External force F across all Boris pushers, including neutral q2m = 0
+        F_const(r, t) = SA[0.0, 0.0, 4.0]
+        p_neutral = (; q2m = 0.0, m = 2.0, E = constant_Ey, B = constant_Bz, F = F_const)
+        prob_n = ODEProblem(dummy_f, SA[0.0, 0.0, 0.0, 1.0, 2.0, 0.0], (0.0, 2.0), p_neutral)
+        for alg_f in (Boris(), AdaptiveBoris(), MultistepBoris2(; n = 2), MultistepBoris4(; n = 2))
+            sol_f = solve(prob_n, alg_f; dt = 0.05)
+            # a_z = F_z / m = 2.0 => z(2) = 0.5 * 2 * 4 = 4.0, vz(2) = 4.0
+            @test sol_f.u[end][1] ≈ 2.0 atol = 1.0e-12
+            @test sol_f.u[end][2] ≈ 4.0 atol = 1.0e-12
+            @test sol_f.u[end][3] ≈ 4.0 atol = 1.0e-11
+            @test sol_f.u[end][6] ≈ 4.0 atol = 1.0e-12
+        end
+        p_rel_f = (;
+            q2m = 1.0, m = 2.0, E = constant_Ey, B = constant_Bz, F = F_const, c = 100.0,
+        )
+        prob_rel_f = ODEProblem(
+            dummy_f, SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 1.0), p_rel_f
+        )
+        sol_b_rel = solve(prob_rel_f, Boris(); dt = 0.01)
+        for alg_rel in (
+                Vay(), AdaptiveVay(), HigueraCary(), AdaptiveHigueraCary(),
+                MultistepBoris2(; n = 2),
+            )
+            sol_r_f = solve(prob_rel_f, alg_rel; dt = 0.01)
+            @test sol_r_f.u[end] ≈ sol_b_rel.u[end] rtol = 1.0e-3
+        end
+
+        @test_throws ArgumentError solve(
+            prob_ms, Boris(), CPU(); dt = 0.1, trajectories = 2, device_output = true
+        )
+    end
 end
