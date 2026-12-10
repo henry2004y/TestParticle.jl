@@ -548,12 +548,58 @@ end
             @test xv_out[i, 1:3] ≈ collect(ri)
             @test xv_out[i, 4:6] ≈ collect(vi)
         end
-        # Aliased in-place update
+        # Aliased in-place update (both CPU and KA kernel)
         xv_alias = copy(xv_in)
         trace_boris!(xv_alias, xv_alias, param, dt, t0, nt, Boris())
         @test xv_alias ≈ xv_out
+        xv_ka = copy(xv_in)
+        BorisPushers._trace_boris_kernel!(CPU(), 2)(
+            xv_ka, xv_ka, param, dt, t0, nt, Boris(); ndrange = size(xv_ka, 1)
+        )
+        KernelAbstractions.synchronize(CPU())
+        @test xv_ka ≈ xv_out
+
+        # prob_func called once per particle and placeholder prob.u0 never evaluated
+        calls_small = zeros(Int, 5)
+        B_guard(r, t) = r[1] < 0.5 ?
+            throw(ErrorException("placeholder prob.u0 evaluated")) :
+            constant_Bz(r, t)
+        prob_guard = ODEProblem(
+            dummy_f, SA[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], (0.0, 1.0),
+            (; q2m = 1.0, E = constant_Ey, B = B_guard)
+        )
+        eprob_once = EnsembleProblem(
+            prob_guard;
+            prob_func = (pr, ctx) -> (
+                calls_small[ctx.sim_id] += 1;
+                remake(pr; u0 = SA[1.0, 0.0, 0.0, Float64(ctx.sim_id), 0.0, 0.0])
+            )
+        )
+        sol_once = solve(eprob_once, Boris(), CPU(); dt = 0.1, trajectories = 5)
+        @test all(==(1), calls_small)
+        @test length(sol_once.u) == 5
+
+        calls_large = zeros(Int, 1200)
+        eprob_large = EnsembleProblem(
+            prob_guard;
+            prob_func = (pr, ctx) -> (
+                calls_large[ctx.sim_id] += 1;
+                remake(pr; u0 = SA[1.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+            )
+        )
+        solve(
+            eprob_large, Boris(), CPU();
+            dt = 0.1, trajectories = 1200, raw_output = true, save_everystep = false
+        )
+        @test all(==(1), calls_large)
 
         # Empty batch and error paths
+        raw_zero = solve(
+            prob, Boris(), CPU();
+            dt = 0.1, trajectories = 0, raw_output = true, save_everystep = false
+        )
+        @test size(raw_zero.u) == (0, 6, 2)
+        @test isempty(raw_zero.terminated)
         xv_empty = zeros(0, 6)
         @test trace_boris!(xv_empty, xv_empty, param, dt, t0, nt) === xv_empty
         @test_throws DimensionMismatch trace_boris!(

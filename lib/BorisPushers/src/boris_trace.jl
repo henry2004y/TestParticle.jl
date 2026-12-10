@@ -26,7 +26,7 @@ or allocating trajectory storage.
 end
 
 @kernel function _trace_boris_kernel!(
-        xv_out, @Const(xv_in), p, @Const(dt), @Const(t0), @Const(nt), @Const(alg)
+        xv_out, xv_in, p, @Const(dt), @Const(t0), @Const(nt), @Const(alg)
     )
     i = @index(Global)
     @inbounds begin
