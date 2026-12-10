@@ -5,8 +5,8 @@ import TestParticle: GuidingCenter, RelativisticGuidingCenter, _trace_gc, _speed
     AbstractField, Field, ZeroField, PerpField, FieldInterpolator, FieldInterpolator1D,
     FieldInterpolator2D, SphericalFieldInterpolator, GPUGridSlab,
     _to_gpu_grid, _project_perp,
-    EnergyHistogram, VDFHistogram, energy_bin, vdf_bin, _kinetic_energy,
-    accumulate_energy!, accumulate_vdf!, trace_gc_kernel!,
+    EnergyHistogram, VDFHistogram, energy_bin, vdf_bin, _energy_bin_raw, _vdf_bin_raw,
+    _kinetic_energy, accumulate_energy!, accumulate_vdf!, trace_gc_kernel!,
     ODE_DEFAULT_ISOUTOFDOMAIN
 
 using KernelAbstractions: @kernel, @index, @Const, @atomic, synchronize, get_backend,
@@ -161,6 +161,7 @@ function TestParticle.trace_gc_kernel!(
             )
         )
     end
+    status !== nothing && fill!(status, zero(eltype(status)))
     n == 0 && return y_out
 
     p_dev = _adapt_gc_params(p, backend)
@@ -169,9 +170,6 @@ function TestParticle.trace_gc_kernel!(
     if has_check
         isoutside_dev = _adapt_gc_field(isoutside, backend)
         status_dev = status === nothing ? KA.zeros(backend, Int32, n) : status
-        if status !== nothing
-            fill!(status_dev, zero(eltype(status_dev)))
-        end
         if backend isa CPU
             @inbounds for i in axes(y_in, 1)
                 y = SVector(y_in[i, 1], y_in[i, 2], y_in[i, 3], y_in[i, 4], y_in[i, 5])
@@ -251,16 +249,7 @@ end
     i = @index(Global)
     @inbounds v = SVector(xv[i, 4], xv[i, 5], xv[i, 6])
     E = _kinetic_energy(v, m, c)
-    T = typeof(emin)
-    E_T = T(E)
-    b = if log_scale && E_T <= zero(T)
-        Int32(0)
-    else
-        val = log_scale ? log10(E_T) : E_T
-        idx = unsafe_trunc(Int32, floor((val - emin) * inv_de)) + Int32(1)
-        (1 <= idx <= nbins) ? idx : Int32(0)
-    end
-    @inbounds bins[i] = b
+    @inbounds bins[i] = _energy_bin_raw(emin, inv_de, nbins, log_scale, E)
 end
 
 @kernel function _vdf_hist_atomic_kernel!(
@@ -282,16 +271,7 @@ end
     )
     i = @index(Global)
     @inbounds v = SVector(xv[i, 4], xv[i, 5], xv[i, 6])
-    T = eltype(v0)
-    ix = unsafe_trunc(Int32, floor((T(v[1]) - v0[1]) * inv_dv[1])) + Int32(1)
-    iy = unsafe_trunc(Int32, floor((T(v[2]) - v0[2]) * inv_dv[2])) + Int32(1)
-    iz = unsafe_trunc(Int32, floor((T(v[3]) - v0[3]) * inv_dv[3])) + Int32(1)
-    b = if 1 <= ix <= nbins[1] && 1 <= iy <= nbins[2] && 1 <= iz <= nbins[3]
-        ix + nbins[1] * ((iy - Int32(1)) + nbins[2] * (iz - Int32(1)))
-    else
-        Int32(0)
-    end
-    @inbounds bins[i] = b
+    @inbounds bins[i] = _vdf_bin_raw(v0, inv_dv, nbins, v)
 end
 
 function _scatter_bins_host!(counts::AbstractArray{W}, bins_host, weights_host) where {W}
@@ -313,6 +293,8 @@ function TestParticle.accumulate_energy!(
         weights::Union{Nothing, AbstractVector} = nothing,
         workgroup_size::Int = 256
     )
+    size(xv, 2) == 6 ||
+        throw(DimensionMismatch("xv must have 6 columns; got size $(size(xv))."))
     n = size(xv, 1)
     weights !== nothing && length(weights) != n && throw(
         DimensionMismatch("weights length $(length(weights)) must match particle count $n.")
@@ -361,6 +343,8 @@ function TestParticle.accumulate_vdf!(
         weights::Union{Nothing, AbstractVector} = nothing,
         workgroup_size::Int = 256
     )
+    size(xv, 2) == 6 ||
+        throw(DimensionMismatch("xv must have 6 columns; got size $(size(xv))."))
     n = size(xv, 1)
     weights !== nothing && length(weights) != n && throw(
         DimensionMismatch("weights length $(length(weights)) must match particle count $n.")

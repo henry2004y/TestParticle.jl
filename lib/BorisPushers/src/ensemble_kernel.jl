@@ -326,7 +326,7 @@ function _init_particles_local!(
         T_next = _promote_ad_type(T, eltype(u0_i))
         T_next = _promote_ad_type(T_next, typeof(q2m_i))
         T_next = _promote_ad_type(T_next, typeof(m_i))
-        if props_vec === nothing && (q2m_i != base_q2m || m_i != base_m)
+        if props_vec === nothing && (q2m_i !== base_q2m || m_i !== base_m)
             props_vec = fill(
                 ParticleProps(T(base_q2m), T(base_m)), size(xv_buf, 1)
             )
@@ -382,7 +382,7 @@ function _init_particles_chunk!(
         T_next = _promote_ad_type(T, eltype(u0_i))
         T_next = _promote_ad_type(T_next, typeof(q2m_i))
         T_next = _promote_ad_type(T_next, typeof(m_i))
-        if props_local === nothing && (q2m_i != base_q2m || m_i != base_m)
+        if props_local === nothing && (q2m_i !== base_q2m || m_i !== base_m)
             props_local = fill(ParticleProps(T(base_q2m), T(base_m)), length(irange))
             @inbounds for r in 1:(idx - 1)
                 props_local[r] = ParticleProps(T(base_q2m), T(base_m))
@@ -1146,7 +1146,10 @@ end
 
 @noinline function _probe_field_zero(p, r, t, z)
     E_probe, B_probe = eval_fields(p.E, p.B, r, t)
-    return _field_elem_zero(E_probe, z) + _field_elem_zero(B_probe, z)
+    acc = _field_elem_zero(E_probe, z) + _field_elem_zero(B_probe, z)
+    a_probe = _eval_ext_accel(p, r, t)
+    a_probe !== nothing && (acc += _field_elem_zero(a_probe, z))
+    return acc
 end
 
 function _probe_dynamic_particles_type(::Type{T}, p, xv_init, t0, n::Int) where {T}

@@ -254,15 +254,19 @@ function EnergyHistogram(
     return EnergyHistogram{T, typeof(counts)}(counts, lo, inv_de, Int32(nbins), log_scale)
 end
 
-@inline function energy_bin(h::EnergyHistogram{T}, E::Real) where {T}
+@inline function _energy_bin_raw(
+        emin::T, inv_de::T, nbins::Int32, log_scale::Bool, E::Real
+    ) where {T}
     E_T = T(E)
-    (h.log_scale && E_T <= zero(T)) && return Int32(0)
-    val = h.log_scale ? log10(E_T) : E_T
-    idx = unsafe_trunc(Int32, floor((val - h.emin) * h.inv_de)) + Int32(1)
-    if 1 <= idx <= h.nbins
-        return idx
-    end
-    return Int32(0)
+    (log_scale && E_T <= zero(T)) && return Int32(0)
+    val = log_scale ? log10(E_T) : E_T
+    f = (val - emin) * inv_de
+    (zero(T) <= f && f < T(nbins)) || return Int32(0)
+    return clamp(unsafe_trunc(Int32, floor(f)) + Int32(1), Int32(1), nbins)
+end
+
+@inline function energy_bin(h::EnergyHistogram{T}, E::Real) where {T}
+    return _energy_bin_raw(h.emin, h.inv_de, h.nbins, h.log_scale, E)
 end
 
 @inline function _kinetic_energy(v::SVector{3, T}, m::Real, ::Nothing) where {T}
@@ -286,6 +290,8 @@ function accumulate_energy!(
         c::Union{Nothing, Real} = nothing,
         weights::Union{Nothing, AbstractVector} = nothing
     )
+    size(xv, 2) == 6 ||
+        throw(DimensionMismatch("xv must have 6 columns; got size $(size(xv))."))
     W = eltype(h.counts)
     n = size(xv, 1)
     weights !== nothing && length(weights) != n && throw(
@@ -335,16 +341,28 @@ function VDFHistogram(counts::AbstractArray{<:Real, 3}, v0, vmax)
     return VDFHistogram{T, typeof(counts)}(counts, v0_s, inv_dv, nb)
 end
 
-@inline function vdf_bin(h::VDFHistogram{T}, v) where {T}
-    ix = unsafe_trunc(Int32, floor((T(v[1]) - h.v0[1]) * h.inv_dv[1])) + Int32(1)
-    iy = unsafe_trunc(Int32, floor((T(v[2]) - h.v0[2]) * h.inv_dv[2])) + Int32(1)
-    iz = unsafe_trunc(Int32, floor((T(v[3]) - h.v0[3]) * h.inv_dv[3])) + Int32(1)
-    if 1 <= ix <= h.nbins[1] && 1 <= iy <= h.nbins[2] && 1 <= iz <= h.nbins[3]
-        nx = h.nbins[1]
-        ny = h.nbins[2]
+@inline function _vdf_axis_bin(v_i::Real, v0_i::T, inv_dv_i::T, n_i::Int32) where {T}
+    f = (T(v_i) - v0_i) * inv_dv_i
+    (zero(T) <= f && f < T(n_i)) || return Int32(0)
+    return clamp(unsafe_trunc(Int32, floor(f)) + Int32(1), Int32(1), n_i)
+end
+
+@inline function _vdf_bin_raw(
+        v0::SVector{3, T}, inv_dv::SVector{3, T}, nbins::SVector{3, Int32}, v
+    ) where {T}
+    ix = _vdf_axis_bin(v[1], v0[1], inv_dv[1], nbins[1])
+    iy = _vdf_axis_bin(v[2], v0[2], inv_dv[2], nbins[2])
+    iz = _vdf_axis_bin(v[3], v0[3], inv_dv[3], nbins[3])
+    if ix > Int32(0) && iy > Int32(0) && iz > Int32(0)
+        nx = nbins[1]
+        ny = nbins[2]
         return ix + nx * ((iy - Int32(1)) + ny * (iz - Int32(1)))
     end
     return Int32(0)
+end
+
+@inline function vdf_bin(h::VDFHistogram{T}, v) where {T}
+    return _vdf_bin_raw(h.v0, h.inv_dv, h.nbins, v)
 end
 
 """
@@ -357,6 +375,8 @@ function accumulate_vdf!(
         h::VDFHistogram, xv::AbstractMatrix;
         weights::Union{Nothing, AbstractVector} = nothing
     )
+    size(xv, 2) == 6 ||
+        throw(DimensionMismatch("xv must have 6 columns; got size $(size(xv))."))
     W = eltype(h.counts)
     n = size(xv, 1)
     weights !== nothing && length(weights) != n && throw(

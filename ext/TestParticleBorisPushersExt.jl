@@ -21,10 +21,28 @@ import TestParticle: TraceProblem, FullOrbit, RelativisticOrbit, AdaptiveHybrid,
 using BorisPushers
 import BorisPushers: AbstractBoris, Boris, AdaptiveBoris, MultistepBoris,
     AdaptiveMultistepBoris, Vay, AdaptiveVay, HigueraCary, AdaptiveHigueraCary,
-    CachedFields, ParticleProps, update_velocity, update_velocity_half,
+    CachedFields, update_velocity, update_velocity_half,
     update_velocity_node, update_velocity_resync, advance_boris, adapt_field_to_gpu,
-    adapt_params, _particle_params, _wrap_props, _is_on_backend, _node_fields, _sync,
+    adapt_params, _node_fields,
     SavingPlan, use_saveat, saveat_reached, saveat_interpolate, _span_direction
+
+@static if isdefined(BorisPushers, :_particle_params)
+    import BorisPushers: _particle_params, _wrap_props, _is_on_backend, _sync
+else
+    @inline _particle_params(p, i) = p
+    @inline _wrap_props(p, ::Nothing) = p
+    @inline _wrap_props(p, props) = throw(
+        ArgumentError("Per-particle `props` requires BorisPushers >= 0.3.2.")
+    )
+    @inline _is_on_backend(::Array, ::CPU) = true
+    @inline _is_on_backend(::Array, ::Backend) = false
+    @inline _is_on_backend(a::AbstractArray, backend::Backend) =
+        KA.get_backend(a) == backend
+    @inline function _sync(backend::B) where {B <: Backend}
+        nameof(B) === :JLBackend && return nothing
+        return KA.synchronize(backend)
+    end
+end
 
 using SciMLBase: AbstractEnsembleProblem, AbstractODEProblem, BasicEnsembleAlgorithm,
     EnsembleProblem, EnsembleSolution, EnsembleContext,
@@ -59,7 +77,9 @@ _equations_model(::typeof(_boris_rel_rhs!)) = RelativisticOrbit
 
 # Boris solvers build their own update from `p.q2m`, `p.E`, `p.B`, and optional `p.F`
 # (plus `c` for relativistic orbits); `AdaptiveHybrid` only supports `FullOrbit` without `F`.
-BorisPushers._is_zero_force(::ZeroField) = true
+@static if isdefined(BorisPushers, :_is_zero_force)
+    BorisPushers._is_zero_force(::ZeroField) = true
+end
 
 function _check_boris_problem(prob, alg::AbstractBoris = Boris())
     M = _equations_model(prob.f)
@@ -1291,6 +1311,14 @@ function TestParticle.trace_first_crossing!(
         workgroup_size::Int = 256
     ) where {F}
     !iszero(dt) || throw(ArgumentError("dt must not be zero."))
+    if isadaptive(alg)
+        throw(
+            ArgumentError(
+                "$(nameof(typeof(alg))) is adaptive; `trace_first_crossing!` requires a " *
+                    "fixed-step Boris algorithm."
+            )
+        )
+    end
     size(xv_in, 2) == 6 ||
         throw(DimensionMismatch("xv_in must have 6 columns; got size $(size(xv_in))."))
     size(crossings_out) == size(xv_in) ||
@@ -1349,13 +1377,22 @@ end
     )
     B = p.B(r, t)
     Bmag = norm(B)
-    T = promote_type(float(eltype(r)), float(eltype(v)), typeof(dt_macro), typeof(Bmag))
+    T = promote_type(
+        float(eltype(r)), float(eltype(v)), typeof(dt_macro), typeof(t), typeof(Bmag)
+    )
     γ = BorisPushers._lorentz_factor(SVector{3, T}(v), BorisPushers._speed_of_light(p))
     ω = abs(T(p.q2m)) * T(Bmag) / γ
     dt_abs = abs(value(dt_macro))
     k = if value(ω) > zero(value(ω))
         dt_loc = value(T(2π) * T(safety) / ω)
-        dt_loc > 0 ? clamp(ceil(Int, dt_abs / dt_loc), 1, k_max) : 1
+        ratio = dt_loc > 0 ? dt_abs / dt_loc : zero(dt_abs)
+        if !(ratio > 1)
+            1
+        elseif ratio >= k_max
+            k_max
+        else
+            ceil(Int, ratio)
+        end
     else
         1
     end
@@ -1425,6 +1462,14 @@ function TestParticle.trace_boris_subcycled!(
         workgroup_size::Int = 256
     )
     nt >= 0 || throw(ArgumentError("nt must be non-negative; got $nt."))
+    if isadaptive(alg)
+        throw(
+            ArgumentError(
+                "$(nameof(typeof(alg))) is adaptive; `trace_boris_subcycled!` requires a " *
+                    "fixed-step Boris algorithm."
+            )
+        )
+    end
     k_max >= 1 || throw(ArgumentError("k_max must be >= 1; got $k_max."))
     safety > 0 || throw(ArgumentError("safety must be positive; got $safety."))
     size(xv_in, 2) == 6 ||

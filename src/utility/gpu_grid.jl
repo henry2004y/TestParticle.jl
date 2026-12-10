@@ -291,11 +291,11 @@ end
     c_last = @inbounds ax.coords[ax.n]
     TW = promote_type(T, typeof(v_adj))
     if v_adj <= c_first
-        dw = (ax.bc isa ClampExtrap || v < ax.x0) ? zero(TW) :
+        dw = (ax.bc isa ClampExtrap && v < ax.x0) ? zero(TW) :
             inv(@inbounds(ax.coords[2]) - c_first)
         return (Int32(1), zero(TW), TW(dw), false)
     elseif v_adj >= c_last
-        dw = (ax.bc isa ClampExtrap || v > ax.xmax) ? zero(TW) :
+        dw = (ax.bc isa ClampExtrap && v > ax.xmax) ? zero(TW) :
             inv(c_last - @inbounds(ax.coords[ax.n - Int32(1)]))
         return (ax.n - Int32(1), one(TW), TW(dw), false)
     end

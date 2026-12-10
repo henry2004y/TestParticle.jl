@@ -35,6 +35,22 @@ using ..test_common: uniform_B, zero_E, max_rel_diff
             dtmax = 1.0, adiabaticity = TP.GradBAdiabaticity()
         ).adiabaticity === TP.GradBAdiabaticity()
         @test_throws ArgumentError TP.AdaptiveHybrid(; dtmax = 1.0, adiabaticity = "bogus")
+        let docs_meta = Base.Docs.meta(TP),
+                ah_doc = join(
+                first(values(docs_meta[Base.Docs.Binding(TP, :AdaptiveHybrid)].docs)).text,
+                "\n",
+            ),
+                ac_doc = join(
+                first(
+                    values(
+                        docs_meta[Base.Docs.Binding(TP, :AbstractAdiabaticityCriterion)].docs,
+                    ),
+                ).text,
+                "\n",
+            )
+            @test occursin("Hybrid algorithm", ah_doc)
+            @test occursin("Abstract supertype for zero-size adiabaticity", ac_doc)
+        end
     end
 
     @testset "Analytical trilinear GPUGrid value_and_jacobian" begin
@@ -351,6 +367,122 @@ using ..test_common: uniform_B, zero_E, max_rel_diff
         h_vdf_jl = TP.VDFHistogram(JLArray(zeros(2, 2, 2)), (0.0, 0.0, -1.0), (4.0, 2.0, 1.0))
         TP.accumulate_vdf!(h_vdf_jl, JLArray(xv_h), JLBackend(); weights = JLArray(w_h))
         @test Array(h_vdf_jl.counts) ≈ h_vdf_cpu.counts
+
+        # Safe binning on non-finite / out-of-range inputs and column validation
+        for bad_val in (NaN, Inf, -Inf, 1.0e200, -1.0e200)
+            @test TP.energy_bin(h_e_cpu, bad_val) == Int32(0)
+            @test TP.energy_bin(h_log_cpu, bad_val) == Int32(0)
+            @test TP.vdf_bin(h_vdf_cpu, SA[bad_val, 0.0, 0.0]) == Int32(0)
+        end
+        xv_bad = zeros(2, 5)
+        @test_throws DimensionMismatch TP.accumulate_energy!(h_e_cpu, xv_bad, 1.0)
+        @test_throws DimensionMismatch TP.accumulate_vdf!(h_vdf_cpu, xv_bad)
+        @test_throws DimensionMismatch TP.accumulate_energy!(
+            h_e_jl, JLArray(xv_bad), 1.0, JLBackend()
+        )
+        @test_throws DimensionMismatch TP.accumulate_vdf!(
+            h_vdf_jl, JLArray(xv_bad), JLBackend()
+        )
+
+        # GPUNonUniformAxis boundary Jacobians with ClampExtrap and WrapExtrap
+        x_nu = [0.0, 0.4, 1.2, 2.5]
+        y_nu = [0.0, 1.0, 2.0]
+        z_nu = [0.0, 1.0, 2.0]
+        B_nu = [SA[2xi + yj, -yj + zk, xi + 3zk] for xi in x_nu, yj in y_nu, zk in z_nu]
+        J_exact = SA[2.0 1.0 0.0; 0.0 -1.0 1.0; 1.0 0.0 3.0]
+        g_clamp = TP._to_gpu_grid(
+            build_interpolator(B_nu, x_nu, y_nu, z_nu, 1, TP.ClampExtrap()), CPU()
+        )
+        for pt in (SA[0.0, 0.5, 0.5], SA[2.5, 0.5, 0.5])
+            v_nu, J_nu = TP.value_and_jacobian(g_clamp, pt)
+            @test v_nu ≈ g_clamp(pt) rtol = 1.0e-12
+            @test J_nu ≈ J_exact rtol = 1.0e-12
+        end
+        for pt in (SA[-0.2, 0.5, 0.5], SA[2.7, 0.5, 0.5])
+            v_nu, J_nu = TP.value_and_jacobian(g_clamp, pt)
+            @test v_nu ≈ g_clamp(pt) rtol = 1.0e-12
+            @test all(iszero, J_nu[:, 1])
+            @test J_nu[:, 2:3] ≈ J_exact[:, 2:3] rtol = 1.0e-12
+        end
+        g_wrap = TP._to_gpu_grid(
+            build_interpolator(B_nu, x_nu, y_nu, z_nu, 1, TP.WrapExtrap()), CPU()
+        )
+        for pt in (SA[0.0, 0.5, 0.5], SA[2.5, 0.5, 0.5])
+            v_nu, J_nu = TP.value_and_jacobian(g_wrap, pt)
+            @test v_nu ≈ g_wrap(pt) rtol = 1.0e-12
+            @test J_nu ≈ J_exact rtol = 1.0e-12
+        end
+        for pt in (SA[-0.2, 0.5, 0.5], SA[2.7, 0.5, 0.5])
+            v_nu, J_nu = TP.value_and_jacobian(g_wrap, pt)
+            @test v_nu ≈ g_wrap(pt) rtol = 1.0e-12
+            @test J_nu ≈ ForwardDiff.jacobian(g_wrap, pt) rtol = 1.0e-12
+        end
+
+        # Boundary validation, callable predicates, strict periodic hi, and subcycling guards
+        @test_throws ArgumentError TP.PeriodicBox((0.0, 0.0), (1.0, 1.0, 1.0))
+        @test_throws ArgumentError TP.ReflectingBox((0.0, 0.0, 0.0), (1.0, 1.0))
+        @test_throws ArgumentError TP.AbsorbingBox((0.0, 0.0), (1.0, 1.0))
+        @test_throws ArgumentError TP.AbsorbingSphere(1.0; center = (0.0, 0.0))
+        pb_edge = TP.PeriodicBox((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+        rb_edge = TP.ReflectingBox((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+        @test !pb_edge(SA[5.0, 0.0, 0.0, 0.0, 0.0, 0.0], nothing, 0.0)
+        @test !rb_edge(SA[5.0, 0.0, 0.0, 0.0, 0.0, 0.0], nothing, 0.0)
+        r_wrap, _, _ = TP.apply_boundary(
+            SA[prevfloat(0.0), 1.0, 0.5], SA[0.0, 0.0, 0.0], pb_edge
+        )
+        @test 0.0 <= r_wrap[1] < 1.0 && r_wrap[2] == 0.0
+
+        @test_throws ArgumentError TP.trace_first_crossing!(
+            out_cpu, xv_in, p, (0.0, 2.0), 0.1, det, AdaptiveBoris(); backend = CPU()
+        )
+        xv_sub = Float64[0.0 0.0 0.0 1.0 0.0 0.0]
+        @test_throws ArgumentError TP.trace_boris_subcycled!(
+            similar(xv_sub), xv_sub, p, 0.1, 0.0, 1, AdaptiveBoris(); backend = CPU()
+        )
+        # Huge ω * dt_macro / safety (> typemax(Int)) must clamp to k_max cleanly
+        p_stiff = (;
+            q2m = 1.0e-20,
+            E = (r, t) -> SA[0.0, 0.0, 0.0],
+            B = (r, t) -> SA[0.0, 0.0, 1.0e30],
+        )
+        xv_stiff_out = similar(xv_sub)
+        TP.trace_boris_subcycled!(
+            xv_stiff_out, xv_sub, p_stiff, 1.0e20, 0.0, 1, Boris();
+            k_max = 16, backend = CPU()
+        )
+        @test all(isfinite, xv_stiff_out)
+
+        # EnsembleKernel ForwardDiff with F closure and matching-primal Dual q2m override
+        d_f = ForwardDiff.derivative(1.0e-3) do f0
+            pf = prepare(;
+                E = zero_E, B = uniform_B, F = (r, t) -> SA[f0, 0.0, 0.0], species = Proton
+            )
+            epr = EnsembleProblem(
+                TraceProblem(SA[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], (0.0, 1.0e-6), pf)
+            )
+            raw = solve(
+                epr, Boris(), EnsembleKernel();
+                trajectories = 2, dt = 1.0e-7, raw_output = true
+            )
+            return raw.u[1, 1, end]
+        end
+        @test isfinite(d_f) && d_f > 0.0
+
+        d_q2m = ForwardDiff.derivative(0.0) do dq
+            q_base = TP.Proton.q / TP.Proton.m
+            pf = prepare(; E = zero_E, B = uniform_B, species = Proton)
+            epr = EnsembleProblem(
+                TraceProblem(SA[0.0, 0.0, 0.0, 1.0e4, 0.0, 0.0], (0.0, 1.0e-7), pf);
+                prob_func = (pr, ctx) -> ctx.sim_id == 2 ?
+                    remake(pr; p = (; pr.p..., q2m = q_base + dq)) : pr,
+            )
+            raw = solve(
+                epr, Boris(), EnsembleKernel();
+                trajectories = 2, dt = 1.0e-8, raw_output = true
+            )
+            return raw.u[2, 2, end]
+        end
+        @test isfinite(d_q2m) && abs(d_q2m) > 0.0
     end
 end
 
