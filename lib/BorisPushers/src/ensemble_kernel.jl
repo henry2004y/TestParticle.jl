@@ -982,9 +982,32 @@ function _count_saved_points(
     return nout
 end
 
-@noinline function _probe_field_zero(p, r, t)
+@inline function _field_elem_zero(v, z::Z) where {Z}
+    ET = eltype(v)
+    if isconcretetype(ET) && ET <: Number
+        return zero(ET)
+    end
+    acc = z
+    @inbounds for x in v
+        acc = acc + zero(x)
+    end
+    return acc
+end
+
+@noinline function _probe_field_zero(p, r, t, z)
     E_probe, B_probe = eval_fields(p.E, p.B, r, t)
-    return zero(eltype(E_probe)) + zero(eltype(B_probe))
+    return _field_elem_zero(E_probe, z) + _field_elem_zero(B_probe, z)
+end
+
+function _probe_dynamic_particles_type(::Type{T}, p, xv_init, t0, n::Int) where {T}
+    T_res = T
+    z = zero(T)
+    @inbounds for i in 2:n
+        r_i = SVector(xv_init[i, 1], xv_init[i, 2], xv_init[i, 3])
+        pz = _probe_field_zero(p, r_i, t0, z)
+        T_res = _promote_ad_type(T_res, typeof(pz))
+    end
+    return T_res
 end
 
 @inline function _prepare_ensemble_solve(
@@ -1042,7 +1065,10 @@ end
         _init_particles!(buf, prob, prob_func, n_particles, seed)
     end
 
-    T_cur = eltype(xv_init)
+    T_cur = _static_ad_type(eltype(xv_init), typeof(p))
+    if T_cur !== eltype(xv_init)
+        xv_init = Matrix{T_cur}(xv_init)
+    end
     if T_cur !== T
         dt_T = _promote_ad_val(T_cur, dt)
         tspan_T = (_promote_ad_val(T_cur, tspan[1]), _promote_ad_val(T_cur, tspan[2]))
@@ -1053,8 +1079,11 @@ end
     else
         SVector(prob_u0[1], prob_u0[2], prob_u0[3])
     end
-    probe_zero = _probe_field_zero(p, r_probe, tspan_T[1])
+    probe_zero = _probe_field_zero(p, r_probe, tspan_T[1], zero(T_cur))
     T_final = _promote_ad_type(T_cur, typeof(probe_zero))
+    if _has_dynamic_field(typeof(p)) && n_particles > 1
+        T_final = _probe_dynamic_particles_type(T_final, p, xv_init, tspan_T[1], n_particles)
+    end
 
     if T_final !== T_cur
         dt_T = _promote_ad_val(T_final, dt)
