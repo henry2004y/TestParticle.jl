@@ -218,3 +218,157 @@ function get_first_crossing(
     end
     return states
 end
+
+# --- On-the-Fly Device / Host Particle Histograms ---
+
+"""
+    EnergyHistogram(counts, emin, emax; log_scale = false)
+
+`Adapt`-compatible 1D kinetic energy histogram for binning particle ensembles on CPU or GPU.
+Supports linear (`log_scale = false`) or base-10 logarithmic (`log_scale = true`) energy
+spacing over `[emin, emax)`.
+"""
+struct EnergyHistogram{T <: AbstractFloat, V <: AbstractVector}
+    counts::V
+    emin::T
+    inv_de::T
+    nbins::Int32
+    log_scale::Bool
+end
+
+Adapt.@adapt_structure EnergyHistogram
+
+function EnergyHistogram(
+        counts::AbstractVector, emin::Real, emax::Real; log_scale::Bool = false
+    )
+    nbins = length(counts)
+    nbins > 0 || throw(ArgumentError("EnergyHistogram requires at least 1 bin."))
+    emax > emin || throw(ArgumentError("EnergyHistogram requires emax > emin."))
+    if log_scale && emin <= 0
+        throw(ArgumentError("Log-scale EnergyHistogram requires emin > 0."))
+    end
+    T = float(promote_type(eltype(counts), typeof(emin), typeof(emax)))
+    lo = log_scale ? log10(T(emin)) : T(emin)
+    hi = log_scale ? log10(T(emax)) : T(emax)
+    inv_de = T(nbins) / (hi - lo)
+    return EnergyHistogram{T, typeof(counts)}(counts, lo, inv_de, Int32(nbins), log_scale)
+end
+
+@inline function energy_bin(h::EnergyHistogram{T}, E::Real) where {T}
+    E_T = T(E)
+    (h.log_scale && E_T <= zero(T)) && return Int32(0)
+    val = h.log_scale ? log10(E_T) : E_T
+    idx = unsafe_trunc(Int32, floor((val - h.emin) * h.inv_de)) + Int32(1)
+    if 1 <= idx <= h.nbins
+        return idx
+    end
+    return Int32(0)
+end
+
+@inline function _kinetic_energy(v::SVector{3, T}, m::Real, ::Nothing) where {T}
+    return T(0.5) * T(m) * sum(abs2, v)
+end
+
+@inline function _kinetic_energy(u::SVector{3, T}, m::Real, c::Real) where {T}
+    c_T = T(c)
+    γ = sqrt(one(T) + sum(abs2, u) / (c_T * c_T))
+    return (γ - one(T)) * T(m) * c_T * c_T
+end
+
+"""
+    accumulate_energy!(h::EnergyHistogram, xv, m; c = nothing, weights = nothing)
+
+Accumulate kinetic energy counts from an `(N, 6)` state array `xv` into `h.counts` on CPU
+or device backends. Returns `h.counts`.
+"""
+function accumulate_energy!(
+        h::EnergyHistogram, xv::AbstractMatrix, m::Real;
+        c::Union{Nothing, Real} = nothing,
+        weights::Union{Nothing, AbstractVector} = nothing
+    )
+    W = eltype(h.counts)
+    n = size(xv, 1)
+    weights !== nothing && length(weights) != n && throw(
+        DimensionMismatch("weights length $(length(weights)) must match particle count $n.")
+    )
+    @inbounds for i in 1:n
+        v = SVector(xv[i, 4], xv[i, 5], xv[i, 6])
+        E = _kinetic_energy(v, m, c)
+        b = energy_bin(h, E)
+        if b > 0
+            w = weights === nothing ? one(W) : W(weights[i])
+            h.counts[b] += w
+        end
+    end
+    return h.counts
+end
+
+"""
+    VDFHistogram(counts, v0, vmax)
+
+`Adapt`-compatible 3D Cartesian velocity distribution histogram for CPU or GPU ensembles,
+covering `v[d] ∈ [v0[d], vmax[d])` along each velocity axis.
+"""
+struct VDFHistogram{T <: AbstractFloat, A <: AbstractArray{<:Real, 3}}
+    counts::A
+    v0::SVector{3, T}
+    inv_dv::SVector{3, T}
+    nbins::SVector{3, Int32}
+end
+
+Adapt.@adapt_structure VDFHistogram
+
+function VDFHistogram(counts::AbstractArray{<:Real, 3}, v0, vmax)
+    nx, ny, nz = size(counts)
+    (nx > 0 && ny > 0 && nz > 0) ||
+        throw(ArgumentError("VDFHistogram requires positive bin dimensions."))
+    T = float(promote_type(eltype(counts), eltype(v0), eltype(vmax)))
+    v0_s = SVector{3, T}(v0[1], v0[2], v0[3])
+    vmax_s = SVector{3, T}(vmax[1], vmax[2], vmax[3])
+    all(vmax_s .> v0_s) || throw(ArgumentError("VDFHistogram requires vmax > v0."))
+    nb = SVector{3, Int32}(Int32(nx), Int32(ny), Int32(nz))
+    inv_dv = SVector{3, T}(
+        T(nx) / (vmax_s[1] - v0_s[1]),
+        T(ny) / (vmax_s[2] - v0_s[2]),
+        T(nz) / (vmax_s[3] - v0_s[3])
+    )
+    return VDFHistogram{T, typeof(counts)}(counts, v0_s, inv_dv, nb)
+end
+
+@inline function vdf_bin(h::VDFHistogram{T}, v) where {T}
+    ix = unsafe_trunc(Int32, floor((T(v[1]) - h.v0[1]) * h.inv_dv[1])) + Int32(1)
+    iy = unsafe_trunc(Int32, floor((T(v[2]) - h.v0[2]) * h.inv_dv[2])) + Int32(1)
+    iz = unsafe_trunc(Int32, floor((T(v[3]) - h.v0[3]) * h.inv_dv[3])) + Int32(1)
+    if 1 <= ix <= h.nbins[1] && 1 <= iy <= h.nbins[2] && 1 <= iz <= h.nbins[3]
+        nx = h.nbins[1]
+        ny = h.nbins[2]
+        return ix + nx * ((iy - Int32(1)) + ny * (iz - Int32(1)))
+    end
+    return Int32(0)
+end
+
+"""
+    accumulate_vdf!(h::VDFHistogram, xv; weights = nothing)
+
+Accumulate 3D velocity-space counts from an `(N, 6)` state array `xv` into `h.counts` on
+CPU or device backends. Returns `h.counts`.
+"""
+function accumulate_vdf!(
+        h::VDFHistogram, xv::AbstractMatrix;
+        weights::Union{Nothing, AbstractVector} = nothing
+    )
+    W = eltype(h.counts)
+    n = size(xv, 1)
+    weights !== nothing && length(weights) != n && throw(
+        DimensionMismatch("weights length $(length(weights)) must match particle count $n.")
+    )
+    @inbounds for i in 1:n
+        v = SVector(xv[i, 4], xv[i, 5], xv[i, 6])
+        b = vdf_bin(h, v)
+        if b > 0
+            w = weights === nothing ? one(W) : W(weights[i])
+            h.counts[b] += w
+        end
+    end
+    return h.counts
+end

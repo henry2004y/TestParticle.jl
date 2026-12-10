@@ -34,6 +34,26 @@ end
 @inline (f::Field{false})(xu, t) = getfield(f, :field_function)(xu)
 @inline (f::Field{false})(xu) = getfield(f, :field_function)(xu)
 
+@inline function _get_B_jacobian(
+        x::SVector{3}, t,
+        f::Field{false, <:GPUGrid{3, CartesianCoords{(1, 2, 3)}, X, <:SVector{3}}}
+    ) where {X}
+    return value_and_jacobian(f.field_function, x)
+end
+
+@inline function _get_B_jacobian(
+        x::SVector{3}, t,
+        f::Field{
+            true,
+            <:GPUGridSlab{
+                <:GPUGrid{3, CartesianCoords{(1, 2, 3)}, X1, <:SVector{3}},
+                <:GPUGrid{3, CartesianCoords{(1, 2, 3)}, X2, <:SVector{3}},
+            },
+        }
+    ) where {X1, X2}
+    return value_and_jacobian(f.field_function, x, t)
+end
+
 function jacobian(f::Field{true}, xu, t)
     return jacobian(f.field_function, xu, t)
 end

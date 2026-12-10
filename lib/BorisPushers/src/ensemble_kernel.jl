@@ -1234,7 +1234,7 @@ end
 
     T_cur = _static_ad_type(eltype(xv_init), typeof(p))
     if T_cur !== eltype(xv_init)
-        xv_init = Matrix{T_cur}(xv_init)
+        xv_init = xv_init isa Array ? Matrix{T_cur}(xv_init) : T_cur.(xv_init)
     end
     if T_cur !== T
         dt_T = _promote_ad_val(T_cur, dt)
@@ -1248,7 +1248,7 @@ end
     end
     probe_zero = _probe_field_zero(p, r_probe, tspan_T[1], zero(T_cur))
     T_final = _promote_ad_type(T_cur, typeof(probe_zero))
-    if _has_dynamic_field(typeof(p)) && n_particles > 1
+    if _has_dynamic_field(typeof(p)) && n_particles > 1 && xv_init isa Array
         T_final = _probe_dynamic_particles_type(T_final, p, xv_init, tspan_T[1], n_particles)
     end
 

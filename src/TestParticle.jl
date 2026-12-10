@@ -62,8 +62,16 @@ public ReturnCode, Field, ErasedField, ZeroField, PerpField, PotentialField,
     get_magnetic_properties, get_work_channels,
     get_dx!, get_dv!,
     LazyTimeInterpolator,
-    GPUGrid, GPUUniformAxis, GPUNonUniformAxis,
-    AbstractDetector, PlaneDetector, DiskDetector, SphereDetector, trace_first_crossing,
+    GPUGrid, GPUUniformAxis, GPUNonUniformAxis, GPUGridSlab, value_and_jacobian,
+    AbstractAdiabaticityCriterion, CurvatureAdiabaticity, GradBAdiabaticity,
+    CombinedAdiabaticity, JacobianAdiabaticity,
+    AbstractBoundary, OpenBoundary, PeriodicBox, ReflectingBox, AbsorbingBox,
+    AbsorbingSphere, is_outside, apply_boundary,
+    AbstractDetector, PlaneDetector, DiskDetector, SphereDetector,
+    trace_first_crossing, trace_first_crossing!,
+    EnergyHistogram, VDFHistogram, energy_bin, vdf_bin,
+    accumulate_energy!, accumulate_vdf!,
+    trace_gc_kernel!, trace_boris_subcycled!,
     sph2cart, cart2sph, sph2cartvec, cart2sphvec,
     bin_velocity_space, project_vdf,
     FillExtrap, ClampExtrap, WrapExtrap, PeriodicBC, OnTheFly, PreCompute, StorePolicy
@@ -71,6 +79,7 @@ public ReturnCode, Field, ErasedField, ZeroField, PerpField, PotentialField,
 include("types.jl")
 include("utility/utility.jl")
 include("utility/detectors.jl")
+include("utility/boundaries.jl")
 include("utility/field_geometry.jl")
 include("utility/work.jl")
 include("utility/interpolation.jl")
@@ -99,6 +108,44 @@ the trajectory, returning the linearly interpolated state `[x..., v...]` at the 
 crossing of `detector`, or a `NaN`-filled `SVector{6}` if no crossing occurs.
 """
 function trace_first_crossing end
+
+"""
+    trace_first_crossing!(
+        crossings_out, xv_in, param, tspan, dt, detector::AbstractDetector, alg = Boris();
+        isoutside = ODE_DEFAULT_ISOUTOFDOMAIN, props = nothing, backend, workgroup_size
+    )
+
+Evaluate [`trace_first_crossing`](@ref) for a batch of `N` particles stored in `(N, 6)`
+matrix `xv_in`, writing the interpolated `[x..., v...]` crossing states into `(N, 6)`
+matrix `crossings_out` (`NaN`-filled rows for particles that never cross). Requires
+`BorisPushers` to be loaded.
+"""
+function trace_first_crossing! end
+
+"""
+    trace_gc_kernel!(
+        y_out, y_in, param, dt, t0, nt, model = GuidingCenter();
+        isoutside = ODE_DEFAULT_ISOUTOFDOMAIN, status = nothing, backend, workgroup_size
+    )
+
+Advance a batch of `N` guiding-center particles stored in `(N, 5)` matrix `y_in` over `nt`
+fixed RK4 steps of size `dt` on a CPU or GPU backend via `KernelAbstractions`. Requires
+`KernelAbstractions` to be loaded.
+"""
+function trace_gc_kernel! end
+
+"""
+    trace_boris_subcycled!(
+        xv_out, xv_in, param, dt_macro, t0, nt, alg = Boris();
+        safety = 0.1, k_max = 16, boundary = OpenBoundary(), props = nothing,
+        backend, workgroup_size
+    )
+
+Advance `N` particles in `(N, 6)` matrix `xv_in` over `nt` macro intervals `dt_macro` using
+bounded per-particle gyro-subcycling (`1 <= k <= k_max`) and `isbits` `boundary` handling.
+Requires `BorisPushers` to be loaded.
+"""
+function trace_boris_subcycled! end
 
 function save_trajectory end
 

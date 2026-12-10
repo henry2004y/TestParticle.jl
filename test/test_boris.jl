@@ -487,7 +487,9 @@ end
                 @test_throws ArgumentError solve(custom, Boris(); dt = 1.0e-4)
 
                 forced = TraceProblem(u0, tspan, prepare(; B = B_z, F = x -> SA[0.0, 0.0, 1.0]))
-                @test_throws ArgumentError solve(forced, Boris(); dt = 1.0e-4)
+                sol_forced_b = solve(forced, Boris(); dt = 1.0e-4)
+                sol_forced_ref = solve(forced, Vern7(); reltol = 1.0e-9, abstol = 1.0e-9)
+                @test sol_forced_b.u[end] ≈ sol_forced_ref.u[end] rtol = 1.0e-4
 
                 @test_throws ArgumentError solve(fo, Boris())
 
@@ -496,11 +498,12 @@ end
                 for bad in (custom, forced)
                     @test_throws ArgumentError solve(bad, hybrid)
                     via_cb = TraceProblem(u0, tspan, p; prob_func = (prob, ctx) -> bad)
-                    @test_throws ArgumentError solve(
-                        via_cb, Boris(), BorisPushers.CPU(); dt = 1.0e-4
-                    )
                     @test_throws ArgumentError solve(via_cb, hybrid)
                 end
+                via_cb_custom = TraceProblem(u0, tspan, p; prob_func = (prob, ctx) -> custom)
+                @test_throws ArgumentError solve(
+                    via_cb_custom, Boris(), BorisPushers.CPU(); dt = 1.0e-4
+                )
                 via_cb_model = TraceProblem(u0, tspan, p; prob_func = (prob, ctx) -> rel)
                 @test_throws ArgumentError solve(
                     via_cb_model, Boris(), BorisPushers.CPU(); dt = 1.0e-4
