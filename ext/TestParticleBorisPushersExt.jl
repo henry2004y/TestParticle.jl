@@ -21,12 +21,12 @@ import BorisPushers: AbstractBoris, Boris, AdaptiveBoris, MultistepBoris,
     update_velocity_resync, advance_boris, adapt_field_to_gpu, _node_fields,
     SavingPlan, use_saveat, saveat_reached, saveat_interpolate, _span_direction
 
-using SciMLBase: AbstractODEProblem, BasicEnsembleAlgorithm,
+using SciMLBase: AbstractEnsembleProblem, AbstractODEProblem, BasicEnsembleAlgorithm,
     EnsembleProblem, EnsembleSolution, EnsembleContext,
     FullSpecialize, LinearInterpolation, ODEProblem, ReturnCode,
-    build_solution, isadaptive, EnsembleSerial, EnsembleThreads, CallbackSet
-import SciMLBase: solve
-import SciMLBase
+    build_solution, isadaptive, EnsembleSerial, EnsembleThreads, CallbackSet,
+    generate_sim_seeds, get_proposed_dt, value
+import SciMLBase: solve, __solve
 
 using LinearAlgebra: norm, ⋅, ×
 using MuladdMacro: @muladd
@@ -94,7 +94,7 @@ end
         (; q2m = _promote_ad_val(T, p.q2m), E = p.E, B = p.B, c = c_val)
 end
 
-function SciMLBase.__solve(
+function __solve(
         eprob::EnsembleProblem{<:TraceProblem}, alg::AbstractBoris, ens::EnsembleKernel;
         kwargs...
     )
@@ -129,8 +129,8 @@ function SciMLBase.__solve(
         safetycopy = eprob.safetycopy
     )
     return invoke(
-        SciMLBase.__solve,
-        Tuple{SciMLBase.AbstractEnsembleProblem, AbstractBoris, EnsembleKernel},
+        __solve,
+        Tuple{AbstractEnsembleProblem, AbstractBoris, EnsembleKernel},
         eprob_adapted, alg, ens; kwargs...
     )
 end
@@ -169,9 +169,9 @@ function _boris_initial_dt(prob::BorisProblem, alg)
 end
 
 function _boris_check_limits(prob::BorisProblem, dt, alg, maxiters)
-    dt_val = SciMLBase.value(dt)
-    t0_val = SciMLBase.value(prob.tspan[1])
-    t1_val = SciMLBase.value(prob.tspan[2])
+    dt_val = value(dt)
+    t0_val = value(prob.tspan[1])
+    t1_val = value(prob.tspan[2])
     timescale = max(abs(t0_val), abs(t1_val), abs(t1_val - t0_val))
     min_dt = 10 * eps(typeof(dt_val)) * timescale
     if abs(dt_val) < min_dt
@@ -195,7 +195,7 @@ function _boris_check_limits(prob::BorisProblem, dt, alg, maxiters)
     return
 end
 
-function SciMLBase.solve(
+function solve(
         prob::TraceProblem, alg::AbstractBoris;
         saveat = (),
         dt::Union{Nothing, Real} = nothing,
@@ -240,7 +240,7 @@ end
 
 # --- AdaptiveHybrid Solver Implementation ---
 
-@inline function SciMLBase.solve(
+@inline function solve(
         prob::TraceProblem, alg::AdaptiveHybrid,
         ensemblealg::EA = EnsembleSerial();
         trajectories::Int = 1,
@@ -271,7 +271,7 @@ end
     ) where {F, SaveAdia}
     # The seeds of SciMLBase's ensemble solve, so every solver draws the same states.
     sim_seeds = (isnothing(seed) || prob.prob_func === DEFAULT_PROB_FUNC) ? nothing :
-        SciMLBase.generate_sim_seeds(nothing, seed, trajectories)
+        generate_sim_seeds(nothing, seed, trajectories)
     if trajectories == 1
         t0 = time_ns()
         sol_1 = _hybrid_one(
@@ -307,7 +307,7 @@ function _hybrid_state_eltype(prob::FOProblem)
     return T
 end
 
-@inline _to_time_type(::Type{Tt}, x) where {Tt <: AbstractFloat} = Tt(SciMLBase.value(x))
+@inline _to_time_type(::Type{Tt}, x) where {Tt <: AbstractFloat} = Tt(value(x))
 @inline _to_time_type(::Type{Tt}, x) where {Tt} = Tt(x)
 
 function _get_sol_type(prob::FOProblem, dt, stats = nothing)
@@ -469,7 +469,7 @@ end
     r = ϵ / α
     r <= T(1 // 4) && return alg.check_interval
     scale = clamp((T(2 // 5) - r) / T(3 // 20), zero(T), one(T))
-    return max(1, round(Int, SciMLBase.value(alg.check_interval * scale)))
+    return max(1, round(Int, value(alg.check_interval * scale)))
 end
 
 @inline function _advance_gc_state(
@@ -683,7 +683,7 @@ function _hybrid_one(
     elseif is_adiabatic
         64
     else
-        estimated_steps = ceil(Int, SciMLBase.value(abs((tspan[2] - tspan[1]) / dt)))
+        estimated_steps = ceil(Int, value(abs((tspan[2] - tspan[1]) / dt)))
         max_cap = iszero(alg.threshold_fo_to_gc) ? 10000 : 512
         clamp(estimated_steps + div(estimated_steps, 10), 10, max_cap)
     end
@@ -739,7 +739,7 @@ function _hybrid_one(
             it_gc = _gc_check_interval(ϵ, alg)
             # Also check right before clipping if the next natural GC step would
             # exceed `deadline`, avoiding a short remainder step just to check.
-            dt_prop = SciMLBase.get_proposed_dt(integrator_gc)
+            dt_prop = get_proposed_dt(integrator_gc)
             dt_rem = tspan[2] - t_next
             dt_try = tdir * dt_prop > tdir * dt_rem ? dt_rem : dt_prop
             scale = max(abs(t_next), abs(t_last_check), abs(deadline))
@@ -812,7 +812,7 @@ function _hybrid_one(
                         Bmag_curr = Bmag_next
                         t = t_next
                         xv_gc = y_next
-                        dt = _to_time_type(Tt, SciMLBase.get_proposed_dt(integrator_gc))
+                        dt = _to_time_type(Tt, get_proposed_dt(integrator_gc))
                         if need_save_gc
                             isave, t_last, y_last = _hybrid_save!(
                                 traj, tsave, plan, isave, t_last, y_last, t, xv_fo
@@ -844,7 +844,7 @@ function _hybrid_one(
                     Bmag_curr = Bmag_next
                     t = t_next
                     xv_gc = y_next
-                    dt = _to_time_type(Tt, SciMLBase.get_proposed_dt(integrator_gc))
+                    dt = _to_time_type(Tt, get_proposed_dt(integrator_gc))
                     if need_save_gc
                         isave, t_last, y_last = _hybrid_save!(
                             traj, tsave, plan, isave, t_last, y_last, t, y_out
@@ -872,7 +872,7 @@ function _hybrid_one(
             Bmag_curr = Bmag_next
             t = t_next
             xv_gc = y_next
-            dt = _to_time_type(Tt, SciMLBase.get_proposed_dt(integrator_gc))
+            dt = _to_time_type(Tt, get_proposed_dt(integrator_gc))
             if need_save_gc
                 isave, t_last, y_last = _hybrid_save!(
                     traj, tsave, plan, isave, t_last, y_last, t, y_out
@@ -882,7 +882,7 @@ function _hybrid_one(
             it = it_next
 
         else # Mode == :FO
-            it_eff = max(1, round(Int, SciMLBase.value(check_scale * check_interval)))
+            it_eff = max(1, round(Int, value(check_scale * check_interval)))
             deadline = t_last_check + tdir * check_scale * check_dt
             past_holdoff = tdir * (t - t_fo_holdoff) >= zero(Tt)
             check_now = past_holdoff && _check_due(
@@ -1084,9 +1084,9 @@ end
         return vcat(r_prev, v_prev)
     end
 
-    t0_val = SciMLBase.value(t0)
-    t1_val = SciMLBase.value(t1)
-    step_val = SciMLBase.value(step)
+    t0_val = value(t0)
+    t1_val = value(t1)
+    step_val = value(step)
     span_val = abs(t1_val - t0_val)
     abs_step = abs(step_val)
     n_full = abs_step == 0 ? 0 : floor(Int, span_val / abs_step)
@@ -1118,7 +1118,7 @@ end
     end
 
     dt_rem = t1 - t_prev
-    if abs(SciMLBase.value(dt_rem)) > tol
+    if abs(value(dt_rem)) > tol
         v_half_resync = n_full == 0 ?
             update_velocity_half(v_prev, r_prev, dt_rem, t_prev, param, alg) :
             update_velocity_resync(v_half, r_prev, step, dt_rem, t_prev, param, alg)
