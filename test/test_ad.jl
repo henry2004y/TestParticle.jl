@@ -112,6 +112,49 @@ end
         end
     end
 
+    @testset "Boris callbacks with StaticArray u0 and diagnostics" begin
+        let p_cb = prepare(;
+                E = (r, t) -> SA[0.1 * r[1], 0.2, 0.0],
+                B = (r, t) -> SA[0.0, 0.0, 1.0],
+                q = 1.0, m = 1.0
+            ),
+                p_cb_rel = prepare(;
+                E = (r, t) -> SA[0.1 * r[1], 0.2, 0.0],
+                B = (r, t) -> SA[0.0, 0.0, 1.0],
+                q = 1.0, m = 1.0, c = 2.0
+            ),
+                cb_noop = OrdinaryDiffEq.DiscreteCallback(
+                (u, t, integ) -> false, integ -> nothing
+            ),
+                cb_term = OrdinaryDiffEq.DiscreteCallback(
+                (u, t, integ) -> t >= 0.25, OrdinaryDiffEq.terminate!
+            )
+
+            sol_ip = solve(
+                TraceProblem([0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 0.5), p_cb),
+                Boris(); dt = 0.05, callback = cb_noop
+            )
+            @test length(get_fields(sol_ip)[1]) == length(sol_ip.t)
+            @test length(get_work_rates(sol_ip)) == length(sol_ip.t)
+
+            sol_rel_ip = solve(
+                TraceProblem{RelativisticOrbit}(
+                    [0.0, 0.0, 0.0, 0.5, 0.0, 0.0], (0.0, 0.5), p_cb_rel
+                ),
+                Vay(); dt = 0.05, callback = cb_noop
+            )
+            @test length(get_fields(sol_rel_ip)[1]) == length(sol_rel_ip.t)
+            @test length(get_work_rates(sol_rel_ip)) == length(sol_rel_ip.t)
+
+            sol_sa = solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 0.5), p_cb),
+                Boris(); dt = 0.05, callback = cb_term
+            )
+            @test sol_sa.retcode == BorisPushers.SciMLBase.ReturnCode.Terminated
+            @test sol_sa.t[end] ≈ 0.25
+        end
+    end
+
     @testset "Zero-field B = 0 smooth derivatives (no 0/0 NaN)" begin
         let E_const(r, t) = SA[0.2, -0.1, 0.0],
                 B_zero(r, t) = SA[0.0, 0.0, 0.0],
@@ -332,6 +375,13 @@ end
             @test ForwardDiff.derivative(f_b, 1.0e-5) ≈
                 _fd_deriv(f_b, 1.0e-5; h = 1.0e-10) rtol = 1.0e-4
 
+            f_t(t_end) = begin
+                p = prepare(; B = B_fn(1.0e-5), species = Proton)
+                return solve(TraceProblem(u0, (zero(t_end), t_end), p), alg).u[1].u[end][1]
+            end
+            @test ForwardDiff.derivative(f_t, 1.0e-2) ≈
+                _fd_deriv(f_t, 1.0e-2; h = 1.0e-6) rtol = 1.0e-4
+
             # Dual propagation must keep the exact same GC/FO mode sequence as primal
             alg_adia = AdaptiveHybrid(;
                 dtmax = 1.0e-3, threshold = 0.1, save_adiabaticity = true
@@ -394,6 +444,10 @@ end
             J_oob = ForwardDiff.jacobian(r -> g_nu(r), SA[-1.0, 2.0, 2.0])
             @test all(isnan, g_nu(SA[-1.0, 2.0, 2.0]))
             @test all(iszero, J_oob)
+
+            @test TestParticle._primal_float(1) === 1.0
+            @test TestParticle._primal_float(1 // 2) === 0.5
+            @test TestParticle._primal_float(ForwardDiff.Dual(1.5, 1.0)) === 1.5
         end
     end
 
@@ -631,6 +685,46 @@ end
             # Disk outside radius -> NaN
             disk_small = DiskDetector(SA[3.0, 5.0, 0.0], SA[1.0, 0.0, 0.0], 0.5)
             @test all(isnan, trace_first_crossing(u0, p, tspan, dt, disk_small, Boris()))
+            @test all(isnan, get_first_crossing(sol, disk_small))
+
+            # Grazing tangent SphereDetector segment ending on surface (s2 == 0, Δ < 0)
+            let sd = SphereDetector(SA[0.0, 0.0, 0.0], 1.0),
+                    r2 = SA[cos(0.07), sin(0.07), 0.0],
+                    r1 = r2 + SA[-sin(0.07), cos(0.07), 0.0]
+                s1 = TestParticle._detector_signed_distance(r1, sd)
+                s2 = TestParticle._detector_signed_distance(r2, sd)
+                @test iszero(s2)
+                crossed, θ = TestParticle._segment_crossing_fraction(r1, r2, s1, s2, sd)
+                @test crossed && θ == 1.0
+            end
+
+            # Starting directly on the detector returns initial state immediately
+            let u0_on = SA[3.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                    sol_on = solve(TraceProblem(u0_on, (0.0, 1.0), p_free_tp), Boris(); dt = 0.5)
+                @test trace_first_crossing(u0_on, p_free, (0.0, 1.0), 0.1, plane, Boris()) ==
+                    u0_on
+                @test trace_first_crossing(
+                    u0_on, p_free, (0.0, 1.0), 0.1, sphere, Boris()
+                ) == u0_on
+                @test get_first_crossing(sol_on, plane) == u0_on
+                @test get_first_crossing(sol_on, sphere) == u0_on
+                @test get_first_crossing(sol_on, disk) == u0_on
+            end
+
+            # Ensemble / vector get_first_crossing overload
+            let eprob_c = EnsembleProblem(
+                    TraceProblem(u0, tspan, p);
+                    prob_func = (pr, ctx) -> remake(
+                        pr; u0 = SA[0.0, 0.0, 0.0, 2.0 + 0.1 * ctx.sim_id, 0.2, 0.0]
+                    )
+                ),
+                    esol_c = solve(eprob_c, Boris(), EnsembleSerial(); dt, trajectories = 3)
+                crossings_ens = get_first_crossing(esol_c, plane)
+                crossings_vec = get_first_crossing(esol_c.u, plane)
+                @test length(crossings_ens) == 3
+                @test all(st -> st[1] ≈ 3.0, crossings_ens)
+                @test crossings_vec == crossings_ens
+            end
 
             # Early termination via isoutside -> NaN
             st_oob = trace_first_crossing(
@@ -685,6 +779,13 @@ end
                 tspan = (0.0, -4.0), adaptive = false, alg = Boris()
             )
             @test d_det.f ≈ d_mesh.f rtol = 1.0e-12
+
+            d_det_vec = vdf_backward_trace(
+                p_vdf, SA[-200.0e3, 0.0, 0.0], src_det, f_src;
+                v_range = 200.0e3, dv = 100.0e3, dt = dt_vdf,
+                tspan = (0.0, -4.0), adaptive = false, alg = Boris()
+            )
+            @test d_det_vec.f ≈ d_det.f rtol = 1.0e-12
 
             # Backward pass rejects nonzero F and RelOnlyBoris, allows no-:F, strips :c
             p_vdf_forced = prepare(;
