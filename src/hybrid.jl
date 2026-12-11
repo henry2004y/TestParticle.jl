@@ -15,7 +15,39 @@ default_gc_alg() = default_gc_alg(Val(:default))
 _needs_fsal_init(::Any) = true
 
 """
-    AdaptiveHybrid{T, A}
+    AbstractAdiabaticityCriterion
+
+Abstract supertype for zero-size adiabaticity criterion tags used in [`AdaptiveHybrid`](@ref).
+Concrete subtypes: `CurvatureAdiabaticity`, `GradBAdiabaticity`, `CombinedAdiabaticity`,
+and `JacobianAdiabaticity`.
+"""
+abstract type AbstractAdiabaticityCriterion end
+struct CurvatureAdiabaticity <: AbstractAdiabaticityCriterion end
+struct GradBAdiabaticity <: AbstractAdiabaticityCriterion end
+struct CombinedAdiabaticity <: AbstractAdiabaticityCriterion end
+struct JacobianAdiabaticity <: AbstractAdiabaticityCriterion end
+
+_parse_adiabaticity(c::AbstractAdiabaticityCriterion) = c
+function _parse_adiabaticity(sym::Symbol)
+    sym === :curvature && return CurvatureAdiabaticity()
+    sym === :gradB && return GradBAdiabaticity()
+    sym === :both && return CombinedAdiabaticity()
+    sym === :jacobian && return JacobianAdiabaticity()
+    throw(
+        ArgumentError("adiabaticity must be one of :curvature, :gradB, :both, :jacobian.")
+    )
+end
+function _parse_adiabaticity(x)
+    throw(
+        ArgumentError(
+            "adiabaticity must be one of :curvature, :gradB, :both, :jacobian or " *
+                "an AbstractAdiabaticityCriterion; got $(typeof(x))."
+        )
+    )
+end
+
+"""
+    AdaptiveHybrid{T, A, C}
 
 Hybrid algorithm that switches between adaptive Boris (FO) and a guiding-center ODE
 solver `gc_alg` (defaulting to `Vern7()` when `OrdinaryDiffEqVerner` is loaded), used as
@@ -103,7 +135,7 @@ in `sol.stats.adiabaticity`. This diagnostic is only saved when
 `save_adiabaticity = true` (the default); set it to `false` to skip the
 buffers and reduce memory/allocation overhead.
 """
-struct AdaptiveHybrid{T, A}
+struct AdaptiveHybrid{T, A, C <: AbstractAdiabaticityCriterion}
     threshold_gc_to_fo::T
     threshold_fo_to_gc::T
     dtmin::T
@@ -115,7 +147,7 @@ struct AdaptiveHybrid{T, A}
     check_margin_max::T
     maxiters::Int
     check_interval::Int
-    adiabaticity::Symbol
+    adiabaticity::C
     save_adiabaticity::Bool
     switch_correction::Int
     gc_alg::A
@@ -151,21 +183,16 @@ function AdaptiveHybrid(;
             "threshold_gc_to_fo must be >= threshold_fo_to_gc for hysteresis."
         )
     )
-    adiabaticity in (:curvature, :gradB, :both, :jacobian) ||
-        throw(
-        ArgumentError(
-            "adiabaticity must be one of :curvature, :gradB, :both, :jacobian."
-        )
-    )
+    crit = _parse_adiabaticity(adiabaticity)
     T = promote_type(
         typeof(threshold_gc_to_fo), typeof(threshold_fo_to_gc),
         typeof(dtmin), typeof(dtmax), typeof(check_dt), typeof(check_margin_max),
         typeof(safety_fo), typeof(abstol), typeof(reltol)
     )
-    return AdaptiveHybrid{T, typeof(gc_alg)}(
+    return AdaptiveHybrid{T, typeof(gc_alg), typeof(crit)}(
         T(threshold_gc_to_fo), T(threshold_fo_to_gc), T(dtmin), T(dtmax),
         T(safety_fo), T(abstol), T(reltol), T(check_dt), T(check_margin_max),
-        maxiters, check_interval, adiabaticity, save_adiabaticity,
+        maxiters, check_interval, crit, save_adiabaticity,
         switch_correction, gc_alg
     )
 end

@@ -23,7 +23,11 @@ advances relativistic proper velocity `u = γ v` using `inv_c2 = 1 / c^2`.
     return _boris_rotate(v + qE2m, qdt2m * B) + qE2m
 end
 
-@inline function _step_eltype(v, q2m, dt, E_raw, B_raw, c)
+@inline @muladd function _update_velocity_boris_kick(v, kick, B, qdt2m)
+    return _boris_rotate(v + kick, qdt2m * B) + kick
+end
+
+@inline function _step_eltype(v, q2m, dt, E_raw, B_raw, c, a_ext = nothing)
     T = float(eltype(v))
     T = _promote_ad_type(T, typeof(q2m))
     T = _promote_ad_type(T, typeof(dt))
@@ -32,7 +36,18 @@ end
     if c !== nothing
         T = _promote_ad_type(T, typeof(c))
     end
+    if a_ext !== nothing
+        T = _promote_ad_type(T, eltype(a_ext))
+    end
     return T
+end
+
+@inline @muladd function _update_velocity_boris_kick(u, kick, B, qdt2m, inv_c2)
+    T = promote_type(eltype(u), eltype(kick), eltype(B), typeof(qdt2m), typeof(inv_c2))
+    u_T = SVector{3, T}(u)
+    u⁻ = u_T + kick
+    γ⁻ = sqrt(one(T) + sum(abs2, u⁻) * inv_c2)
+    return _boris_rotate(u⁻, (qdt2m / γ⁻) * B) + kick
 end
 
 @inline @muladd function update_velocity_boris(u, E, B, qdt2m, inv_c2)
@@ -42,6 +57,38 @@ end
     u⁻ = u_T + qE2m
     γ⁻ = sqrt(one(T) + sum(abs2, u⁻) * inv_c2)
     return _boris_rotate(u⁻, (qdt2m / γ⁻) * B) + qE2m
+end
+
+@inline @muladd function _update_velocity_vay_kick(u, kick, B, qdt2m, inv_c2)
+    T = promote_type(eltype(u), eltype(kick), eltype(B), typeof(qdt2m), typeof(inv_c2))
+    u_T = SVector{3, T}(u)
+    γ = sqrt(one(T) + sum(abs2, u_T) * inv_c2)
+    v = u_T / γ
+    τ = qdt2m * B
+    u′ = u_T + 2 * kick + (v × τ)
+
+    τ2 = sum(abs2, τ)
+    u_star2 = abs2(u′ ⋅ τ) * inv_c2
+    σ = one(T) + sum(abs2, u′) * inv_c2 - τ2
+    γ_new = _quadratic_gamma(σ, τ2 + u_star2)
+
+    t_vec = τ / γ_new
+    s = inv(one(T) + sum(abs2, t_vec))
+    return s * (u′ + (u′ ⋅ t_vec) * t_vec + (u′ × t_vec))
+end
+
+@inline @muladd function _update_velocity_hc_kick(u, kick, B, qdt2m, inv_c2)
+    T = promote_type(eltype(u), eltype(kick), eltype(B), typeof(qdt2m), typeof(inv_c2))
+    u_T = SVector{3, T}(u)
+    u⁻ = u_T + kick
+    τ = qdt2m * B
+
+    τ2 = sum(abs2, τ)
+    u_star2 = abs2(u⁻ ⋅ τ) * inv_c2
+    σ = one(T) + sum(abs2, u⁻) * inv_c2 - τ2
+    γ_hc = _quadratic_gamma(σ, τ2 + u_star2)
+
+    return _boris_rotate(u⁻, τ / γ_hc) + kick
 end
 
 @inline @muladd function _quadratic_gamma(σ, τ2_plus_ustar2)
@@ -132,12 +179,20 @@ end
     return c_n1, c_n2, c_n3, c_n6
 end
 
+@inline @muladd function _half_kick(::Type{T}, qdt2m, E, dt, ::Nothing) where {T}
+    return qdt2m * E
+end
+@inline @muladd function _half_kick(::Type{T}, qdt2m, E, dt, a_ext) where {T}
+    return qdt2m * E + (T(0.5) * T(dt)) * SVector{3, T}(a_ext)
+end
+
 @muladd function update_velocity_multistep(v, r, dt, t, n::Int, ::Val{N}, param) where {N}
     q2m, Efunc, Bfunc = param.q2m, param.E, param.B
 
     E_raw, B_raw = eval_fields(Efunc, Bfunc, r, t)
+    a_ext = _eval_ext_accel(param, r, t)
     c = _speed_of_light(param)
-    T = _step_eltype(v, q2m, dt, E_raw, B_raw, c)
+    T = _step_eltype(v, q2m, dt, E_raw, B_raw, c, a_ext)
     v_T = SVector{3, T}(v)
     E = SVector{3, T}(E_raw)
     B = SVector{3, T}(B_raw)
@@ -145,7 +200,11 @@ end
     if c === nothing
         factor = T(q2m) * T(dt) / (2 * n)
         t_n = factor * B
-        e_n = factor * E
+        e_n = if a_ext === nothing
+            factor * E
+        else
+            factor * E + (T(dt) / (2 * n)) * SVector{3, T}(a_ext)
+        end
 
         if N != 2
             f_N, e_corr_factor = _hyper_boris_factors(T, sum(abs2, t_n), Val{N}())
@@ -165,7 +224,7 @@ end
     end
 
     half_qdt2m = T(q2m) * (T(0.5) * T(dt))
-    qE2m = half_qdt2m * E
+    qE2m = _half_kick(T, half_qdt2m, E, dt, a_ext)
     u⁻ = v_T + qE2m
     γ⁻ = sqrt(one(T) + sum(abs2, u⁻) / T(c)^2)
     t_n = (half_qdt2m / (n * γ⁻)) * B
@@ -186,14 +245,21 @@ fields at `(r, t)`.
 """
 @inline @muladd function update_velocity(v, r, dt, t, p, ::Union{Boris, AdaptiveBoris})
     E_raw, B_raw = eval_fields(p.E, p.B, r, t)
+    a_ext = _eval_ext_accel(p, r, t)
     c = _speed_of_light(p)
-    T = _step_eltype(v, p.q2m, dt, E_raw, B_raw, c)
+    T = _step_eltype(v, p.q2m, dt, E_raw, B_raw, c, a_ext)
     v_T = SVector{3, T}(v)
     qdt2m = T(p.q2m) * (T(0.5) * T(dt))
     E = SVector{3, T}(E_raw)
     B = SVector{3, T}(B_raw)
-    c === nothing && return update_velocity_boris(v_T, E, B, qdt2m)
-    return update_velocity_boris(v_T, E, B, qdt2m, inv(T(c)^2))
+    if a_ext === nothing
+        c === nothing && return update_velocity_boris(v_T, E, B, qdt2m)
+        return update_velocity_boris(v_T, E, B, qdt2m, inv(T(c)^2))
+    else
+        kick = _half_kick(T, qdt2m, E, dt, a_ext)
+        c === nothing && return _update_velocity_boris_kick(v_T, kick, B, qdt2m)
+        return _update_velocity_boris_kick(v_T, kick, B, qdt2m, inv(T(c)^2))
+    end
 end
 
 @inline @muladd function update_velocity(
@@ -208,12 +274,17 @@ end
         ArgumentError("$(nameof(typeof(alg))) requires speed of light `c` in `p`.")
     )
     E_raw, B_raw = eval_fields(p.E, p.B, r, t)
-    T = _step_eltype(v, p.q2m, dt, E_raw, B_raw, c)
+    a_ext = _eval_ext_accel(p, r, t)
+    T = _step_eltype(v, p.q2m, dt, E_raw, B_raw, c, a_ext)
     v_T = SVector{3, T}(v)
     qdt2m = T(p.q2m) * (T(0.5) * T(dt))
     E = SVector{3, T}(E_raw)
     B = SVector{3, T}(B_raw)
-    return update_velocity_vay(v_T, E, B, qdt2m, inv(T(c)^2))
+    if a_ext === nothing
+        return update_velocity_vay(v_T, E, B, qdt2m, inv(T(c)^2))
+    end
+    kick = _half_kick(T, qdt2m, E, dt, a_ext)
+    return _update_velocity_vay_kick(v_T, kick, B, qdt2m, inv(T(c)^2))
 end
 
 @inline @muladd function update_velocity(
@@ -224,12 +295,17 @@ end
         ArgumentError("$(nameof(typeof(alg))) requires speed of light `c` in `p`.")
     )
     E_raw, B_raw = eval_fields(p.E, p.B, r, t)
-    T = _step_eltype(v, p.q2m, dt, E_raw, B_raw, c)
+    a_ext = _eval_ext_accel(p, r, t)
+    T = _step_eltype(v, p.q2m, dt, E_raw, B_raw, c, a_ext)
     v_T = SVector{3, T}(v)
     qdt2m = T(p.q2m) * (T(0.5) * T(dt))
     E = SVector{3, T}(E_raw)
     B = SVector{3, T}(B_raw)
-    return update_velocity_higuera_cary(v_T, E, B, qdt2m, inv(T(c)^2))
+    if a_ext === nothing
+        return update_velocity_higuera_cary(v_T, E, B, qdt2m, inv(T(c)^2))
+    end
+    kick = _half_kick(T, qdt2m, E, dt, a_ext)
+    return _update_velocity_hc_kick(v_T, kick, B, qdt2m, inv(T(c)^2))
 end
 
 # The velocity is carried at the half step, as in a leapfrog scheme: the cache

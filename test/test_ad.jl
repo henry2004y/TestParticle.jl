@@ -661,13 +661,14 @@ end
                 u0, p, tspan, 0.0, plane, Boris()
             )
 
-            # Reject nonzero external force F; allow low-level param without :F
+            # External force F is supported; low-level param without :F also works
             p_forced = prepare(;
                 B = (r, t) -> SA[0.0, 0.0, 0.1], F = r -> SA[1.0, 0.0, 0.0]
             )
-            @test_throws ArgumentError trace_first_crossing(
-                u0, p_forced, tspan, dt, plane, Boris()
-            )
+            st_forced = trace_first_crossing(u0, p_forced, tspan, dt, plane, Boris())
+            @test all(isfinite, st_forced)
+            @test st_forced[1] ≈ 3.0 atol = 1.0e-12
+            @test st_forced[4] > st_plane[4]
             p_nof = (;
                 q2m = 1.0, E = (r, t) -> SA[0.0, 0.0, 0.0],
                 B = (r, t) -> SA[0.0, 0.0, 0.1],
@@ -896,15 +897,16 @@ end
             )
             @test d_det_vec.f ≈ d_det.f rtol = 1.0e-12
 
-            # Backward pass rejects nonzero F and RelOnlyBoris, allows no-:F, strips :c
+            # Backward pass supports nonzero F and strips :c; still rejects RelOnlyBoris
             p_vdf_forced = prepare(;
-                E = p_vdf.E, B = p_vdf.B, F = r -> SA[1.0, 0.0, 0.0], species = Proton
+                E = p_vdf.E, B = p_vdf.B, F = r -> SA[0.0, 0.0, 1.0e-22], species = Proton
             )
-            @test_throws ArgumentError vdf_backward_trace(
+            d_forced = vdf_backward_trace(
                 p_vdf_forced, -200.0e3, src_det, f_src;
                 v_range = 200.0e3, dv = 100.0e3, dt = dt_vdf,
                 tspan = (0.0, -4.0), adaptive = false, alg = Boris()
             )
+            @test any(>(0), d_forced.f)
             for rel_alg in (Vay(), AdaptiveVay(), HigueraCary(), AdaptiveHigueraCary())
                 @test_throws ArgumentError vdf_backward_trace(
                     p_vdf, -200.0e3, src_det, f_src;

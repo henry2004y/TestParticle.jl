@@ -42,11 +42,11 @@ export Boris, AdaptiveBoris
 export Vay, AdaptiveVay, HigueraCary, AdaptiveHigueraCary
 export MultistepBoris, MultistepBoris2, MultistepBoris4, MultistepBoris6
 export AdaptiveMultistepBoris
-export EnsembleKernel
+export EnsembleKernel, ParticleProps
 export advance_boris, update_velocity, update_velocity_half, update_velocity_node
 export trace_boris, trace_boris!
 
-public AbstractBoris
+public AbstractBoris, PerParticleParams
 public adapt_field_to_gpu, adapt_params, eval_fields
 public SavingPlan, use_saveat, saveat_reached, saveat_interpolate
 public update_velocity_boris, update_velocity_multistep, update_velocity_resync,

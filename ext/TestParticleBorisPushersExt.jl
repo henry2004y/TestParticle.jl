@@ -2,9 +2,12 @@ module TestParticleBorisPushersExt
 
 using TestParticle
 import TestParticle: TraceProblem, FullOrbit, RelativisticOrbit, AdaptiveHybrid,
+    AbstractAdiabaticityCriterion, CurvatureAdiabaticity, GradBAdiabaticity,
+    CombinedAdiabaticity, JacobianAdiabaticity,
     _equations_model, _speed_of_light, _lorentz_factor, _model,
     AbstractField, Field, ZeroField, PerpField, FieldInterpolator, FieldInterpolator1D,
-    FieldInterpolator2D, SphericalFieldInterpolator,
+    FieldInterpolator2D, SphericalFieldInterpolator, GPUGridSlab,
+    AbstractBoundary, OpenBoundary, apply_boundary,
     _to_gpu_grid, _project_perp, _eval_E_with_B,
     get_x, get_magnetic_properties, _promote_p, _promote_ad_type, _promote_ad_val,
     _gc_to_full, _gc_state_at_switch, _gc_switch_state_checked,
@@ -12,14 +15,36 @@ import TestParticle: TraceProblem, FullOrbit, RelativisticOrbit, AdaptiveHybrid,
     is_time_dependent, _foreach_chunk, ODE_DEFAULT_ISOUTOFDOMAIN, DEFAULT_PROB_FUNC,
     _isoutside_callback,
     AbstractDetector, _detector_signed_distance, _detector_valid_intersection,
-    _segment_crossing_fraction, trace_first_crossing, _run_backward_pass
+    _segment_crossing_fraction, trace_first_crossing, trace_first_crossing!,
+    trace_boris_subcycled!, _run_backward_pass
 
 using BorisPushers
 import BorisPushers: AbstractBoris, Boris, AdaptiveBoris, MultistepBoris,
     AdaptiveMultistepBoris, Vay, AdaptiveVay, HigueraCary, AdaptiveHigueraCary,
-    CachedFields, update_velocity, update_velocity_half, update_velocity_node,
-    update_velocity_resync, advance_boris, adapt_field_to_gpu, _node_fields,
+    CachedFields, update_velocity, update_velocity_half,
+    update_velocity_node, update_velocity_resync, advance_boris, adapt_field_to_gpu,
+    adapt_params, _node_fields,
     SavingPlan, use_saveat, saveat_reached, saveat_interpolate, _span_direction
+
+using BorisPushers: Backend, CPU, KA, @kernel, @index, @Const
+
+@static if isdefined(BorisPushers, :_particle_params)
+    import BorisPushers: _particle_params, _wrap_props, _is_on_backend, _sync
+else
+    @inline _particle_params(p, i) = p
+    @inline _wrap_props(p, ::Nothing) = p
+    @inline _wrap_props(p, props) = throw(
+        ArgumentError("Per-particle `props` requires BorisPushers >= 0.3.2.")
+    )
+    @inline _is_on_backend(::Array, ::CPU) = true
+    @inline _is_on_backend(::Array, ::Backend) = false
+    @inline _is_on_backend(a::AbstractArray, backend::Backend) =
+        KA.get_backend(a) == backend
+    @inline function _sync(backend::B) where {B <: Backend}
+        nameof(B) === :JLBackend && return nothing
+        return KA.synchronize(backend)
+    end
+end
 
 using SciMLBase: AbstractEnsembleProblem, AbstractODEProblem, BasicEnsembleAlgorithm,
     EnsembleProblem, EnsembleSolution, EnsembleContext,
@@ -32,7 +57,6 @@ using LinearAlgebra: norm, ⋅, ×
 using MuladdMacro: @muladd
 using StaticArrays: SVector, SA, StaticArray
 import Adapt
-using BorisPushers: Backend, CPU
 using Random: default_rng, Xoshiro
 using PrecompileTools: @setup_workload, @compile_workload
 
@@ -52,16 +76,33 @@ _equations_model(::typeof(_boris_rel_rhs)) = RelativisticOrbit
 _equations_model(::typeof(_boris_rhs!)) = FullOrbit
 _equations_model(::typeof(_boris_rel_rhs!)) = RelativisticOrbit
 
-# Boris solvers build their own update from `p.q2m`, `p.E` and `p.B` (plus `c` for
-# relativistic orbits); `AdaptiveHybrid` only supports `FullOrbit`.
+# Boris solvers build their own update from `p.q2m`, `p.E`, `p.B`, and optional `p.F`
+# (plus `c` for relativistic orbits); `AdaptiveHybrid` only supports `FullOrbit` without `F`.
+const _BORIS_HAS_FORCE = isdefined(BorisPushers, :_is_zero_force)
+
+@static if _BORIS_HAS_FORCE
+    BorisPushers._is_zero_force(::ZeroField) = true
+end
+
+@inline function _check_boris_force(p)
+    if !_BORIS_HAS_FORCE && hasproperty(p, :F) && !(p.F isa Union{ZeroField, Nothing})
+        throw(
+            ArgumentError(
+                "External force `F` in Boris solvers requires BorisPushers >= 0.3.2."
+            )
+        )
+    end
+    return nothing
+end
+
 function _check_boris_problem(prob, alg::AbstractBoris = Boris())
     M = _equations_model(prob.f)
-    M in (FullOrbit, RelativisticOrbit) && prob.p.F isa ZeroField || throw(
+    M in (FullOrbit, RelativisticOrbit) || throw(
         ArgumentError(
-            "Boris solvers need the default `FullOrbit` or `RelativisticOrbit` " *
-                "equations without `F`."
+            "Boris solvers need the default `FullOrbit` or `RelativisticOrbit` equations."
         )
     )
+    _check_boris_force(prob.p)
     if alg isa RelOnlyBoris && M !== RelativisticOrbit
         throw(
             ArgumentError(
@@ -81,9 +122,32 @@ function _check_hybrid_problem(prob)
     return
 end
 
+@inline function _boris_promote_custom_p(::Type{T}, p, c_val) where {T}
+    q2m = _promote_ad_val(T, p.q2m)
+    has_F = hasproperty(p, :F) && !(p.F isa Union{ZeroField, Nothing})
+    has_m = hasproperty(p, :m)
+    return if c_val === nothing
+        if has_F
+            return (; q2m, m = _promote_ad_val(T, p.m), E = p.E, B = p.B, F = p.F)
+        elseif has_m
+            return (; q2m, m = _promote_ad_val(T, p.m), E = p.E, B = p.B)
+        else
+            return (; q2m, E = p.E, B = p.B)
+        end
+    else
+        if has_F
+            return (; q2m, m = _promote_ad_val(T, p.m), E = p.E, B = p.B, F = p.F, c = c_val)
+        elseif has_m
+            return (; q2m, m = _promote_ad_val(T, p.m), E = p.E, B = p.B, c = c_val)
+        else
+            return (; q2m, E = p.E, B = p.B, c = c_val)
+        end
+    end
+end
+
 @inline function _boris_promote_p(::FOProblem, ::Type{T}, p) where {T}
     p_T = _promote_p(T, p)
-    p_T isa NamedTuple || return (; q2m = _promote_ad_val(T, p.q2m), E = p.E, B = p.B)
+    p_T isa NamedTuple || return _boris_promote_custom_p(T, p, nothing)
     return hasproperty(p_T, :c) ? (; p_T..., c = nothing) : p_T
 end
 
@@ -91,7 +155,7 @@ end
     p_T = _promote_p(T, p)
     c_val = _promote_ad_val(T, _speed_of_light(p))
     return p_T isa NamedTuple ? (; p_T..., c = c_val) :
-        (; q2m = _promote_ad_val(T, p.q2m), E = p.E, B = p.B, c = c_val)
+        _boris_promote_custom_p(T, p, c_val)
 end
 
 function __solve(
@@ -101,6 +165,7 @@ function __solve(
     base_prob = eprob.prob
     _check_boris_problem(base_prob, alg)
     base_model = _equations_model(base_prob.f)
+    base_F = hasproperty(base_prob.p, :F) ? base_prob.p.F : ZeroField()
     T = eltype(base_prob.u0)
     adapted_base = TraceProblem{base_model}(
         base_prob.f, base_prob.u0, base_prob.tspan,
@@ -116,6 +181,17 @@ function __solve(
             _check_boris_problem(new_prob, alg);
             _equations_model(new_prob.f) === base_model || throw(
                 ArgumentError("prob_func cannot change the orbit model in EnsembleKernel.")
+            );
+            new_F = hasproperty(new_prob.p, :F) ? new_prob.p.F : ZeroField();
+            (
+                new_F === base_F ||
+                    (new_F isa Union{ZeroField, Nothing} && base_F isa Union{ZeroField, Nothing}) ||
+                    new_F == base_F
+            ) || throw(
+                ArgumentError(
+                    "prob_func cannot change external force `F` in EnsembleKernel; " *
+                        "set `F` on the base problem instead."
+                )
             );
             new_prob
         )
@@ -311,6 +387,12 @@ end
 @inline _to_time_type(::Type{Tt}, x) where {Tt <: AbstractFloat} = Tt(value(x))
 @inline _to_time_type(::Type{Tt}, x) where {Tt} = Tt(x)
 
+@inline _adia_metric(κ, ∇B, JB, inv_Bmag, ::CurvatureAdiabaticity) = norm(κ)
+@inline _adia_metric(κ, ∇B, JB, inv_Bmag, ::GradBAdiabaticity) = norm(∇B) * inv_Bmag
+@inline _adia_metric(κ, ∇B, JB, inv_Bmag, ::JacobianAdiabaticity) =
+    sqrt(sum(abs2, JB)) * inv_Bmag
+@inline _adia_metric(κ, ∇B, JB, inv_Bmag, ::CombinedAdiabaticity) =
+    max(norm(κ), norm(∇B) * inv_Bmag)
 @inline function _adia_value(mp, q, m, vpar, μ, alg::AdaptiveHybrid)
     (; ∇B, κ, Bmag, JB) = mp
     iszero(Bmag) && return oftype(Bmag, Inf)
@@ -319,15 +401,7 @@ end
     v2 = vpar * vpar + 2 * (μ / m) * Bmag
     v_tot = iszero(v2) ? zero(float(v2)) : sqrt(v2)
     ρ = v_tot * inv_Bmag / abs(q2m)
-    if alg.adiabaticity === :curvature
-        return ρ * norm(κ)
-    elseif alg.adiabaticity === :gradB
-        return ρ * norm(∇B) * inv_Bmag
-    elseif alg.adiabaticity === :jacobian
-        return ρ * sqrt(sum(abs2, JB)) * inv_Bmag
-    else
-        return ρ * max(norm(κ), norm(∇B) * inv_Bmag)
-    end
+    return ρ * _adia_metric(κ, ∇B, JB, inv_Bmag, alg.adiabaticity)
 end
 
 @muladd @inline function _frame_vpar_μ(v, E, b̂, Bmag, m)
@@ -1110,22 +1184,9 @@ end
 
 # --- Zero-Storage Backward Liouville Tracing ---
 
-@muladd function TestParticle.trace_first_crossing(
-        u0, param, tspan, dt, source::AbstractDetector,
-        alg::AbstractBoris = Boris(); isoutside = ODE_DEFAULT_ISOUTOFDOMAIN
-    )
-    !iszero(dt) || throw(ArgumentError("dt must not be zero."))
-    if isadaptive(alg)
-        throw(
-            ArgumentError(
-                "$(nameof(typeof(alg))) is adaptive; `trace_first_crossing` requires a " *
-                    "fixed-step Boris algorithm."
-            )
-        )
-    end
-    if hasproperty(param, :F) && !(param.F isa ZeroField)
-        throw(ArgumentError("Boris solvers need equations without external force `F`."))
-    end
+@inline @muladd function _trace_first_crossing_unchecked(
+        u0, param, tspan, dt, source::AbstractDetector, alg::AbstractBoris, isoutside::F
+    ) where {F}
     t0_raw, t1_raw = tspan
     tdir = t1_raw >= t0_raw ? 1 : -1
     step_raw = tdir * abs(dt)
@@ -1207,6 +1268,23 @@ end
     return fill(T(NaN), SVector{6, T})
 end
 
+@muladd function TestParticle.trace_first_crossing(
+        u0, param, tspan, dt, source::AbstractDetector,
+        alg::AbstractBoris = Boris(); isoutside::F = ODE_DEFAULT_ISOUTOFDOMAIN
+    ) where {F}
+    !iszero(dt) || throw(ArgumentError("dt must not be zero."))
+    if isadaptive(alg)
+        throw(
+            ArgumentError(
+                "$(nameof(typeof(alg))) is adaptive; `trace_first_crossing` requires a " *
+                    "fixed-step Boris algorithm."
+            )
+        )
+    end
+    _check_boris_force(param)
+    return _trace_first_crossing_unchecked(u0, param, tspan, dt, source, alg, isoutside)
+end
+
 function TestParticle._run_backward_pass(
         vx, vy, vz, x0, param, tspan, dt, source::AbstractDetector,
         f_src, isoutside, alg::RelOnlyBoris, ensemblealg
@@ -1222,12 +1300,13 @@ function TestParticle._run_backward_pass(
         vx, vy, vz, x0, param, tspan, dt, source::AbstractDetector,
         f_src, isoutside, alg::Union{Boris, MultistepBoris}, ensemblealg
     )
-    if hasproperty(param, :F) && !(param.F isa ZeroField)
-        throw(ArgumentError("Boris solvers need equations without external force `F`."))
-    end
+    _check_boris_force(param)
     p_fo = if hasproperty(param, :c)
-        param isa NamedTuple ? (; param..., c = nothing) :
-            (; q2m = param.q2m, E = param.E, B = param.B)
+        if param isa NamedTuple
+            (; param..., c = nothing)
+        else
+            _boris_promote_custom_p(float(eltype(x0)), param, nothing)
+        end
     else
         param
     end
@@ -1262,11 +1341,263 @@ function TestParticle._run_backward_pass(
     return f3d
 end
 
+KA.@kernel function _trace_first_crossing_kernel!(
+        crossings_out, @Const(xv_in), p, @Const(tspan), @Const(dt),
+        @Const(detector), alg, @Const(isoutside)
+    )
+    i = @index(Global)
+    @inbounds u0 = SVector(
+        xv_in[i, 1], xv_in[i, 2], xv_in[i, 3],
+        xv_in[i, 4], xv_in[i, 5], xv_in[i, 6]
+    )
+    p_i = _particle_params(p, i)
+    st = _trace_first_crossing_unchecked(u0, p_i, tspan, dt, detector, alg, isoutside)
+    @inbounds for c in 1:6
+        crossings_out[i, c] = st[c]
+    end
+end
+
+function TestParticle.trace_first_crossing!(
+        crossings_out::AbstractMatrix, xv_in::AbstractMatrix, p, tspan, dt::Real,
+        detector::AbstractDetector, alg::AbstractBoris = Boris();
+        isoutside::F = ODE_DEFAULT_ISOUTOFDOMAIN,
+        props = nothing,
+        backend::Backend = KA.get_backend(xv_in),
+        workgroup_size::Int = 256
+    ) where {F}
+    !iszero(dt) || throw(ArgumentError("dt must not be zero."))
+    if isadaptive(alg)
+        throw(
+            ArgumentError(
+                "$(nameof(typeof(alg))) is adaptive; `trace_first_crossing!` requires a " *
+                    "fixed-step Boris algorithm."
+            )
+        )
+    end
+    _check_boris_force(p)
+    size(xv_in, 2) == 6 ||
+        throw(DimensionMismatch("xv_in must have 6 columns; got size $(size(xv_in))."))
+    size(crossings_out) == size(xv_in) ||
+        throw(
+        DimensionMismatch(
+            "crossings_out size $(size(crossings_out)) must match xv_in size $(size(xv_in))."
+        )
+    )
+    n = size(xv_in, 1)
+    if props !== nothing && length(props) != n
+        throw(
+            DimensionMismatch(
+                "props length $(length(props)) must match particle count $n."
+            )
+        )
+    end
+    n == 0 && return crossings_out
+
+    if backend isa CPU
+        p_eff = _wrap_props(p, props)
+        Threads.@threads for i in 1:n
+            @inbounds u0 = SVector(
+                xv_in[i, 1], xv_in[i, 2], xv_in[i, 3],
+                xv_in[i, 4], xv_in[i, 5], xv_in[i, 6]
+            )
+            p_i = _particle_params(p_eff, i)
+            st = _trace_first_crossing_unchecked(
+                u0, p_i, tspan, dt, detector, alg, isoutside
+            )
+            @inbounds for c in 1:6
+                crossings_out[i, c] = st[c]
+            end
+        end
+    else
+        props_dev = if props === nothing || _is_on_backend(props, backend)
+            props
+        else
+            Adapt.adapt(backend, props)
+        end
+        p_dev = adapt_params(_wrap_props(p, props_dev), backend)
+        isoutside_dev = isoutside === ODE_DEFAULT_ISOUTOFDOMAIN ?
+            ODE_DEFAULT_ISOUTOFDOMAIN : adapt_field_to_gpu(isoutside, backend)
+        det_dev = Adapt.adapt(backend, detector)
+        kernel! = _trace_first_crossing_kernel!(backend, workgroup_size)
+        kernel!(
+            crossings_out, xv_in, p_dev, tspan, dt, det_dev, alg, isoutside_dev;
+            ndrange = n
+        )
+        _sync(backend)
+    end
+    return crossings_out
+end
+
+@inline @muladd function _subcycle_step(
+        r, v, p, dt_macro, t, alg, safety, k_max::Int, boundary::AbstractBoundary
+    )
+    B = p.B(r, t)
+    Bmag = norm(B)
+    T = promote_type(
+        float(eltype(r)), float(eltype(v)), typeof(dt_macro), typeof(t),
+        typeof(Bmag), typeof(p.q2m),
+    )
+    γ = BorisPushers._lorentz_factor(SVector{3, T}(v), BorisPushers._speed_of_light(p))
+    ω = abs(T(p.q2m)) * T(Bmag) / γ
+    dt_abs = abs(value(dt_macro))
+    k = if value(ω) > zero(value(ω))
+        dt_loc = value(T(2π) * T(safety) / ω)
+        ratio = dt_loc > 0 ? dt_abs / dt_loc : zero(dt_abs)
+        if !(ratio > 1)
+            1
+        elseif ratio >= k_max
+            k_max
+        else
+            ceil(Int, ratio)
+        end
+    else
+        1
+    end
+    dt_sub = T(dt_macro) / k
+    v_cur = SVector{3, T}(v)
+    r_cur = SVector{3, T}(r)
+    absorbed = false
+    v_half = update_velocity_half(v_cur, r_cur, dt_sub, t, p, alg)
+    t_cur = T(t)
+    for isub in 1:k
+        r_next, v_half = advance_boris(v_half, r_cur, dt_sub, t_cur, p, alg)
+        v_node = update_velocity_node(v_half, r_next, dt_sub, t_cur + dt_sub, p, alg)
+        r_b, v_b, hit = apply_boundary(r_next, v_node, boundary)
+        if hit
+            r_cur = r_next
+            v_cur = v_node
+            absorbed = true
+            break
+        end
+        if !(boundary isa OpenBoundary) && (r_b != r_next || v_b != v_node)
+            v_half = update_velocity_half(v_b, r_b, dt_sub, t_cur + dt_sub, p, alg)
+            r_cur = r_b
+            v_cur = v_b
+        else
+            r_cur = r_next
+            v_cur = v_node
+        end
+        t_cur += dt_sub
+    end
+    return r_cur, v_cur, absorbed
+end
+
+KA.@kernel function _trace_boris_subcycled_kernel!(
+        xv_out, @Const(xv_in), p, @Const(dt_macro), @Const(t0), @Const(nt),
+        alg, @Const(safety), @Const(k_max), @Const(boundary)
+    )
+    i = @index(Global)
+    @inbounds begin
+        r = SVector(xv_in[i, 1], xv_in[i, 2], xv_in[i, 3])
+        v = SVector(xv_in[i, 4], xv_in[i, 5], xv_in[i, 6])
+    end
+    p_i = _particle_params(p, i)
+    for it in 1:nt
+        t = t0 + (it - 1) * dt_macro
+        r, v, absorbed = _subcycle_step(
+            r, v, p_i, dt_macro, t, alg, safety, k_max, boundary
+        )
+        absorbed && break
+    end
+    @inbounds begin
+        xv_out[i, 1] = r[1]
+        xv_out[i, 2] = r[2]
+        xv_out[i, 3] = r[3]
+        xv_out[i, 4] = v[1]
+        xv_out[i, 5] = v[2]
+        xv_out[i, 6] = v[3]
+    end
+end
+
+function TestParticle.trace_boris_subcycled!(
+        xv_out::AbstractMatrix, xv_in::AbstractMatrix, p, dt_macro::Real, t0::Real,
+        nt::Integer, alg::AbstractBoris = Boris();
+        safety::Real = 0.1, k_max::Integer = 16,
+        boundary::AbstractBoundary = OpenBoundary(),
+        props = nothing,
+        backend::Backend = KA.get_backend(xv_in),
+        workgroup_size::Int = 256
+    )
+    nt >= 0 || throw(ArgumentError("nt must be non-negative; got $nt."))
+    if isadaptive(alg)
+        throw(
+            ArgumentError(
+                "$(nameof(typeof(alg))) is adaptive; `trace_boris_subcycled!` requires a " *
+                    "fixed-step Boris algorithm."
+            )
+        )
+    end
+    _check_boris_force(p)
+    k_max >= 1 || throw(ArgumentError("k_max must be >= 1; got $k_max."))
+    safety > 0 || throw(ArgumentError("safety must be positive; got $safety."))
+    size(xv_in, 2) == 6 ||
+        throw(DimensionMismatch("xv_in must have 6 columns; got size $(size(xv_in))."))
+    size(xv_out) == size(xv_in) ||
+        throw(
+        DimensionMismatch(
+            "xv_out size $(size(xv_out)) must match xv_in size $(size(xv_in))."
+        )
+    )
+    n = size(xv_in, 1)
+    if props !== nothing && length(props) != n
+        throw(
+            DimensionMismatch(
+                "props length $(length(props)) must match particle count $n."
+            )
+        )
+    end
+    n == 0 && return xv_out
+
+    if backend isa CPU
+        p_eff = _wrap_props(p, props)
+        Threads.@threads for i in 1:n
+            @inbounds begin
+                r = SVector(xv_in[i, 1], xv_in[i, 2], xv_in[i, 3])
+                v = SVector(xv_in[i, 4], xv_in[i, 5], xv_in[i, 6])
+            end
+            p_i = _particle_params(p_eff, i)
+            for it in 1:nt
+                t = t0 + (it - 1) * dt_macro
+                r, v, absorbed = _subcycle_step(
+                    r, v, p_i, dt_macro, t, alg, safety, Int(k_max), boundary
+                )
+                absorbed && break
+            end
+            @inbounds begin
+                xv_out[i, 1] = r[1]
+                xv_out[i, 2] = r[2]
+                xv_out[i, 3] = r[3]
+                xv_out[i, 4] = v[1]
+                xv_out[i, 5] = v[2]
+                xv_out[i, 6] = v[3]
+            end
+        end
+    else
+        props_dev = if props === nothing || _is_on_backend(props, backend)
+            props
+        else
+            Adapt.adapt(backend, props)
+        end
+        p_dev = adapt_params(_wrap_props(p, props_dev), backend)
+        b_dev = Adapt.adapt(backend, boundary)
+        kernel! = _trace_boris_subcycled_kernel!(backend, workgroup_size)
+        kernel!(
+            xv_out, xv_in, p_dev, dt_macro, t0, nt, alg, safety, Int(k_max), b_dev;
+            ndrange = n
+        )
+        _sync(backend)
+    end
+    return xv_out
+end
+
 # --- GPU Field Adaptation ---
 
 BorisPushers.adapt_field_to_gpu(field::Field, ::CPU) = field
 BorisPushers.adapt_field_to_gpu(field::ZeroField, ::CPU) = field
 BorisPushers.adapt_field_to_gpu(field::ZeroField, ::Backend) = field
+BorisPushers.adapt_field_to_gpu(slab::GPUGridSlab, ::CPU) = slab
+BorisPushers.adapt_field_to_gpu(slab::GPUGridSlab, backend::Backend) =
+    Adapt.adapt(backend, slab)
 
 function BorisPushers.adapt_field_to_gpu(field::Field, backend::Backend)
     backend isa CPU && return field

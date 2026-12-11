@@ -76,7 +76,112 @@ end
 end
 
 """
-    CachedFields(q2m, E, B, r, t, c)
+    ParticleProps(q2m, m; weight = 1.0, species_id = Int32(0))
+    ParticleProps(; q, m, weight = 1.0, species_id = Int32(0))
+    ParticleProps(species; weight = 1.0, species_id = Int32(0))
+
+`isbits` per-particle physical properties (`q2m`, `m`, `weight`, `species_id`) for
+multi-species and weighted GPU/CPU ensemble tracing.
+"""
+struct ParticleProps{T <: Real}
+    q2m::T
+    m::T
+    weight::T
+    species_id::Int32
+end
+
+function ParticleProps(
+        q2m::Real, m::Real;
+        weight::Real = one(float(promote_type(typeof(q2m), typeof(m)))),
+        species_id::Integer = Int32(0)
+    )
+    T = float(promote_type(typeof(q2m), typeof(m), typeof(weight)))
+    return ParticleProps{T}(T(q2m), T(m), T(weight), Int32(species_id))
+end
+
+function ParticleProps(;
+        q::Real, m::Real,
+        weight::Real = one(float(promote_type(typeof(q), typeof(m)))),
+        species_id::Integer = Int32(0)
+    )
+    return ParticleProps(q / m, m; weight, species_id)
+end
+
+function ParticleProps(
+        species;
+        weight::Real = one(float(promote_type(typeof(species.q), typeof(species.m)))),
+        species_id::Integer = Int32(0)
+    )
+    return ParticleProps(species.q / species.m, species.m; weight, species_id)
+end
+
+struct _SingleParticleParams{P, T}
+    base::P
+    q2m::T
+    m::T
+end
+
+function Base.getproperty(sp::_SingleParticleParams, sym::Symbol)
+    sym === :q2m && return getfield(sp, :q2m)
+    sym === :m && return getfield(sp, :m)
+    sym === :q && return getfield(sp, :q2m) * getfield(sp, :m)
+    return getproperty(getfield(sp, :base), sym)
+end
+
+function Base.hasproperty(sp::_SingleParticleParams, sym::Symbol)
+    (sym === :q2m || sym === :m || sym === :q) && return true
+    return hasproperty(getfield(sp, :base), sym)
+end
+
+@inline _speed_of_light(sp::_SingleParticleParams) = _speed_of_light(getfield(sp, :base))
+
+"""
+    PerParticleParams(base, props)
+
+Parameter wrapper pairing shared field parameters `base` with an array of per-particle
+[`ParticleProps`](@ref) for single-kernel multi-species GPU and CPU ensembles.
+"""
+struct PerParticleParams{P, V <: AbstractVector}
+    base::P
+    props::V
+end
+
+function Adapt.adapt_structure(to, pp::PerParticleParams)
+    return PerParticleParams(Adapt.adapt(to, pp.base), Adapt.adapt(to, pp.props))
+end
+
+@inline _particle_params(p, i) = p
+@inline function _particle_params(pp::PerParticleParams, i)
+    prop = @inbounds pp.props[i]
+    return _SingleParticleParams(pp.base, prop.q2m, prop.m)
+end
+
+@inline _wrap_props(p, ::Nothing) = p
+@inline _wrap_props(p, props::AbstractVector{<:ParticleProps}) = PerParticleParams(p, props)
+
+@inline _props_eltype(::AbstractVector{ParticleProps{T}}) where {T} = T
+@inline _props_eltype(::AbstractVector{T}) where {T <: ParticleProps} = fieldtype(T, :q2m)
+
+@inline _is_zero_force(::Nothing) = true
+@inline _is_zero_force(x) = false
+
+@inline function _eval_ext_accel(p, r, t)
+    if hasproperty(p, :F) && !_is_zero_force(p.F)
+        return SVector{3}(p.F(r, t)) / p.m
+    end
+    return nothing
+end
+
+@inline function _eval_ext_accel(sp::_SingleParticleParams, r, t)
+    base = getfield(sp, :base)
+    if hasproperty(base, :F) && !_is_zero_force(base.F)
+        return SVector{3}(base.F(r, t)) / getfield(sp, :m)
+    end
+    return nothing
+end
+
+"""
+    CachedFields(q2m, E, B, r, t, c[, a_ext])
 
 A parameter container whose field functions return the values already taken at
 `(r, t)`.
@@ -87,25 +192,40 @@ the next one from the same node. Carrying the values across the step boundary
 saves the second evaluation, and it does so without the step functions having to
 know where the fields came from, since they read them in the same way.
 """
-struct CachedFields{Q, E, B, R, T, C}
+struct CachedFields{Q, E, B, R, T, C, A}
     q2m::Q
     E::Returns{E}
     B::Returns{B}
     r::R
     t::T
     c::C
+    a_ext::A
+end
+
+function CachedFields(q2m, E::Returns{ET}, B::Returns{BT}, r, t, c) where {ET, BT}
+    return CachedFields{typeof(q2m), ET, BT, typeof(r), typeof(t), typeof(c), Nothing}(
+        q2m, E, B, r, t, c, nothing
+    )
 end
 
 @inline eval_fields(Efunc, Bfunc, r, t) = (Efunc(r, t), Bfunc(r, t))
+@inline _eval_ext_accel(f::CachedFields, r, t) = f.a_ext
 
 @inline function _node_fields(p, r, t)
     E_raw, B_raw = eval_fields(p.E, p.B, r, t)
+    a_raw = _eval_ext_accel(p, r, t)
     T0 = _promote_ad_type(float(eltype(r)), typeof(t))
     TE = _promote_ad_type(T0, eltype(E_raw))
     TB = _promote_ad_type(T0, eltype(B_raw))
     E = SVector{3, TE}(E_raw)
     B = SVector{3, TB}(B_raw)
-    return CachedFields(p.q2m, Returns(E), Returns(B), r, t, _speed_of_light(p))
+    a_ext = if a_raw === nothing
+        nothing
+    else
+        TA = _promote_ad_type(T0, eltype(a_raw))
+        SVector{3, TA}(a_raw)
+    end
+    return CachedFields(p.q2m, Returns(E), Returns(B), r, t, _speed_of_light(p), a_ext)
 end
 
 """
