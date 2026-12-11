@@ -165,21 +165,30 @@ function RadialDepositionHistogram(
     )
     nbins >= 1 ||
         throw(ArgumentError("RadialDepositionHistogram requires `nbins >= 1`; got $nbins."))
-    r_min >= 0 ||
-        throw(ArgumentError("RadialDepositionHistogram requires `r_min >= 0`; got $r_min."))
-    r_max > r_min || throw(
-        ArgumentError(
-            "RadialDepositionHistogram requires `r_max > r_min`; got r_min = $r_min, r_max = $r_max."
-        )
-    )
     length(center) == 3 ||
         throw(ArgumentError("RadialDepositionHistogram requires a 3-element `center`."))
     TF = T
     c_s = SVector{3, TF}(center[1], center[2], center[3])
+    all(isfinite, c_s) ||
+        throw(ArgumentError("RadialDepositionHistogram requires a finite `center`; got $center."))
     r0 = TF(r_min)
     r1 = TF(r_max)
+    (isfinite(r0) && isfinite(r1)) ||
+        throw(ArgumentError("RadialDepositionHistogram requires finite `r_min` and `r_max`."))
+    r0 >= zero(TF) ||
+        throw(ArgumentError("RadialDepositionHistogram requires `r_min >= 0`; got $r_min."))
+    r1 > r0 || throw(
+        ArgumentError(
+            "RadialDepositionHistogram requires distinct `r_max > r_min` in `$TF`; got r0 = $r0, r1 = $r1."
+        )
+    )
     n = Int(nbins)
     inv_dr = TF(n) / (r1 - r0)
+    (isfinite(inv_dr) && inv_dr > zero(TF)) || throw(
+        ArgumentError(
+            "RadialDepositionHistogram requires a finite positive inverse bin width in `$TF`; got $inv_dr."
+        )
+    )
     return _raw_radial_hist(
         c_s, r0, inv_dr, Int32(n),
         zeros(TF, n), zeros(TF, n),

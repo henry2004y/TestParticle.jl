@@ -66,7 +66,7 @@ using SciMLBase: AbstractEnsembleProblem, AbstractODEProblem, BasicEnsembleAlgor
     EnsembleProblem, EnsembleSolution, EnsembleContext,
     FullSpecialize, LinearInterpolation, ODEProblem, ReturnCode,
     build_solution, isadaptive, EnsembleSerial, EnsembleThreads, CallbackSet,
-    generate_sim_seeds, get_proposed_dt, value
+    DiscreteCallback, terminate!, generate_sim_seeds, get_proposed_dt, value
 import SciMLBase: solve, __solve
 
 using LinearAlgebra: norm, ⋅, ×
@@ -303,6 +303,19 @@ function _boris_check_limits(prob::BorisProblem, dt, alg, maxiters)
     return
 end
 
+@inline _isoutside_callback(isoutside::F, ::Nothing) where {F} = _isoutside_callback(isoutside)
+
+function _isoutside_callback(isoutside::F, fate::Base.RefValue{ExitFate}) where {F}
+    isoutside === ODE_DEFAULT_ISOUTOFDOMAIN && return nothing
+    condition = (u, t, integrator) -> isoutside(u, integrator.p, t)
+    affect! = function (integrator)
+        integrator.u = integrator.uprev
+        fate[] = FATE_OUTSIDE
+        return terminate!(integrator)
+    end
+    return DiscreteCallback(condition, affect!)
+end
+
 function solve(
         prob::TraceProblem, alg::AbstractBoris;
         saveat = (),
@@ -333,8 +346,7 @@ function solve(
     _boris_check_limits(prob, step, alg, maxiters)
 
     init_state = Int8(initial_state)
-    if !(collisions isa NoCollision) || !(boundary isa OpenBoundary) ||
-            !(E_min isa Nothing) || !(recorder isa NoRecorder) || !(fate isa Nothing)
+    if !(collisions isa NoCollision) || !(boundary isa OpenBoundary) || !(E_min isa Nothing)
         return _solve_boris_collisional(
             prob, alg, step, saveat, isoutside, callback,
             save_start, save_end, save_everystep, maxiters,
@@ -342,10 +354,11 @@ function solve(
         )
     end
 
+    fate !== nothing && (fate[] = FATE_ACTIVE)
     T_sol = _promote_ad_type(typeof(step), typeof(prob.tspan[1]))
     T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[2]))
     ode_prob = _boris_problem(prob, T_sol, _is_mutable_boris_u0(callback, prob.u0), init_state)
-    cb_out = _isoutside_callback(isoutside)
+    cb_out = _isoutside_callback(isoutside, fate)
     cb = cb_out === nothing ? callback :
         callback === nothing ? cb_out : CallbackSet(cb_out, callback)
 
@@ -1973,6 +1986,9 @@ end
         isoutside::F, save_end::Bool, save_everystep::Bool,
         recorder::AbstractCollisionRecorder, v2_min,
     ) where {T_sol, HasStates, F}
+    if v2_min !== nothing && sum(abs2, v) <= v2_min
+        return ReturnCode.Terminated, t_prev, y_cur, FATE_THERMALIZED
+    end
     retcode = ReturnCode.Success
     final_fate = FATE_ACTIVE
     for it in 1:n_full
@@ -2035,29 +2051,35 @@ end
         isoutside::F, save_end::Bool, save_everystep::Bool,
         recorder::AbstractCollisionRecorder, v2_min,
     ) where {T_sol, HasStates, F}
+    if v2_min !== nothing && sum(abs2, v) <= v2_min
+        return ReturnCode.Terminated, t_prev, y_cur, FATE_THERMALIZED
+    end
     retcode = ReturnCode.Success
     final_fate = FATE_ACTIVE
-    span_val = abs(value(t1) - value(t0))
-    tol = T_sol(100) * eps(T_sol) * T_sol(span_val)
+    span = t1 - t0
+    elapsed = zero(T_sol)
+    tol = T_sol(100) * eps(T_sol) * abs(value(span))
     dt_user_T = dt_user === nothing ? T_sol(Inf) : T_sol(dt_user)
 
     for _ in 1:maxiters
-        dt_rem = t1 - t_prev
+        dt_rem = span - elapsed
         dt_rem > tol || break
         dt_cap = min(dt_rem, dt_user_T)
+        t_node = t0 + elapsed
         dt_step = _optical_depth_dt(
-            r, v, fields, p_sol, t_prev, collisions, state, has_states, od, dt_cap
+            r, v, fields, p_sol, t_node, collisions, state, has_states, od, dt_cap
         )
-        t_try = t_prev + dt_step
-        is_final = (t1 - t_try) <= tol || t_try == t_prev
-        if is_final
-            dt_step = dt_rem
-            t_cur = t1
-        else
-            t_cur = t_try
+        elapsed_try = elapsed + dt_step
+        if elapsed_try <= elapsed
+            retcode = ReturnCode.DtLessThanMin
+            break
         end
+        is_final = (span - elapsed_try) <= tol
+        elapsed_next = is_final ? span : elapsed_try
+        dt_actual = elapsed_next - elapsed
+        t_cur = is_final ? t1 : (t0 + elapsed_next)
         r_next, v_next, fields_next, coll_rng, _, state, step_fate = _em_baoab_step(
-            r, v, fields, p_sol, dt_step, t_prev, t_cur,
+            r, v, fields, p_sol, dt_actual, t_node, t_cur,
             od.alg, collisions, boundary, coll_rng, state, has_states, recorder, v2_min
         )
         y_next = vcat(r_next, v_next)
@@ -2074,12 +2096,13 @@ end
             traj, tsave, plan, isave, t_prev, y_cur, t_cur, y_next,
             save_everystep && (save_end || !is_final)
         )
+        elapsed = elapsed_next
         r = r_next
         v = v_next
         fields = fields_next
     end
 
-    if retcode == ReturnCode.Success && (t1 - t_prev) > tol
+    if retcode == ReturnCode.Success && (span - elapsed) > tol
         retcode = ReturnCode.MaxIters
     end
     return retcode, t_prev, y_cur, final_fate
@@ -2318,20 +2341,23 @@ end
         rng, state::Int8, has_states::Val{HasStates},
         recorder::AbstractCollisionRecorder, v2_min::Union{Nothing, T},
     ) where {T, HasStates}
-    t_sub = t_cur
-    rem = dt
+    elapsed = zero(T)
     tol = T(100) * eps(T) * dt
     ncoll_sub = Int32(0)
     fate = FATE_ACTIVE
     completed = false
     for _ in 1:od.max_substeps
+        rem = dt - elapsed
+        t_sub = t_cur + elapsed
         dt_sub = _optical_depth_dt(
             r, v, fields, p_i, t_sub, collisions, state, has_states, od, rem
         )
-        t_try = t_sub + dt_sub
-        hit_end = (t_next - t_try) <= tol || t_try == t_sub
-        t_sub_next = hit_end ? t_next : t_try
-        dt_actual = t_sub_next - t_sub
+        elapsed_try = elapsed + dt_sub
+        elapsed_try <= elapsed && break
+        hit_end = (dt - elapsed_try) <= tol
+        elapsed_next = hit_end ? dt : elapsed_try
+        dt_actual = elapsed_next - elapsed
+        t_sub_next = hit_end ? t_next : (t_cur + elapsed_next)
         r, v, fields, rng, ncoll, state, fate = _em_baoab_step(
             r, v, fields, p_i, dt_actual, t_sub, t_sub_next,
             od.alg, collisions, boundary, rng, state, has_states, recorder, v2_min
@@ -2341,8 +2367,7 @@ end
             completed = true
             break
         end
-        rem = t_next - t_sub_next
-        t_sub = t_sub_next
+        elapsed = elapsed_next
     end
     if !completed && fate == FATE_ACTIVE
         fate = FATE_MAX_SUBSTEPS
@@ -2358,6 +2383,9 @@ end
         recorder::AbstractCollisionRecorder = NoRecorder(),
         v2_min::Union{Nothing, T} = nothing,
     ) where {T, HasStates}
+    if v2_min !== nothing && sum(abs2, v) <= v2_min
+        return r, v, Int32(0), state, FATE_THERMALIZED
+    end
     rng = _make_particle_rng(seed_u64, i)
     fields = _node_fields(p_i, r, t0)
     ncoll_tot = Int32(0)

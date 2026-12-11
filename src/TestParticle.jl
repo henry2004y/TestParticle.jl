@@ -39,7 +39,7 @@ export trace!, trace_relativistic!, trace, trace_relativistic,
     trace_canonical_relativistic!, trace_canonical_relativistic,
     trace_gc!, trace_gc, trace_gc_relativistic!, trace_gc_relativistic,
     trace_gc_drifts!, trace_gc_flr!, trace_gc_exb!
-export AdaptiveHybrid
+export AdaptiveHybrid, OpticalDepthBoris
 export vdf_backward_trace, vdf_forward_trace
 export orbit, monitor, save_trajectory
 export get_fields, get_work_rates
@@ -81,7 +81,6 @@ public ReturnCode, Field, ErasedField, ZeroField, PerpField, PotentialField,
     REACTION_IONIZATION, REACTION_CHARGE_EXCHANGE, REACTION_CAPTURE, REACTION_STRIPPING,
     CollisionEvent, AbstractCollisionRecorder, NoRecorder, CollisionEventRecorder,
     RadialDepositionHistogram, radial_bin, radial_edges, radial_centers,
-    OpticalDepthBoris,
     AbstractScatteringLaw, IsotropicScattering, ForwardScattering,
     ScreenedRutherfordScattering, TabulatedAngularScattering,
     AbstractSecondaryEnergyModel, FixedEnergyShare, FixedSecondaryEnergy,

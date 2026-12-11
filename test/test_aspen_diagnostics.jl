@@ -624,6 +624,105 @@ struct _DummyChannel <: TP.AbstractMCCChannel end
             )
             @test TP._estimate_collision_rate(SA[2.0, 0.0, 0.0], SA[0.0, 0.0, 0.0], 0.0, p, coul_full, Int8(0)) == 0.0
             @test TP._estimate_collision_rate(SA[2.0, 0.0, 0.0], SA[0.0, 0.0, 0.0], 0.0, p, coul_empty, Int8(1)) == 0.0
+
+            # Round 2 fixes:
+            # 10. Diagnostics-only solve preserves ordinary collisionless Boris trajectory + AdaptiveBoris
+            p_B = prepare(; E = zero_E, B = (r, t) -> SA[0.0, 0.0, 1.0], q = 1.0, m = 1.0)
+            prob_B = TraceProblem(SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 1.0), p_B)
+            sol_plain = solve(prob_B, Boris(); dt = 0.2)
+            fate_diag = Ref(TP.FATE_OUTSIDE)
+            rec_diag = TP.CollisionEventRecorder(Float64)
+            sol_diag = solve(prob_B, Boris(); dt = 0.2, recorder = rec_diag, fate = fate_diag)
+            @test sol_diag.u == sol_plain.u && fate_diag[] == TP.FATE_ACTIVE
+            sol_diag_out = solve(
+                prob_B, Boris(); dt = 0.2, isoutside = (u, _, _) -> u[1] > 0.3, fate = fate_diag
+            )
+            @test sol_diag_out.retcode == ReturnCode.Terminated && fate_diag[] == TP.FATE_OUTSIDE
+            sol_adapt = solve(prob_B, AdaptiveBoris(safety = 0.05); fate = fate_diag)
+            @test sol_adapt.retcode == ReturnCode.Success && fate_diag[] == TP.FATE_ACTIVE
+
+            # 11. Relative-time stepping at large t0 + DtLessThanMin / FATE_MAX_SUBSTEPS on unrepresentable dt
+            sol_1e15 = solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 2.0, 0.0, 0.0], (1.0e15, 1.0e15 + 1.0), p),
+                OpticalDepthBoris(Boris(); dt_max = 0.01)
+            )
+            @test sol_1e15.retcode == ReturnCode.Success && length(sol_1e15.t) >= 100
+            @test sol_1e15.u[end][1] ≈ 2.0 rtol = 1.0e-12
+
+            p_stall = prepare(;
+                E = zero_E, B = (r, t) -> r[1] > 0.2 ? SA[0.0, 0.0, 1.0e20] : SA[0.0, 0.0, 1.0],
+                q = 1.0, m = 1.0
+            )
+            sol_stall = solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 2.0, 0.0, 0.0], (0.0, 1.0), p_stall),
+                OpticalDepthBoris(Boris())
+            )
+            @test sol_stall.retcode == ReturnCode.DtLessThanMin
+
+            xv_bigt = Float64[0.0 0.0 0.0 2.0 0.0 0.0]
+            out_bigt = similar(xv_bigt)
+            fates_bigt = [TP.FATE_ACTIVE]
+            TP.trace_boris_collisional!(
+                out_bigt, xv_bigt, p, 1.0, 1.0e15, 1, TP.NoCollision(),
+                OpticalDepthBoris(Boris(); dt_max = 0.01, max_substeps = 200);
+                fates = fates_bigt, backend = CPU()
+            )
+            @test fates_bigt[1] == TP.FATE_ACTIVE && isapprox(out_bigt[1, 1], 2.0; rtol = 1.0e-12)
+            JLArrays.allowscalar(false)
+            try
+                out_bigt_jl = JLArray(zeros(1, 6))
+                fates_bigt_jl = JLArray([Int8(0)])
+                TP.trace_boris_collisional!(
+                    out_bigt_jl, JLArray(xv_bigt), p, 1.0, 1.0e15, 1, TP.NoCollision(),
+                    OpticalDepthBoris(Boris(); dt_max = 0.01, max_substeps = 2);
+                    fates = fates_bigt_jl, backend = JLBackend()
+                )
+                @test Array(fates_bigt_jl)[1] == Int8(TP.FATE_MAX_SUBSTEPS)
+                @test Array(out_bigt_jl)[1, 1] ≈ 0.04 rtol = 1.0e-12
+            finally
+                JLArrays.allowscalar(true)
+            end
+
+            # 12. Converted histogram bounds validation in T = Float32
+            @test_throws ArgumentError TP.RadialDepositionHistogram(4, 16777216.0, 16777217.0; T = Float32)
+            @test_throws ArgumentError TP.RadialDepositionHistogram(4, 0.0, Inf)
+            @test_throws ArgumentError TP.RadialDepositionHistogram(4, 0.0, 1.0; center = SA[Inf, 0.0, 0.0])
+
+            # 13. Initially sub-threshold E_min particle terminates immediately before acceleration
+            p_acc = prepare(;
+                E = (r, t) -> SA[10.0, 0.0, 0.0], B = (r, t) -> SA[0.0, 0.0, 0.0], q = 1.0, m = 1.0
+            )
+            fate_init = Ref(TP.FATE_ACTIVE)
+            sol_init0 = solve(
+                TraceProblem(SA[1.0, 0.0, 0.0, 0.0, 0.0, 0.0], (0.0, 2.0), p_acc), Boris();
+                dt = 0.5, E_min = 1.0, fate = fate_init
+            )
+            @test sol_init0.retcode == ReturnCode.Terminated && fate_init[] == TP.FATE_THERMALIZED
+            @test sol_init0.u[end] == SA[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+            sol_init_od = solve(
+                TraceProblem(SA[1.0, 0.0, 0.0, 0.0, 0.0, 0.0], (0.0, 2.0), p_acc),
+                OpticalDepthBoris(Boris()); E_min = 1.0, fate = fate_init
+            )
+            @test sol_init_od.retcode == ReturnCode.Terminated && fate_init[] == TP.FATE_THERMALIZED
+            @test sol_init_od.u[end] == SA[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+            xv_zero = Float64[1.0 0.0 0.0 0.0 0.0 0.0]
+            out_zero = similar(xv_zero)
+            fates_zero = [TP.FATE_ACTIVE]
+            TP.trace_boris_collisional!(
+                out_zero, xv_zero, p_acc, 2.0, 0.0, 1, TP.NoCollision(), Boris();
+                E_min = 1.0, fates = fates_zero, backend = CPU()
+            )
+            @test fates_zero[1] == TP.FATE_THERMALIZED && out_zero == xv_zero
+
+            # 14. Thermalized + isoutside simultaneously reports FATE_OUTSIDE
+            sol_th_out = solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 3.0, 0.0, 0.0], (0.0, 0.5), p), Boris();
+                dt = 0.05, collisions = mcc_hi, E_min = 3.0, seed = 7,
+                isoutside = (u, _, _) -> true, fate = fate_init
+            )
+            @test sol_th_out.retcode == ReturnCode.Terminated && fate_init[] == TP.FATE_OUTSIDE
         end
     end
 
