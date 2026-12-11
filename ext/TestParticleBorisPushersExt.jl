@@ -1434,7 +1434,8 @@ end
     B = p.B(r, t)
     Bmag = norm(B)
     T = promote_type(
-        float(eltype(r)), float(eltype(v)), typeof(dt_macro), typeof(t), typeof(Bmag)
+        float(eltype(r)), float(eltype(v)), typeof(dt_macro), typeof(t),
+        typeof(Bmag), typeof(p.q2m),
     )
     γ = BorisPushers._lorentz_factor(SVector{3, T}(v), BorisPushers._speed_of_light(p))
     ω = abs(T(p.q2m)) * T(Bmag) / γ

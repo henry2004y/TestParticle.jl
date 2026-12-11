@@ -253,10 +253,12 @@ end
 
 @inline function (s::GPUGridSlab{G1, G2, T})(xu, t::Real) where {G1, G2, T}
     TW = promote_type(T, typeof(t))
-    α = clamp((TW(t) - TW(s.t1)) * TW(s.inv_dt), zero(TW), one(TW))
-    v1 = s.g1(xu)
-    v2 = s.g2(xu)
-    return muladd.(α, v2 - v1, v1)
+    z = zero(promote_type(TW, eltype(s.g1.fill), eltype(s.g2.fill)))
+    t <= s.t1 && return s.g1(xu) .+ z
+    t >= s.t2 && return s.g2(xu) .+ z
+    α = (TW(t) - TW(s.t1)) * TW(s.inv_dt)
+    w1 = one(TW) - α
+    return muladd.(w1, s.g1(xu), α .* s.g2(xu))
 end
 
 @inline function (s::GPUGridSlab)(xu)
@@ -389,10 +391,19 @@ end
         r, t::Real
     ) where {X1, X2, T}
     TW = promote_type(T, typeof(t))
-    α = clamp((TW(t) - TW(s.t1)) * TW(s.inv_dt), zero(TW), one(TW))
+    z = zero(promote_type(TW, eltype(s.g1.fill), eltype(s.g2.fill)))
+    if t <= s.t1
+        v1, J1 = value_and_jacobian(s.g1, r)
+        return v1 .+ z, J1 .+ z
+    elseif t >= s.t2
+        v2, J2 = value_and_jacobian(s.g2, r)
+        return v2 .+ z, J2 .+ z
+    end
+    α = (TW(t) - TW(s.t1)) * TW(s.inv_dt)
+    w1 = one(TW) - α
     v1, J1 = value_and_jacobian(s.g1, r)
     v2, J2 = value_and_jacobian(s.g2, r)
-    return muladd.(α, v2 - v1, v1), muladd.(α, J2 - J1, J1)
+    return muladd.(w1, v1, α .* v2), muladd.(w1, J1, α .* J2)
 end
 
 @inline function _get_B_jacobian(

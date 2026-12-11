@@ -1295,8 +1295,13 @@ end
         tspan_T = (_promote_ad_val(T_cur, tspan[1]), _promote_ad_val(T_cur, tspan[2]))
     end
 
-    r_probe = if xv_init isa Array && n_particles > 0
-        @inbounds SVector(xv_init[1, 1], xv_init[1, 2], xv_init[1, 3])
+    r_probe = if n_particles > 0
+        if xv_init isa Array
+            @inbounds SVector(xv_init[1, 1], xv_init[1, 2], xv_init[1, 3])
+        else
+            r_h = Array(@view xv_init[1:1, 1:3])
+            @inbounds SVector(r_h[1], r_h[2], r_h[3])
+        end
     else
         SVector(prob_u0[1], prob_u0[2], prob_u0[3])
     end

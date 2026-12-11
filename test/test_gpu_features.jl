@@ -737,7 +737,7 @@ end
             y_out_gc, y0_gc, p_gc_slab, 1.0e-6, 0.0, 2; status = st_dirty, backend = CPU()
         )
         @test all(iszero, st_dirty)
-        box_out = TP.AbsorbingBox((-0.05, -2.0, -2.0), (0.05, 2.0, 2.0))
+        box_out = TP.AbsorbingBox((-0.5, -2.0, -2.0), (0.5, 2.0, 2.0))
         y_chk_cpu = similar(y0_gc)
         TP.trace_gc_kernel!(
             y_chk_cpu, y0_gc, p_gc_slab, 1.0e-5, 0.0, 3;
@@ -929,6 +929,75 @@ end
         @test TP.apply_boundary(SA[1.5, 0.5, 0.5], SA[1.0, 0.0, 0.0], ab_cov)[3] == true
         @test TP.apply_boundary(SA[0.5, 0.0, 0.0], SA[1.0, 0.0, 0.0], as_cov)[3] == false
         @test TP.apply_boundary(SA[1.5, 0.0, 0.0], SA[1.0, 0.0, 0.0], as_cov)[3] == true
+
+        # Issue #8: trace_boris_subcycled! ForwardDiff w.r.t. Dual q2m (param & ParticleProps)
+        f_sub_q2m(q2m) = begin
+            p_ad = (; q2m, m = 1.0, E = (r, t) -> SA[0.0, 0.0, 0.0], B = (r, t) -> SA[0.0, 0.0, 1.0])
+            xv0 = Float64[0.0 0.0 0.0 1.0 0.0 0.0]
+            xv_out = zeros(typeof(q2m), 1, 6)
+            TP.trace_boris_subcycled!(xv_out, xv0, p_ad, 0.1, 0.0, 2, Boris(); backend = CPU())
+            return xv_out[1, 2]
+        end
+        f_sub_props(q2m) = begin
+            p_ad = (; q2m = 0.0, m = 1.0, E = (r, t) -> SA[0.0, 0.0, 0.0], B = (r, t) -> SA[0.0, 0.0, 1.0])
+            xv0 = Float64[0.0 0.0 0.0 1.0 0.0 0.0]
+            xv_out = zeros(typeof(q2m), 1, 6)
+            TP.trace_boris_subcycled!(
+                xv_out, xv0, p_ad, 0.1, 0.0, 2, Boris();
+                props = [ParticleProps(q2m, 1.0)], backend = CPU(),
+            )
+            return xv_out[1, 2]
+        end
+        dq_fd = (f_sub_q2m(1.0 + 1.0e-7) - f_sub_q2m(1.0 - 1.0e-7)) / 2.0e-7
+        @test ForwardDiff.derivative(f_sub_q2m, 1.0) ≈ dq_fd rtol = 1.0e-6
+        @test ForwardDiff.derivative(f_sub_props, 1.0) ≈ dq_fd rtol = 1.0e-6
+
+        # Issue #9: device-resident u0 does not probe placeholder prob.u0
+        B_guard_dev(r, t) = r[1] < 0.5 ?
+            throw(DomainError(r[1], "placeholder prob.u0 probed")) :
+            SA[0.0, 0.0, 1.0e-8]
+        p_guard_dev = prepare(; B = B_guard_dev, species = Proton)
+        prob_guard_dev = TraceProblem(SA[0.0, 0.0, 0.0, 1.0e4, 0.0, 0.0], (0.0, 1.0e-6), p_guard_dev)
+        u0_dev_good = JLArray(Float64[1.0 0.0 0.0 1.0e4 0.0 0.0; 1.2 0.0 0.0 1.0e4 0.0 0.0])
+        JLArrays.allowscalar(false)
+        res_guard_dev = try
+            solve(
+                EnsembleProblem(prob_guard_dev), Boris(), JLBackend();
+                trajectories = 2, dt = 1.0e-7, u0 = u0_dev_good,
+                raw_output = true, device_output = true,
+            )
+        finally
+            JLArrays.allowscalar(true)
+        end
+        @test Array(res_guard_dev.u)[1, 1, 1] ≈ 1.0
+
+        # Issue #10: AbsorbingSphere at extreme scales without overflow/underflow
+        as_huge = TP.AbsorbingSphere(1.0e200)
+        as_tiny = TP.AbsorbingSphere(1.0e-200)
+        @test !TP.is_outside(SA[0.5e200, 0.0, 0.0], as_huge)
+        @test TP.is_outside(SA[2.0e200, 0.0, 0.0], as_huge)
+        @test !TP.is_outside(SA[0.5e-200, 0.0, 0.0], as_tiny)
+        @test TP.is_outside(SA[2.0e-200, 0.0, 0.0], as_tiny)
+
+        # Issue #11: GPUGridSlab clamped endpoints avoid inactive-snapshot NaN/cancellation
+        B_big = [SA[1.0e16, 0.0, 0.0] for _ in x, _ in y, _ in z]
+        B_one = [SA[1.0, 0.0, 0.0] for _ in x, _ in y, _ in z]
+        B_nan = [SA[NaN, NaN, NaN] for _ in x, _ in y, _ in z]
+        g_big = TP._to_gpu_grid(build_interpolator(B_big, x, y, z, 1, TP.ClampExtrap()), CPU())
+        g_one = TP._to_gpu_grid(build_interpolator(B_one, x, y, z, 1, TP.ClampExtrap()), CPU())
+        g_nan = TP._to_gpu_grid(build_interpolator(B_nan, x, y, z, 1, TP.ClampExtrap()), CPU())
+        slab_cancel = TP.GPUGridSlab(g_big, g_one, 0.0, 1.0)
+        @test slab_cancel(pt, 0.0) == SA[1.0e16, 0.0, 0.0]
+        @test slab_cancel(pt, 1.0) == SA[1.0, 0.0, 0.0]
+        v_end, J_end = TP.value_and_jacobian(slab_cancel, pt, 1.0)
+        @test v_end == SA[1.0, 0.0, 0.0] && iszero(J_end)
+        slab_nan1 = TP.GPUGridSlab(g_nan, g_one, 0.0, 1.0)
+        slab_nan2 = TP.GPUGridSlab(g_one, g_nan, 0.0, 1.0)
+        @test slab_nan1(pt, 1.0) == SA[1.0, 0.0, 0.0]
+        @test slab_nan2(pt, 0.0) == SA[1.0, 0.0, 0.0]
+        @test ForwardDiff.derivative(t -> slab_cancel(pt, t)[1], -0.5) == 0.0
+        @test ForwardDiff.derivative(t -> slab_cancel(pt, t)[1], 1.5) == 0.0
+        @test @inferred(slab_cancel(pt, 0.5)) == SA[0.5e16 + 0.5, 0.0, 0.0]
     end
 end
 

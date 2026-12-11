@@ -167,7 +167,6 @@ as an `isoutside(u, p, t)` predicate.
 """
 struct AbsorbingSphere{T <: AbstractFloat} <: AbstractBoundary
     center::SVector{3, T}
-    radius2::T
     radius::T
 end
 
@@ -178,15 +177,14 @@ function AbsorbingSphere(radius::Real; center = SA[0.0, 0.0, 0.0])
         throw(ArgumentError("AbsorbingSphere radius must be positive; got $radius."))
     T = float(promote_type(typeof(radius), eltype(center)))
     c_s = SVector{3, T}(center[1], center[2], center[3])
-    R = T(radius)
-    return AbsorbingSphere{T}(c_s, R * R, R)
+    return AbsorbingSphere{T}(c_s, T(radius))
 end
 
 AbsorbingSphere(center, radius::Real) = AbsorbingSphere(radius; center)
 
 @inline function is_outside(r, b::AbsorbingSphere)
     δ = SVector{3}(r[1] - b.center[1], r[2] - b.center[2], r[3] - b.center[3])
-    return sum(abs2, δ) > b.radius2
+    return hypot(δ[1], δ[2], δ[3]) > b.radius
 end
 
 @inline apply_boundary(r::SVector{3}, v::SVector{3}, b::AbsorbingSphere) =
