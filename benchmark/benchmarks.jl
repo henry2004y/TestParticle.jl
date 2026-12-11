@@ -614,4 +614,15 @@ let
         seed = 1, collision_counts = $counts, states_in = $states_in,
         states_out = $states_out, backend = CPU()
     )
+    od_bench = TP.OpticalDepthBoris(Boris(); safety = 0.05, max_optical_depth = 0.1, max_substeps = 16)
+    fates_bench = fill(TP.FATE_ACTIVE, n_batch)
+    hist_bench = TP.RadialDepositionHistogram(16, 0.0, 1.0e5)
+    SUITE["collisions"]["batch OpticalDepthBoris atmosphere + RadialDeposition (CPU, N=256)"] = @benchmarkable (
+        TP.empty!($hist_bench);
+        TP.trace_boris_collisional!(
+            $xv_out, $xv_in, $p_coll, $dt_coll, 0.0, 50, $coll_aspen, $od_bench;
+            seed = 1, collision_counts = $counts, states_in = $states_in,
+            states_out = $states_out, fates = $fates_bench, recorder = $hist_bench, backend = CPU()
+        )
+    )
 end
