@@ -33,6 +33,34 @@ struct _CustomForcedRelParam{Q, M, EF, BF, FF, C}
     c::C
 end
 
+struct _CustomPlainParam{Q, EF, BF}
+    q2m::Q
+    E::EF
+    B::BF
+end
+
+struct _CustomMassParam{Q, M, EF, BF}
+    q2m::Q
+    m::M
+    E::EF
+    B::BF
+end
+
+struct _CustomPlainRelParam{Q, EF, BF, C}
+    q2m::Q
+    E::EF
+    B::BF
+    c::C
+end
+
+struct _CustomMassRelParam{Q, M, EF, BF, C}
+    q2m::Q
+    m::M
+    E::EF
+    B::BF
+    c::C
+end
+
 @testset "Phase 2 GPU-first and isbits features" begin
     @testset "isbits invariants" begin
         @test isbitstype(typeof(ParticleProps(1.0, 1.0)))
@@ -612,6 +640,295 @@ end
         h_slow_jl = TP.EnergyHistogram(JLArray(zeros(4)), 0.1, 1.0; log_scale = true)
         TP.accumulate_energy!(h_slow_jl, JLArray(xv_slow), 1.0, JLBackend(); c = TP.c)
         @test Array(h_slow_jl.counts) == h_slow_cpu.counts
+    end
+
+    @testset "Coverage of Edge Cases, Adaptation, and Kernels" begin
+        ka_ext = Base.get_extension(TP, :TestParticleKernelAbstractionsExt)
+        @test ka_ext !== nothing
+
+        # src/utility/gpu_grid.jl & src/prepare.jl: GPUGridSlab Jacobian + NaN/FillExtrap + get_magnetic_properties
+        x = -2.0:1.0:2.0
+        y = -2.0:1.0:2.0
+        z = -2.0:1.0:2.0
+        B1_arr = [SA[2xi + yj, 3yj - zk, 1.0 + 0.5xi] for xi in x, yj in y, zk in z]
+        B2_arr = [SA[4xi + yj, 3yj - 2zk, 2.0 + xi] for xi in x, yj in y, zk in z]
+        fi1 = build_interpolator(B1_arr, x, y, z, 1, TP.ClampExtrap())
+        fi2 = build_interpolator(B2_arr, x, y, z, 1, TP.ClampExtrap())
+        g1 = TP._to_gpu_grid(fi1, CPU())
+        g2 = TP._to_gpu_grid(fi2, CPU())
+        slab = TP.GPUGridSlab(g1, g2, 0.0, 1.0)
+        pt = SA[0.3, -0.4, 0.7]
+        val_s, J_s = TP.value_and_jacobian(slab, pt, 0.25)
+        v1, J1 = TP.value_and_jacobian(g1, pt)
+        v2, J2 = TP.value_and_jacobian(g2, pt)
+        @test val_s ≈ 0.75 .* v1 .+ 0.25 .* v2 rtol = 1.0e-12
+        @test J_s ≈ 0.75 .* J1 .+ 0.25 .* J2 rtol = 1.0e-12
+
+        fi_fill = build_interpolator(B1_arr, x, y, z, 1, TP.FillExtrap(NaN))
+        g_fill = TP._to_gpu_grid(fi_fill, CPU())
+        v_nan_u, J_nan_u = TP.value_and_jacobian(g_fill, SA[NaN, 0.0, 0.0])
+        @test all(isnan, v_nan_u) && iszero(J_nan_u)
+
+        x_nu = [0.0, 0.5, 1.5, 3.0]
+        y_nu = [0.0, 1.0, 2.0]
+        z_nu = [0.0, 1.0, 2.0]
+        B_nu = [SA[xi + yj, yj + zk, 1.0 + zk] for xi in x_nu, yj in y_nu, zk in z_nu]
+        g_nu_fill = TP._to_gpu_grid(
+            build_interpolator(B_nu, x_nu, y_nu, z_nu, 1, TP.FillExtrap(NaN)), CPU()
+        )
+        v_nan_nu, J_nan_nu = TP.value_and_jacobian(g_nu_fill, SA[NaN, 0.5, 0.5])
+        v_oob_nu, J_oob_nu = TP.value_and_jacobian(g_nu_fill, SA[-0.5, 0.5, 0.5])
+        @test all(isnan, v_nan_nu) && iszero(J_nan_nu)
+        @test all(isnan, v_oob_nu) && iszero(J_oob_nu)
+
+        mp_g = TP.get_magnetic_properties(pt, 0.25, g1)
+        mp_s = TP.get_magnetic_properties(pt, 0.25, slab)
+        mp_fg = TP.get_magnetic_properties(pt, 0.25, prepare(; B = g1).B)
+        mp_fs = TP.get_magnetic_properties(pt, 0.25, prepare(; B = slab).B)
+        @test mp_fg.∇B ≈ mp_g.∇B rtol = 1.0e-12
+        @test mp_fs.∇B ≈ mp_s.∇B rtol = 1.0e-12
+        @test BorisPushers.adapt_field_to_gpu(slab, CPU()) === slab
+        @test BorisPushers.adapt_field_to_gpu(slab, JLBackend()).g1.data isa JLArray
+
+        # ext/TestParticleKernelAbstractionsExt.jl: adaptation, validation, & kernels
+        @test ka_ext._sync(CPU()) === nothing
+        @test ka_ext._adapt_gc_field(TP.ZeroField(), CPU()) === TP.ZeroField()
+        @test ka_ext._adapt_gc_field(TP.ZeroField(), JLBackend()) === TP.ZeroField()
+        @test ka_ext._adapt_gc_field(slab, CPU()) === slab
+        @test ka_ext._adapt_gc_field(slab, JLBackend()).g1.data isa JLArray
+        @test ka_ext._adapt_gc_field(fi1, CPU()) === fi1
+        @test ka_ext._adapt_gc_field(fi1, JLBackend()) isa TP.GPUGrid
+        f_wrap = prepare(; B = fi1).B
+        @test ka_ext._adapt_gc_field(f_wrap, CPU()) === f_wrap
+        @test ka_ext._adapt_gc_field(f_wrap, JLBackend()).field_function isa TP.GPUGrid
+        pf_gc = TP.PerpField(TP.ZeroField(), fi1)
+        @test ka_ext._adapt_gc_field(pf_gc, CPU()) === pf_gc
+        @test ka_ext._adapt_gc_field(pf_gc, JLBackend()).B.field_function isa TP.GPUGrid
+        fn_plain(r, t) = SA[0.0, 0.0, 1.0]
+        @test ka_ext._adapt_gc_field(fn_plain, CPU()) === fn_plain
+        @test ka_ext._adapt_gc_field(fn_plain, JLBackend()) === fn_plain
+
+        y0_gc = Float64[0.1 0.1 0.1 1.0e3 1.0e-15; -0.1 0.2 0.0 2.0e3 1.0e-15]
+        y_out_gc = similar(y0_gc)
+        p_gc_slab = prepare(; E = TP.ZeroField(), B = slab, species = Proton)
+        @test_throws ArgumentError TP.trace_gc_kernel!(y_out_gc, y0_gc, p_gc_slab, 1.0e-5, 0.0, -1)
+        @test_throws DimensionMismatch TP.trace_gc_kernel!(
+            zeros(2, 6), zeros(2, 6), p_gc_slab, 1.0e-5, 0.0, 1
+        )
+        @test_throws DimensionMismatch TP.trace_gc_kernel!(
+            zeros(3, 5), y0_gc, p_gc_slab, 1.0e-5, 0.0, 1
+        )
+        p_gc_F = prepare(;
+            E = TP.ZeroField(), B = slab, F = (r, t) -> SA[1.0, 0.0, 0.0], species = Proton
+        )
+        @test_throws ArgumentError TP.trace_gc_kernel!(y_out_gc, y0_gc, p_gc_F, 1.0e-5, 0.0, 1)
+        @test_throws DimensionMismatch TP.trace_gc_kernel!(
+            y_out_gc, y0_gc, p_gc_slab, 1.0e-5, 0.0, 1; status = zeros(Int32, 1)
+        )
+        y0_gc_empty = zeros(0, 5)
+        st_empty = Int32[]
+        @test TP.trace_gc_kernel!(
+            y0_gc_empty, y0_gc_empty, p_gc_slab, 1.0e-5, 0.0, 1; status = st_empty
+        ) === y0_gc_empty
+
+        # trace_gc_kernel! status cleared even with default isoutside, and isoutside with status === nothing
+        st_dirty = Int32[7, 9]
+        TP.trace_gc_kernel!(
+            y_out_gc, y0_gc, p_gc_slab, 1.0e-6, 0.0, 2; status = st_dirty, backend = CPU()
+        )
+        @test all(iszero, st_dirty)
+        box_out = TP.AbsorbingBox((-0.05, -2.0, -2.0), (0.05, 2.0, 2.0))
+        y_chk_cpu = similar(y0_gc)
+        TP.trace_gc_kernel!(
+            y_chk_cpu, y0_gc, p_gc_slab, 1.0e-5, 0.0, 3;
+            isoutside = box_out, status = nothing, backend = CPU()
+        )
+        y_chk_jl = JLArray(y0_gc)
+        TP.trace_gc_kernel!(
+            y_chk_jl, JLArray(y0_gc), p_gc_slab, 1.0e-5, 0.0, 3;
+            isoutside = box_out, status = nothing
+        )
+        @test Array(y_chk_jl) ≈ y_chk_cpu rtol = 1.0e-12
+
+        p_gc_perp = (;
+            q = TP.Proton.q,
+            q2m = TP.Proton.q / TP.Proton.m,
+            E = TP.PerpField((r, t) -> SA[1.0e-4, 0.0, 0.0], slab),
+            B = slab,
+        )
+        y_perp_cpu = similar(y0_gc)
+        y_perp_jl = JLArray(zeros(size(y0_gc)))
+        TP.trace_gc_kernel!(y_perp_cpu, y0_gc, p_gc_perp, 1.0e-6, 0.0, 2; backend = CPU())
+        TP.trace_gc_kernel!(y_perp_jl, JLArray(y0_gc), p_gc_perp, 1.0e-6, 0.0, 2)
+        @test Array(y_perp_jl) ≈ y_perp_cpu rtol = 1.0e-12
+
+        # Histograms: validation, 4-arg/3-arg CPU backend, n==0, weights mismatch, & atomic kernels
+        @test_throws ArgumentError TP.EnergyHistogram(zeros(0), 0.0, 1.0)
+        @test_throws ArgumentError TP.EnergyHistogram(zeros(2), 1.0, 1.0)
+        @test_throws ArgumentError TP.EnergyHistogram(zeros(2), 0.0, 1.0; log_scale = true)
+        @test_throws ArgumentError TP.VDFHistogram(zeros(0, 1, 1), (0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+        @test_throws ArgumentError TP.VDFHistogram(zeros(1, 1, 1), (1.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+
+        xv_h2 = Float64[0.0 0.0 0.0 1.0 0.0 0.0; 0.0 0.0 0.0 2.0 0.0 0.0; 0.0 0.0 0.0 3.0 0.0 0.0]
+        w_h2 = [1.0, 2.0, 3.0]
+        h_e1 = TP.EnergyHistogram(zeros(5), 0.0, 5.0)
+        h_e2 = TP.EnergyHistogram(zeros(5), 0.0, 5.0)
+        TP.accumulate_energy!(h_e1, xv_h2, 2.0, CPU(); weights = w_h2)
+        TP.accumulate_energy!(h_e2, xv_h2, 2.0; weights = w_h2)
+        @test h_e1.counts == h_e2.counts
+        h_eu = TP.EnergyHistogram(zeros(5), 0.0, 5.0)
+        TP.accumulate_energy!(h_eu, xv_h2, 2.0, CPU())
+        @test sum(h_eu.counts) == 2.0
+
+        h_v1 = TP.VDFHistogram(zeros(2, 2, 2), (0.0, -1.0, -1.0), (4.0, 1.0, 1.0))
+        h_v2 = TP.VDFHistogram(zeros(2, 2, 2), (0.0, -1.0, -1.0), (4.0, 1.0, 1.0))
+        TP.accumulate_vdf!(h_v1, xv_h2, CPU(); weights = w_h2)
+        TP.accumulate_vdf!(h_v2, xv_h2; weights = w_h2)
+        @test h_v1.counts == h_v2.counts
+        h_vu = TP.VDFHistogram(zeros(2, 2, 2), (0.0, -1.0, -1.0), (4.0, 1.0, 1.0))
+        TP.accumulate_vdf!(h_vu, xv_h2, CPU())
+        @test sum(h_vu.counts) == 3.0
+
+        xv_0 = zeros(0, 6)
+        @test TP.accumulate_energy!(h_e1, xv_0, 2.0, CPU()) === h_e1.counts
+        @test TP.accumulate_vdf!(h_v1, xv_0, CPU()) === h_v1.counts
+        @test_throws DimensionMismatch TP.accumulate_energy!(h_e1, xv_h2, 2.0; weights = [1.0])
+        @test_throws DimensionMismatch TP.accumulate_vdf!(h_v1, xv_h2; weights = [1.0])
+        @test_throws DimensionMismatch TP.accumulate_energy!(h_e1, xv_h2, 2.0, CPU(); weights = [1.0])
+        @test_throws DimensionMismatch TP.accumulate_vdf!(h_v1, xv_h2, CPU(); weights = [1.0])
+        @test !ka_ext._supports_ka_atomic(CPU())
+        @test !ka_ext._supports_ka_atomic(JLBackend())
+
+        h_ea_w = TP.EnergyHistogram(zeros(Float64, 5), 0.0, 5.0)
+        h_ea_u = TP.EnergyHistogram(zeros(Float64, 5), 0.0, 5.0)
+        ke_at = ka_ext._energy_hist_atomic_kernel!(CPU(), 2)
+        ke_at(h_ea_w.counts, xv_h2, h_ea_w.emin, h_ea_w.inv_de, h_ea_w.nbins, h_ea_w.log_scale, 2.0, nothing, w_h2; ndrange = 3)
+        ke_at(h_ea_u.counts, xv_h2, h_ea_u.emin, h_ea_u.inv_de, h_ea_u.nbins, h_ea_u.log_scale, 2.0, nothing, nothing; ndrange = 3)
+        KernelAbstractions.synchronize(CPU())
+        @test h_ea_w.counts == h_e2.counts
+        @test h_ea_u.counts == h_eu.counts
+
+        h_va_w = TP.VDFHistogram(zeros(Float64, 2, 2, 2), (0.0, -1.0, -1.0), (4.0, 1.0, 1.0))
+        h_va_u = TP.VDFHistogram(zeros(Float64, 2, 2, 2), (0.0, -1.0, -1.0), (4.0, 1.0, 1.0))
+        kv_at = ka_ext._vdf_hist_atomic_kernel!(CPU(), 2)
+        kv_at(h_va_w.counts, xv_h2, h_va_w.v0, h_va_w.inv_dv, h_va_w.nbins, w_h2; ndrange = 3)
+        kv_at(h_va_u.counts, xv_h2, h_va_u.v0, h_va_u.inv_dv, h_va_u.nbins, nothing; ndrange = 3)
+        KernelAbstractions.synchronize(CPU())
+        @test h_va_w.counts == h_v2.counts
+        @test h_va_u.counts == h_vu.counts
+
+        # ext/TestParticleBorisPushersExt.jl: custom plain/mass structs, trace_first_crossing!, trace_boris_subcycled!
+        B_2arg_c = (r, t) -> SA[0.0, 0.0, 1.0e-8]
+        E_zero_2 = (r, t) -> SA[0.0, 0.0, 0.0]
+        p_cp = _CustomPlainParam(1.0, E_zero_2, B_2arg_c)
+        p_cm = _CustomMassParam(1.0, 2.0, E_zero_2, B_2arg_c)
+        p_cpr_nc = _CustomPlainRelParam(1.0, E_zero_2, B_2arg_c, 100.0)
+        p_cmr_nc = _CustomMassRelParam(1.0, 2.0, E_zero_2, B_2arg_c, 100.0)
+        u_cp = SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+        @test length(solve(TraceProblem(u_cp, (0.0, 0.2), p_cp), Boris(); dt = 0.05).u) > 1
+        @test length(solve(TraceProblem(u_cp, (0.0, 0.2), p_cm), Boris(); dt = 0.05).u) > 1
+        @test length(solve(TraceProblem{RelativisticOrbit}(u_cp, (0.0, 0.2), p_cpr_nc), Vay(); dt = 0.05).u) > 1
+        @test length(solve(TraceProblem{RelativisticOrbit}(u_cp, (0.0, 0.2), p_cmr_nc), Vay(); dt = 0.05).u) > 1
+
+        det_b = TP.PlaneDetector(SA[-100.0e3, 0.0, 0.0], SA[1.0, 0.0, 0.0])
+        f_b(v) = exp(-sum(abs2, v) / (100.0e3)^2)
+        p_vr_plain = _CustomPlainRelParam(
+            TP.Proton.q / TP.Proton.m, E_zero_2, (r, t) -> SA[0.0, 0.0, 1.0e-9], 1.0e5
+        )
+        p_vr_mass = _CustomMassRelParam(
+            TP.Proton.q / TP.Proton.m, TP.Proton.m, E_zero_2, (r, t) -> SA[0.0, 0.0, 1.0e-9], 1.0e5
+        )
+        @test any(
+            >(0),
+            vdf_backward_trace(
+                p_vr_plain, -200.0e3, det_b, f_b;
+                v_range = 200.0e3, dv = 100.0e3, dt = 0.05, tspan = (0.0, -4.0), adaptive = false, alg = Boris()
+            ).f,
+        )
+        @test any(
+            >(0),
+            vdf_backward_trace(
+                p_vr_mass, -200.0e3, det_b, f_b;
+                v_range = 200.0e3, dv = 100.0e3, dt = 0.05, tspan = (0.0, -4.0), adaptive = false, alg = Boris()
+            ).f,
+        )
+
+        # trace_first_crossing! validation, host props adapted to JLBackend, & isoutside on JLBackend
+        p_tf = prepare(; E = zero_E, B = uniform_B, species = Proton)
+        xv_tf = Float64[0.0 0.0 0.0 2.0 0.0 0.0; 0.0 0.0 0.0 1.0 0.0 0.0]
+        out_tf = similar(xv_tf)
+        det_tf = TP.PlaneDetector(SA[1.0, 0.0, 0.0], SA[1.0, 0.0, 0.0])
+        @test_throws ArgumentError TP.trace_first_crossing!(out_tf, xv_tf, p_tf, (0.0, 2.0), 0.0, det_tf)
+        @test_throws DimensionMismatch TP.trace_first_crossing!(zeros(2, 5), zeros(2, 5), p_tf, (0.0, 2.0), 0.1, det_tf)
+        @test_throws DimensionMismatch TP.trace_first_crossing!(zeros(3, 6), xv_tf, p_tf, (0.0, 2.0), 0.1, det_tf)
+        @test_throws DimensionMismatch TP.trace_first_crossing!(out_tf, xv_tf, p_tf, (0.0, 2.0), 0.1, det_tf; props = [ParticleProps(Proton)])
+        @test TP.trace_first_crossing!(zeros(0, 6), zeros(0, 6), p_tf, (0.0, 2.0), 0.1, det_tf) isa Matrix
+
+        props_tf = [ParticleProps(0.0, 1.0), ParticleProps(0.0, 2.0)]
+        box_tf = TP.AbsorbingBox((-0.1, -1.0, -1.0), (1.5, 1.0, 1.0))
+        out_tf_jl = JLArray(zeros(2, 6))
+        TP.trace_first_crossing!(
+            out_tf_jl, JLArray(xv_tf), p_tf, (0.0, 2.0), 0.1, det_tf, Boris();
+            isoutside = box_tf, props = props_tf,
+        )
+        TP.trace_first_crossing!(
+            out_tf, xv_tf, p_tf, (0.0, 2.0), 0.1, det_tf, Boris();
+            isoutside = box_tf, props = props_tf, backend = CPU(),
+        )
+        @test Array(out_tf_jl) ≈ out_tf
+
+        # trace_boris_subcycled! validation, k=1 branch, absorbing break, & host props on JLBackend
+        xv_s = Float64[0.0 0.0 0.0 2.0 0.0 0.0; 0.0 0.0 0.0 1.0 0.0 0.0]
+        out_s = similar(xv_s)
+        @test_throws ArgumentError TP.trace_boris_subcycled!(out_s, xv_s, p_tf, 0.1, 0.0, -1)
+        @test_throws ArgumentError TP.trace_boris_subcycled!(out_s, xv_s, p_tf, 0.1, 0.0, 1; k_max = 0)
+        @test_throws ArgumentError TP.trace_boris_subcycled!(out_s, xv_s, p_tf, 0.1, 0.0, 1; safety = 0.0)
+        @test_throws DimensionMismatch TP.trace_boris_subcycled!(zeros(2, 5), zeros(2, 5), p_tf, 0.1, 0.0, 1)
+        @test_throws DimensionMismatch TP.trace_boris_subcycled!(zeros(3, 6), xv_s, p_tf, 0.1, 0.0, 1)
+        @test_throws DimensionMismatch TP.trace_boris_subcycled!(out_s, xv_s, p_tf, 0.1, 0.0, 1; props = [ParticleProps(Proton)])
+        @test TP.trace_boris_subcycled!(zeros(0, 6), zeros(0, 6), p_tf, 0.1, 0.0, 1) isa Matrix
+
+        ab_sub = TP.AbsorbingBox((-1.0, -1.0, -1.0), (0.5, 1.0, 1.0))
+        out_s_cpu = similar(xv_s)
+        out_s_jl = JLArray(zeros(2, 6))
+        TP.trace_boris_subcycled!(
+            out_s_cpu, xv_s, p_tf, 1.0e-12, 0.0, 5, Boris();
+            boundary = ab_sub, props = props_tf, backend = CPU(),
+        )
+        TP.trace_boris_subcycled!(
+            out_s_jl, JLArray(xv_s), p_tf, 1.0e-12, 0.0, 5, Boris();
+            boundary = ab_sub, props = props_tf,
+        )
+        @test Array(out_s_jl) ≈ out_s_cpu
+        out_abs_cpu = similar(xv_s)
+        out_abs_jl = JLArray(zeros(2, 6))
+        TP.trace_boris_subcycled!(
+            out_abs_cpu, xv_s, p_tf, 0.4, 0.0, 5, Boris();
+            boundary = ab_sub, props = props_tf, backend = CPU(),
+        )
+        TP.trace_boris_subcycled!(
+            out_abs_jl, JLArray(xv_s), p_tf, 0.4, 0.0, 5, Boris();
+            boundary = ab_sub, props = props_tf,
+        )
+        @test Array(out_abs_jl) ≈ out_abs_cpu
+        @test out_abs_cpu[1, 1] > 0.5 && out_abs_cpu[1, 1] < 2.0
+
+        # src/utility/boundaries.jl: OpenBoundary, invalid box/sphere constructors, Absorbing apply_boundary
+        ob = TP.OpenBoundary()
+        @test !TP.is_outside(SA[0.0, 0.0, 0.0], ob)
+        @test TP.apply_boundary(SA[1.0, 2.0, 3.0], SA[4.0, 5.0, 6.0], ob) ===
+            (SA[1.0, 2.0, 3.0], SA[4.0, 5.0, 6.0], false)
+        @test !ob(SA[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], nothing, 0.0)
+        @test_throws ArgumentError TP.PeriodicBox((1.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+        @test_throws ArgumentError TP.ReflectingBox((0.0, 1.0, 0.0), (1.0, 0.0, 1.0))
+        @test_throws ArgumentError TP.AbsorbingBox((0.0, 0.0, 1.0), (1.0, 1.0, 1.0))
+        @test_throws ArgumentError TP.AbsorbingSphere(0.0)
+        ab_cov = TP.AbsorbingBox((0.0, 0.0, 0.0), (1.0, 1.0, 1.0))
+        as_cov = TP.AbsorbingSphere(1.0)
+        @test TP.apply_boundary(SA[0.5, 0.5, 0.5], SA[1.0, 0.0, 0.0], ab_cov)[3] == false
+        @test TP.apply_boundary(SA[1.5, 0.5, 0.5], SA[1.0, 0.0, 0.0], ab_cov)[3] == true
+        @test TP.apply_boundary(SA[0.5, 0.0, 0.0], SA[1.0, 0.0, 0.0], as_cov)[3] == false
+        @test TP.apply_boundary(SA[1.5, 0.0, 0.0], SA[1.0, 0.0, 0.0], as_cov)[3] == true
     end
 end
 

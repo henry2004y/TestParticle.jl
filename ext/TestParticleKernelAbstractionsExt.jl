@@ -29,8 +29,8 @@ _adapt_gc_field(f::ZeroField, ::Backend) = f
 _adapt_gc_field(s::GPUGridSlab, ::CPU) = s
 _adapt_gc_field(s::GPUGridSlab, backend::Backend) = Adapt.adapt(backend, s)
 
+_adapt_gc_field(f::Field, ::CPU) = f
 function _adapt_gc_field(f::Field, backend::Backend)
-    backend isa CPU && return f
     raw = f.field_function
     adapted = raw isa Union{
             FieldInterpolator, FieldInterpolator1D,
@@ -39,6 +39,13 @@ function _adapt_gc_field(f::Field, backend::Backend)
     return Field{TestParticle.is_time_dependent(f), typeof(adapted)}(adapted)
 end
 
+_adapt_gc_field(
+    fi::Union{
+        FieldInterpolator, FieldInterpolator1D,
+        FieldInterpolator2D, SphericalFieldInterpolator,
+    },
+    ::CPU,
+) = fi
 function _adapt_gc_field(
         fi::Union{
             FieldInterpolator, FieldInterpolator1D,
@@ -46,12 +53,11 @@ function _adapt_gc_field(
         },
         backend::Backend
     )
-    backend isa CPU && return fi
     return _to_gpu_grid(fi, backend)
 end
 
+_adapt_gc_field(pf::PerpField, ::CPU) = pf
 function _adapt_gc_field(pf::PerpField, backend::Backend)
-    backend isa CPU && return pf
     E_gpu = _adapt_gc_field(pf.E, backend)
     B_gpu = _adapt_gc_field(pf.B, backend)
     return PerpField{TestParticle.is_time_dependent(pf), typeof(E_gpu), typeof(B_gpu)}(

@@ -127,20 +127,16 @@ end
     has_F = hasproperty(p, :F) && !(p.F isa Union{ZeroField, Nothing})
     has_m = hasproperty(p, :m)
     return if c_val === nothing
-        if has_F && has_m
+        if has_F
             return (; q2m, m = _promote_ad_val(T, p.m), E = p.E, B = p.B, F = p.F)
-        elseif has_F
-            return (; q2m, E = p.E, B = p.B, F = p.F)
         elseif has_m
             return (; q2m, m = _promote_ad_val(T, p.m), E = p.E, B = p.B)
         else
             return (; q2m, E = p.E, B = p.B)
         end
     else
-        if has_F && has_m
+        if has_F
             return (; q2m, m = _promote_ad_val(T, p.m), E = p.E, B = p.B, F = p.F, c = c_val)
-        elseif has_F
-            return (; q2m, E = p.E, B = p.B, F = p.F, c = c_val)
         elseif has_m
             return (; q2m, m = _promote_ad_val(T, p.m), E = p.E, B = p.B, c = c_val)
         else
