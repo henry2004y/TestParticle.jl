@@ -8,7 +8,8 @@ import TestParticle: TraceProblem, FullOrbit, RelativisticOrbit, AdaptiveHybrid,
     AbstractField, Field, ZeroField, PerpField, FieldInterpolator, FieldInterpolator1D,
     FieldInterpolator2D, SphericalFieldInterpolator, GPUGridSlab,
     AbstractBoundary, OpenBoundary, AbsorbingShell, apply_boundary,
-    ExitFate, FATE_ACTIVE, FATE_OUTSIDE, FATE_THERMALIZED, _apply_boundary_fate,
+    ExitFate, FATE_ACTIVE, FATE_OUTSIDE, FATE_THERMALIZED, FATE_MAX_SUBSTEPS,
+    _apply_boundary_fate,
     _to_gpu_grid, _project_perp, _eval_E_with_B,
     get_x, get_magnetic_properties, _promote_p, _promote_ad_type, _promote_ad_val,
     _gc_to_full, _gc_state_at_switch, _gc_switch_state_checked,
@@ -1767,6 +1768,9 @@ end
                 "got $(typeof(od.alg))."
         )
     )
+    value(dt) > 0 || throw(
+        ArgumentError("OpticalDepthBoris requires positive time step `dt`; got $dt.")
+    )
     return _check_collisional_args(od.alg, p, collisions, dt, has_props, needs_m)
 end
 
@@ -1802,6 +1806,9 @@ struct _AtomicRadialDepositionRecorder{H <: RadialDepositionHistogram} <:
     AbstractCollisionRecorder
     hist::H
 end
+
+Adapt.adapt_structure(to, rec::_AtomicRadialDepositionRecorder) =
+    _AtomicRadialDepositionRecorder(Adapt.adapt(to, rec.hist))
 
 @inline function TestParticle._record_event!(
         rec::_AtomicRadialDepositionRecorder, t, r::SVector{3}, v_before::SVector{3},
@@ -1934,6 +1941,28 @@ end
     return isave, t_out, y_out
 end
 
+@inline function _check_step_termination!(
+        traj, tsave, plan, isave::Int, t_prev::T_sol, y_cur::SVector{6, T_sol},
+        t_cur::T_sol, y_next::SVector{6, T_sol}, step_fate::ExitFate,
+        isoutside::F, p_sol, save_end::Bool, save_everystep::Bool,
+    ) where {T_sol, F}
+    if step_fate != FATE_ACTIVE
+        if step_fate == FATE_THERMALIZED
+            if isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN && isoutside(y_next, p_sol, t_cur)
+                return true, FATE_OUTSIDE, isave, t_prev, y_cur
+            end
+            isave, t_prev, y_cur = _coll_save!(
+                traj, tsave, plan, isave, t_prev, y_cur, t_cur, y_next,
+                save_everystep && save_end
+            )
+        end
+        return true, step_fate, isave, t_prev, y_cur
+    elseif isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN && isoutside(y_next, p_sol, t_cur)
+        return true, FATE_OUTSIDE, isave, t_prev, y_cur
+    end
+    return false, FATE_ACTIVE, isave, t_prev, y_cur
+end
+
 @inline function _solve_boris_collisional_loop!(
         traj, tsave, plan, isave::Int,
         r::SVector{3, T_sol}, v::SVector{3, T_sol}, fields, p_sol,
@@ -1954,12 +1983,12 @@ end
             alg, collisions, boundary, coll_rng, state, has_states, recorder, v2_min
         )
         y_next = vcat(r_next, v_next)
-        if step_fate != FATE_ACTIVE
-            final_fate = step_fate
-            retcode = ReturnCode.Terminated
-            break
-        elseif isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN && isoutside(y_next, p_sol, t_cur)
-            final_fate = FATE_OUTSIDE
+        terminated, term_fate, isave, t_prev, y_cur = _check_step_termination!(
+            traj, tsave, plan, isave, t_prev, y_cur, t_cur, y_next, step_fate,
+            isoutside, p_sol, save_end, save_everystep
+        )
+        if terminated
+            final_fate = term_fate
             retcode = ReturnCode.Terminated
             break
         end
@@ -1978,11 +2007,12 @@ end
             alg, collisions, boundary, coll_rng, state, has_states, recorder, v2_min
         )
         y_next = vcat(r_next, v_next)
-        if step_fate != FATE_ACTIVE
-            final_fate = step_fate
-            retcode = ReturnCode.Terminated
-        elseif isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN && isoutside(y_next, p_sol, t1)
-            final_fate = FATE_OUTSIDE
+        terminated, term_fate, isave, t_prev, y_cur = _check_step_termination!(
+            traj, tsave, plan, isave, t_prev, y_cur, t1, y_next, step_fate,
+            isoutside, p_sol, save_end, save_everystep
+        )
+        if terminated
+            final_fate = term_fate
             retcode = ReturnCode.Terminated
         else
             isave, t_prev, y_cur = _coll_save!(
@@ -2008,8 +2038,7 @@ end
     retcode = ReturnCode.Success
     final_fate = FATE_ACTIVE
     span_val = abs(value(t1) - value(t0))
-    time_scale = max(abs(value(t0)), abs(value(t1)), span_val)
-    tol = T_sol(100) * eps(T_sol) * T_sol(time_scale)
+    tol = T_sol(100) * eps(T_sol) * T_sol(span_val)
     dt_user_T = dt_user === nothing ? T_sol(Inf) : T_sol(dt_user)
 
     for _ in 1:maxiters
@@ -2019,24 +2048,25 @@ end
         dt_step = _optical_depth_dt(
             r, v, fields, p_sol, t_prev, collisions, state, has_states, od, dt_cap
         )
-        is_final = (t1 - (t_prev + dt_step)) <= tol
+        t_try = t_prev + dt_step
+        is_final = (t1 - t_try) <= tol || t_try == t_prev
         if is_final
             dt_step = dt_rem
             t_cur = t1
         else
-            t_cur = t_prev + dt_step
+            t_cur = t_try
         end
         r_next, v_next, fields_next, coll_rng, _, state, step_fate = _em_baoab_step(
             r, v, fields, p_sol, dt_step, t_prev, t_cur,
             od.alg, collisions, boundary, coll_rng, state, has_states, recorder, v2_min
         )
         y_next = vcat(r_next, v_next)
-        if step_fate != FATE_ACTIVE
-            final_fate = step_fate
-            retcode = ReturnCode.Terminated
-            break
-        elseif isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN && isoutside(y_next, p_sol, t_cur)
-            final_fate = FATE_OUTSIDE
+        terminated, term_fate, isave, t_prev, y_cur = _check_step_termination!(
+            traj, tsave, plan, isave, t_prev, y_cur, t_cur, y_next, step_fate,
+            isoutside, p_sol, save_end, save_everystep
+        )
+        if terminated
+            final_fate = term_fate
             retcode = ReturnCode.Terminated
             break
         end
@@ -2220,13 +2250,20 @@ function solve(
             "OpticalDepthBoris requires forward integration `tspan[2] >= tspan[1]`."
         )
     )
-    dt_check = dt === nothing ? max(value(prob.tspan[2] - prob.tspan[1]), 1.0) : dt
-    _check_collisional_args(od, prob.p, collisions, dt_check, false, E_min !== nothing)
+    od.alg isa AbstractBoris || throw(
+        ArgumentError(
+            "OpticalDepthBoris inner `alg` must be an `AbstractBoris`; " *
+                "got $(typeof(od.alg))."
+        )
+    )
+    _check_boris_problem(prob, od.alg)
     prob isa RelFOProblem && throw(
         ArgumentError(
             "OpticalDepthBoris stepping does not yet support `RelativisticOrbit`."
         )
     )
+    dt_check = dt === nothing ? 1.0 : dt
+    _check_collisional_args(od, prob.p, collisions, dt_check, false, E_min !== nothing)
 
     T_sol, p_sol, t0, t1, prob_sol, plan, tsave, traj, r, v, y_cur, t_prev, coll_rng,
         fields, v2_min = _init_collisional_solve(
@@ -2283,24 +2320,32 @@ end
     ) where {T, HasStates}
     t_sub = t_cur
     rem = dt
+    tol = T(100) * eps(T) * dt
     ncoll_sub = Int32(0)
     fate = FATE_ACTIVE
-    for sub in 1:od.max_substeps
-        is_last = sub == od.max_substeps
-        dt_sub = is_last ? rem : _optical_depth_dt(
-                r, v, fields, p_i, t_sub, collisions, state, has_states, od, rem
-            )
-        hit_end = is_last || dt_sub >= rem
-        t_sub_next = hit_end ? t_next : (t_sub + dt_sub)
+    completed = false
+    for _ in 1:od.max_substeps
+        dt_sub = _optical_depth_dt(
+            r, v, fields, p_i, t_sub, collisions, state, has_states, od, rem
+        )
+        t_try = t_sub + dt_sub
+        hit_end = (t_next - t_try) <= tol || t_try == t_sub
+        t_sub_next = hit_end ? t_next : t_try
         dt_actual = t_sub_next - t_sub
         r, v, fields, rng, ncoll, state, fate = _em_baoab_step(
             r, v, fields, p_i, dt_actual, t_sub, t_sub_next,
             od.alg, collisions, boundary, rng, state, has_states, recorder, v2_min
         )
         ncoll_sub += ncoll
-        (fate != FATE_ACTIVE || hit_end) && break
+        if fate != FATE_ACTIVE || hit_end
+            completed = true
+            break
+        end
         rem = t_next - t_sub_next
         t_sub = t_sub_next
+    end
+    if !completed && fate == FATE_ACTIVE
+        fate = FATE_MAX_SUBSTEPS
     end
     return r, v, fields, rng, ncoll_sub, state, fate
 end

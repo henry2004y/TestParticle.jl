@@ -174,7 +174,7 @@ function RadialDepositionHistogram(
     )
     length(center) == 3 ||
         throw(ArgumentError("RadialDepositionHistogram requires a 3-element `center`."))
-    TF = promote_type(T, float(typeof(r_min)), float(typeof(r_max)), float(eltype(center)))
+    TF = T
     c_s = SVector{3, TF}(center[1], center[2], center[3])
     r0 = TF(r_min)
     r1 = TF(r_max)

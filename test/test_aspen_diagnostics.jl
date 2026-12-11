@@ -16,6 +16,14 @@ using SciMLBase: ReturnCode
 using LinearAlgebra: norm
 using ..test_common: zero_E
 
+struct _CustomAbsorbX <: TP.AbstractBoundary
+    xmax::Float64
+end
+TP.is_outside(r, b::_CustomAbsorbX) = r[1] > b.xmax
+TP.apply_boundary(r::SVector{3}, v::SVector{3}, b::_CustomAbsorbX) = (r, v, TP.is_outside(r, b))
+
+struct _DummyChannel <: TP.AbstractMCCChannel end
+
 @testset "ASPEN Diagnostics and Optical-Depth Stepping" begin
     @testset "isbits invariants and public docstrings" begin
         let
@@ -104,6 +112,7 @@ using ..test_common: zero_E
             )
             @test sol_th.retcode == ReturnCode.Terminated
             @test fate_ref[] == TP.FATE_THERMALIZED
+            @test 0.5 * sum(abs2, sol_th.u[end][4:6]) <= 3.0
 
             # E_min validation & error checks
             @test_throws ArgumentError solve(
@@ -422,6 +431,199 @@ using ..test_common: zero_E
             finally
                 JLArrays.allowscalar(true)
             end
+        end
+    end
+
+    @testset "Review fixes & additional coverage" begin
+        let
+            ext = Base.get_extension(TP, :TestParticleBorisPushersExt)
+            p = prepare(; E = zero_E, B = (r, t) -> SA[0.0, 0.0, 0.0], q = 1.0, m = 1.0)
+
+            # 1. _AtomicRadialDepositionRecorder Adapt, record across all reaction kinds, sync back
+            h_at = TP.RadialDepositionHistogram(4, 0.0, 4.0)
+            ar = ext._AtomicRadialDepositionRecorder(h_at)
+            ar_jl = Adapt.adapt(JLBackend(), ar)
+            @test ar_jl isa ext._AtomicRadialDepositionRecorder{<:TP.RadialDepositionHistogram{Float64, <:JLArray}}
+            @test !ext._supports_ka_atomic(CPU())
+            for kind in (
+                    TP.REACTION_ELASTIC, TP.REACTION_IONIZATION, TP.REACTION_EXCITATION,
+                    TP.REACTION_CAPTURE, TP.REACTION_STRIPPING,
+                )
+                TP._record_event!(
+                    ar, 0.0, SA[1.5, 0.0, 0.0], SA[2.0, 0.0, 0.0], SA[1.0, 0.0, 0.0],
+                    1.0, 0.25, kind, Int16(1), Int16(1), Int8(1), Int8(1)
+                )
+            end
+            # Out-of-range bin is safely ignored
+            TP._record_event!(
+                ar, 0.0, SA[10.0, 0.0, 0.0], SA[2.0, 0.0, 0.0], SA[1.0, 0.0, 0.0],
+                1.0, 0.0, TP.REACTION_IONIZATION, Int16(1), Int16(1), Int8(1), Int8(1)
+            )
+            h_host = TP.RadialDepositionHistogram(4, 0.0, 4.0)
+            ext._sync_recorder_from_backend!(h_host, ar)
+            @test h_host.counts[2] == 5 &&
+                h_host.ionization_counts[2] == 1 &&
+                h_host.excitation_counts[2] == 1 &&
+                h_host.capture_counts[2] == 1 &&
+                h_host.stripping_counts[2] == 1
+
+            # 2. Thermalized endpoint saving across Boris (main, remainder, save_end=false) & OpticalDepthBoris
+            bg_hi = TP.BackgroundNeutral(1.0e5, 50.0, 0.0; kB = 1.0)
+            mcc_hi = TP.MCCCollision(bg_hi, TP.ExcitationCollision(TP.ConstantCrossSection(1.0), 3.0))
+            rec_th = TP.RadialDepositionHistogram(8, 0.0, 50.0)
+            fate_th = Ref(TP.FATE_ACTIVE)
+            sol_th_end = solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 4.0, 0.0, 0.0], (0.0, 5.0), p), Boris();
+                dt = 0.05, collisions = mcc_hi, E_min = 3.0, seed = 7,
+                save_everystep = false, save_end = true, recorder = rec_th, fate = fate_th
+            )
+            E0_th = 0.5 * 4.0^2
+            E_end_th = 0.5 * sum(abs2, sol_th_end.u[end][4:6])
+            @test fate_th[] == TP.FATE_THERMALIZED && E_end_th <= 3.0
+            @test E0_th - E_end_th ≈ sum(rec_th.energy_loss) rtol = 1.0e-12
+
+            sol_th_noend = solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 4.0, 0.0, 0.0], (0.0, 5.0), p), Boris();
+                dt = 0.05, collisions = mcc_hi, E_min = 3.0, seed = 7,
+                save_everystep = false, save_end = false, fate = fate_th
+            )
+            @test length(sol_th_noend.u) == 1
+
+            # Remainder branch thermalization (n_full = 0, dt_rem = 0.03)
+            sol_th_rem = solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 3.0, 0.0, 0.0], (0.0, 0.03), p), Boris();
+                dt = 0.1, collisions = mcc_hi, E_min = 3.0, seed = 2, fate = fate_th
+            )
+            @test fate_th[] == TP.FATE_THERMALIZED && 0.5 * sum(abs2, sol_th_rem.u[end][4:6]) <= 3.0
+
+            # OpticalDepthBoris thermalization & initial_state = 0 + save_everystep = false
+            rec_od_th = TP.RadialDepositionHistogram(8, 0.0, 50.0)
+            sol_od_th = solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 4.0, 0.0, 0.0], (0.0, 5.0), p),
+                TP.OpticalDepthBoris(Boris(); safety = 0.05, max_optical_depth = 0.1);
+                collisions = mcc_hi, E_min = 3.0, seed = 7, initial_state = 0,
+                save_everystep = false, recorder = rec_od_th, fate = fate_th
+            )
+            @test fate_th[] == TP.FATE_THERMALIZED
+            @test E0_th - 0.5 * sum(abs2, sol_od_th.u[end][4:6]) ≈ sum(rec_od_th.energy_loss) rtol = 1.0e-12
+
+            # 3. Large absolute time origin tspan = (1e15, 1e15 + 1.0) in OpticalDepthBoris
+            sol_bigt = solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 2.0, 0.0, 0.0], (1.0e15, 1.0e15 + 1.0), p),
+                TP.OpticalDepthBoris(Boris(); dt_max = 0.25)
+            )
+            @test sol_bigt.retcode == ReturnCode.Success
+            @test sol_bigt.t[end] == 1.0e15 + 1.0
+            @test sol_bigt.u[end][1] ≈ 2.0 rtol = 1.0e-6
+
+            # 4. Unsupported custom RHS / validation guards in solve(..., OpticalDepthBoris)
+            prob_custom = TraceProblem(
+                (u, p, t) -> u, SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 1.0), p
+            )
+            @test_throws ArgumentError solve(prob_custom, TP.OpticalDepthBoris())
+            @test_throws ArgumentError solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 1.0), p),
+                TP.OpticalDepthBoris(Boris()); callback = DiscreteCallback((u, t, i) -> false, i -> nothing)
+            )
+            @test_throws ArgumentError solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 1.0), p),
+                TP.OpticalDepthBoris(Boris()); maxiters = 0
+            )
+            @test_throws ArgumentError solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (1.0, 0.0), p),
+                TP.OpticalDepthBoris(Boris())
+            )
+            @test_throws ArgumentError solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 1.0), p),
+                TP.OpticalDepthBoris(:not_boris)
+            )
+            @test_throws ArgumentError solve(
+                TraceProblem{RelativisticOrbit}(
+                    SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 1.0), (; p..., c = 10.0)
+                ),
+                TP.OpticalDepthBoris(Boris())
+            )
+
+            # 5. Substep budget exhaustion returns FATE_MAX_SUBSTEPS without unbounded final step
+            od_cap = TP.OpticalDepthBoris(Boris(); dt_max = 0.01, max_substeps = 2)
+            xv_cap = Float64[0.0 0.0 0.0 2.0 0.0 0.0]
+            out_cap = similar(xv_cap)
+            fates_cap = [TP.FATE_ACTIVE]
+            TP.trace_boris_collisional!(
+                out_cap, xv_cap, p, 1.0, 0.0, 1, TP.NoCollision(), od_cap;
+                fates = fates_cap, backend = CPU()
+            )
+            @test fates_cap[1] == TP.FATE_MAX_SUBSTEPS && isapprox(out_cap[1, 1], 0.04; rtol = 1.0e-12)
+            JLArrays.allowscalar(false)
+            try
+                out_cap_jl = JLArray(zeros(1, 6))
+                fates_cap_jl = JLArray([Int8(0)])
+                TP.trace_boris_collisional!(
+                    out_cap_jl, JLArray(xv_cap), p, 1.0, 0.0, 1, TP.NoCollision(), od_cap;
+                    fates = fates_cap_jl, backend = JLBackend()
+                )
+                @test Array(fates_cap_jl)[1] == Int8(TP.FATE_MAX_SUBSTEPS)
+                @test Array(out_cap_jl)[1, 1] ≈ 0.04 rtol = 1.0e-12
+            finally
+                JLArrays.allowscalar(true)
+            end
+
+            # 6. Negative dt rejected for OpticalDepthBoris even with NoCollision()
+            @test_throws ArgumentError solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 1.0), p),
+                TP.OpticalDepthBoris(Boris()); dt = -0.1
+            )
+            @test_throws ArgumentError TP.trace_boris_collisional!(
+                out_cap, xv_cap, p, -0.1, 0.0, 1, TP.NoCollision(), od_cap
+            )
+            @test_throws ArgumentError TP.trace_boris_collisional!(
+                out_cap, xv_cap, p, 0.1, 0.0, 1, TP.NoCollision(), od_cap; E_min = -1.0
+            )
+
+            # 7. RadialDepositionHistogram(T = Float32) keeps Float32 storage even with Float64 defaults
+            h32_def = TP.RadialDepositionHistogram(8, 1.0, 3.0; T = Float32)
+            @test eltype(h32_def.energy_loss) === Float32
+            @test eltype(h32_def.secondary_energy) === Float32
+            @test h32_def.center isa SVector{3, Float32}
+
+            # 8. Custom AbstractBoundary fallback compatibility
+            cbnd = _CustomAbsorbX(1.5)
+            @test TP.boundary_fate(SA[1.0, 0.0, 0.0], cbnd) == TP.FATE_ACTIVE
+            @test TP.boundary_fate(SA[2.0, 0.0, 0.0], cbnd) == TP.FATE_OUTER_BOUNDARY
+            @test TP._apply_boundary_fate(SA[2.0, 0.0, 0.0], SA[1.0, 0.0, 0.0], cbnd)[3] ==
+                TP.FATE_OUTER_BOUNDARY
+            sol_cb = solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 2.0, 0.0, 0.0], (0.0, 5.0), p), Boris();
+                dt = 0.1, boundary = cbnd, fate = fate_th
+            )
+            @test sol_cb.retcode == ReturnCode.Terminated && fate_th[] == TP.FATE_OUTER_BOUNDARY
+
+            # 9. Additional branch coverage on NoRecorder, REACTION_OTHER, ChargeExchange, Coulomb n_b==0/state==0
+            nr = TP.NoRecorder()
+            @test TP._record_event!(
+                nr, 0.0, SA[0.0, 0.0, 0.0], SA[1.0, 0.0, 0.0], SA[1.0, 0.0, 0.0],
+                0.0, 0.0, TP.REACTION_OTHER, Int16(1), Int16(1), Int8(1), Int8(1)
+            ) === nothing
+            @test TP._make_local_recorder(nr) === nr
+            @test TP._merge_recorder!(nr, nr) === nr
+            @test TP._reaction_kind(_DummyChannel()) == TP.REACTION_OTHER
+
+            mcc_cx = TP.MCCCollision(bg_hi, TP.ChargeExchangeCollision(TP.ConstantCrossSection(1.0)))
+            rec_cx = TP.CollisionEventRecorder(Float64)
+            solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 4.0, 0.0, 0.0], (0.0, 0.5), p), Boris();
+                dt = 0.05, collisions = mcc_cx, recorder = rec_cx, seed = 5
+            )
+            @test any(e -> e.kind == TP.REACTION_CHARGE_EXCHANGE, rec_cx.events)
+
+            coul_empty = TP.CoulombCollision(
+                TP.BackgroundPlasma(; q = 1.0, m = 1.0, n = 0.0, T = 0.1, kB = 1.0, eps0 = 1.0)
+            )
+            coul_full = TP.CoulombCollision(
+                TP.BackgroundPlasma(; q = 1.0, m = 1.0, n = 1.0, T = 0.1, kB = 1.0, eps0 = 1.0)
+            )
+            @test TP._estimate_collision_rate(SA[2.0, 0.0, 0.0], SA[0.0, 0.0, 0.0], 0.0, p, coul_full, Int8(0)) == 0.0
+            @test TP._estimate_collision_rate(SA[2.0, 0.0, 0.0], SA[0.0, 0.0, 0.0], 0.0, p, coul_empty, Int8(1)) == 0.0
         end
     end
 
