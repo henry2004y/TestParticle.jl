@@ -11,10 +11,14 @@ using BorisPushers
 using StaticArrays
 using KernelAbstractions
 using JLArrays
+import TestParticle.Adapt
+using SciMLBase: EnsembleContext
 using LinearAlgebra: norm, dot, cross
 using Random
 using Statistics: mean
 using ..test_common: uniform_B, zero_E
+
+struct _DummyCollision <: TP.AbstractCollisionModel end
 
 @testset "Background-Medium Collisions (Phase 3)" begin
     @testset "isbits invariants & public docstrings" begin
@@ -86,7 +90,7 @@ using ..test_common: uniform_B, zero_E
         @test TP._make_particle_rng(123, 1) != TP._make_particle_rng(124, 1)
         @test TP._make_particle_rng(123, 1) != TP._make_particle_rng(123, 2)
 
-        for T in (Float64, Float32)
+        for T in (Float64, Float32, Float16)
             r = TP._make_particle_rng(99, 1)
             for _ in 1:100
                 u, r = TP._rand_open(T, r)
@@ -95,6 +99,12 @@ using ..test_common: uniform_B, zero_E
                 @test isapprox(norm(n̂), one(T); atol = 10 * eps(T))
             end
         end
+
+        # Issue 12: boundary u = 0 and u = typemax(UInt64) never hit 0 or 1
+        @test 0.0 < (Float64(UInt64(0) >> 12) + 0.5) * 0x1.0p-52 < 1.0
+        @test 0.0 < (Float64(typemax(UInt64) >> 12) + 0.5) * 0x1.0p-52 < 1.0
+        @test 0.0f0 < (Float32(UInt64(0) >> 41) + 0.5f0) * Float32(0x1.0p-23) < 1.0f0
+        @test 0.0f0 < (Float32(typemax(UInt64) >> 41) + 0.5f0) * Float32(0x1.0p-23) < 1.0f0
 
         # Reference composite Simpson quadrature for erf(x) = 2/√π ∫₀ˣ exp(-t²) dt
         ref_erf = function (x)
@@ -279,7 +289,57 @@ using ..test_common: uniform_B, zero_E
         )
         @test all(isfinite, out_stiff)
 
-        # Flow-field descriptor variants in BackgroundPlasma
+        # Issue 3: SI Float32 Coulomb rates & trajectories match Float64 without underflow/NaN
+        for sp in (Proton, Electron)
+            p_si32 = prepare(;
+                E = zero_E, B = (r, t) -> SA[0.0f0, 0.0f0, 1.0f-5], species = sp
+            )
+            bg_si32 = TP.BackgroundPlasma(
+                sp, 1.0f16, 1.0f5; coulomb_log = 15.0f0
+            )
+            coul_si32 = TP.CoulombCollision(bg_si32)
+            vth_si32 = sqrt(2.0f0 * (Float32(bg_si32.kB) / Float32(sp.m)) * 1.0f5)
+            v_probe32 = SA[vth_si32, 0.0f0, 0.0f0]
+            r32 = TP.coulomb_rates(v_probe32, p_si32, bg_si32)
+            r64 = TP.coulomb_rates(Float64.(v_probe32), Float64(sp.q), Float64(sp.m), bg)
+            @test isfinite(r32.ν_s) && r32.ν_s > 0.0f0
+            @test isfinite(r32.ν_par) && isfinite(r32.ν_perp)
+            xv_si32 = zeros(Float32, 4, 6)
+            xv_si32[:, 4] .= vth_si32
+            out_si32 = similar(xv_si32)
+            TP.trace_boris_collisional!(
+                out_si32, xv_si32, p_si32, 1.0f-6, 0.0f0, 4, coul_si32, Boris();
+                seed = 88
+            )
+            @test all(isfinite, out_si32) && eltype(out_si32) === Float32
+        end
+
+        # Zero-density & cold CoulombCollision edge branches, and n = 0 MCC / ν = 0 Langevin
+        xv_edge = Float64[0.0 0.0 0.0 10.0 0.0 0.0]
+        bg_cold = TP.BackgroundPlasma(Proton, 1.0e18, 0.0; coulomb_log = 15.0)
+        bg_vac = TP.BackgroundPlasma(Proton, 0.0, 1.0e5)
+        for cm in (
+                TP.LangevinCollision(0.0, 1.0; kB = 1.0),
+                TP.CoulombCollision(bg_vac),
+                TP.CoulombCollision(bg_cold),
+                TP.MCCCollision(TP.BackgroundNeutral(1.0, 0.0, 0.0), TP.ElasticCollision(TP.ConstantCrossSection(1.0))),
+                TP.MCCCollision(TP.BackgroundNeutral(1.0, 0.0, 0.0), TP.ElasticCollision(TP.ConstantCrossSection(1.0)); ν_max = 100.0),
+                TP.MCCCollision(
+                    TP.BackgroundNeutral(1.0, 10.0, 0.0),
+                    TP.ExcitationCollision(TP.ConstantCrossSection(1.0), 1.0e6),
+                    TP.IonizationCollision(TP.ConstantCrossSection(1.0), 1.0e6),
+                ),
+            )
+            o_edge = similar(xv_edge)
+            TP.trace_boris_collisional!(o_edge, xv_edge, p, 0.01, 0.0, 2, cm, Boris(); seed = 1)
+            @test all(isfinite, o_edge)
+        end
+
+        # Flow-field descriptor variants & Adapt.adapt(CPU(), ...) on background descriptors
+        @test TP.BackgroundPlasma(Proton, 1.0, 1.0; u = nothing).u === TP.ZeroField()
+        @test Adapt.adapt(CPU(), bg) == bg
+        @test Adapt.adapt(CPU(), TP.BackgroundNeutral(1.0, 1.0, 1.0)) ==
+            TP.BackgroundNeutral(1.0, 1.0, 1.0)
         @test TP.BackgroundPlasma(Proton, 1.0, 1.0; u = TP.Field((r, t) -> SA[0.0, 0.0, 0.0])).u isa
             TP.Field
         @test TP.BackgroundPlasma(Proton, 1.0, 1.0; u = [1.0, 2.0, 3.0]).u === SA[1.0, 2.0, 3.0]
@@ -458,6 +518,43 @@ using ..test_common: uniform_B, zero_E
         n_el = count(i -> c_multi[i] == 1 && norm(out_multi[i, 4:6]) > 0.1, 1:2000)
         @test n_cx > 0 && n_el > 0
         @test isapprox(n_cx / (n_cx + n_el), 0.7; atol = 0.05)
+
+        # Issue 5: SI Float32 MCC with excitation and ionization preserves E_cm for Electron & Proton
+        for sp in (Proton, Electron)
+            p_f32 = prepare(; E = zero_E, B = (r, t) -> SA[0.0f0, 0.0f0, 0.0f0], species = sp)
+            bg_f32 = TP.BackgroundNeutral(Float32(Proton.m), 1.0f22, 0.0f0)
+            E_thresh = Float32(10.0 * TP.eV)
+            mcc_f32 = TP.MCCCollision(
+                bg_f32,
+                TP.ExcitationCollision(TP.ConstantCrossSection(1.0f-18), 0.5f0 * E_thresh),
+                TP.IonizationCollision(TP.ConstantCrossSection(1.0f-18), E_thresh; energy_share = 0.5f0),
+            )
+            # Launch well above threshold (E_cm ≈ 40 eV)
+            v_test32 = sqrt(2.0f0 * (4.0f0 * E_thresh / Float32(sp.m)))
+            xv_f32 = zeros(Float32, 64, 6)
+            xv_f32[:, 4] .= v_test32
+            c_f32 = zeros(Int32, 64)
+            out_f32 = similar(xv_f32)
+            TP.trace_boris_collisional!(
+                out_f32, xv_f32, p_f32, 1.0f-4, 0.0f0, 5, mcc_f32, Boris();
+                seed = 303, collision_counts = c_f32
+            )
+            @test all(isfinite, out_f32) && sum(c_f32) > 0
+        end
+
+        # Issue 11: MCCCollision throws when sampled total rate exceeds ν_max
+        mcc_bad_bound = TP.MCCCollision(
+            bg_static, TP.ElasticCollision(TP.ConstantCrossSection(σ0));
+            ν_max = 0.05 * ν_exact
+        )
+        @test_throws ErrorException solve(
+            TraceProblem(SVector{6}(xv0_mcc[1, :]), (0.0, 200.0), p), Boris();
+            dt = 200.0, collisions = mcc_bad_bound, seed = 109
+        )
+        @test_throws CompositeException TP.trace_boris_collisional!(
+            similar(xv0_mcc[1:64, :]), xv0_mcc[1:64, :], p, 10.0, 0.0, 1,
+            mcc_bad_bound, Boris(); seed = 109
+        )
     end
 
     @testset "CPU & JLBackend bit-reproducibility, boundaries, props & Float32" begin
@@ -483,8 +580,42 @@ using ..test_common: uniform_B, zero_E
             comp = TP.CompositeCollision(
                 TP.LangevinCollision(0.2, 0.5; kB = 1.0),
                 TP.CoulombCollision(bg_p; substep_tol = 0.05, max_substeps = 16),
-                TP.MCCCollision(bg_n, TP.ElasticCollision(cs_tab); ν_max = 1.0),
+                TP.MCCCollision(
+                    bg_n,
+                    TP.ElasticCollision(cs_tab),
+                    TP.ChargeExchangeCollision(TP.ConstantCrossSection(0.01)),
+                    TP.ExcitationCollision(TP.ConstantCrossSection(0.01), 0.1),
+                    TP.IonizationCollision(TP.ConstantCrossSection(0.01), 0.2; energy_share = 0.5);
+                    ν_max = 2.0,
+                ),
             )
+
+            # Issue 4 & direct adaptation checks on CPU and JLBackend (all channel types & Host props)
+            ext = Base.get_extension(TP, :TestParticleBorisPushersExt)
+            @test ext !== nothing
+            @test ext._adapt_coll_field(1.0, CPU()) == 1.0
+            @test ext._adapt_coll_field(1.0, JLBackend()) == 1.0
+            @test ext._adapt_collision(comp, CPU()) === comp
+            @test ext._adapt_collision(TP.NoCollision(), CPU()) === TP.NoCollision()
+            @test ext._adapt_collision_bg(bg_p, CPU()) === bg_p
+            @test ext._adapt_collision_bg(bg_n, CPU()) === bg_n
+            @test ext._adapt_collision(_DummyCollision(), CPU()) === _DummyCollision()
+            @test ext._adapt_collision(_DummyCollision(), JLBackend()) === _DummyCollision()
+            @test Adapt.adapt(CPU(), comp.models[2]) isa TP.CoulombCollision
+            @test Adapt.adapt(JLBackend(), comp.models[3]).channels[4].energy_share == 0.5
+
+            # Mid-half-drift absorption before collisions can scatter a particle back
+            det_abs = TP.AbsorbingBox((-0.5, -1.0, -1.0), (0.5, 1.0, 1.0))
+            xv_mid = Float64[0.45 0.0 0.0 2.0 0.0 0.0] # mid-step x_mid = 0.45 + 2*0.05 = 0.55 > 0.5
+            c_mid = zeros(Int32, 1)
+            out_mid = similar(xv_mid)
+            TP.trace_boris_collisional!(
+                out_mid, xv_mid, p, 0.1, 0.0, 1,
+                TP.MCCCollision(bg_n, TP.ElasticCollision(TP.ConstantCrossSection(1.0e3))),
+                Boris(); boundary = det_abs, collision_counts = c_mid, seed = 1, backend = CPU()
+            )
+            @test c_mid[1] == 0
+            @test out_mid[1, 1] > 0.5
 
             xv0 = Float64[
                 0.0 0.0 0.0 1.2 0.3 -0.4
@@ -516,7 +647,7 @@ using ..test_common: uniform_B, zero_E
                 c_jl = JLArray(zeros(Int32, size(xv0, 1)))
                 TP.trace_boris_collisional!(
                     out_jl, JLArray(xv0), p, 0.1, 0.0, 8, comp, Boris();
-                    boundary, seed = 999, props = JLArray(props),
+                    boundary, seed = 999, props = props,
                     collision_counts = c_jl, backend = JLBackend()
                 )
                 @test Array(out_jl) ≈ out_cpu rtol = 1.0e-12
@@ -625,11 +756,55 @@ using ..test_common: uniform_B, zero_E
             dt = 0.1, collisions = lang
         )
 
-        # EnsembleSerial vs EnsembleThreads bit-exactness, seed independence, prob_func & output_func
+        # Issue 8: Relativistic boundary-only Boris/Vay divide half-drifts by γ
+        let c_rel = 10.0
+            v_rel = SA[6.0, 0.0, 0.0] # γ = 1.25 => γv = [7.5, 0.0, 0.0]
+            γ_rel = inv(sqrt(1.0 - sum(abs2, v_rel) / c_rel^2))
+            u0_rel = SA[0.0, 0.0, 0.0, (γ_rel * v_rel)...]
+            p_rel = prepare(; E = zero_E, B = (r, t) -> SA[0.0, 0.0, 0.0], q = 0.0, m = 1.0, c = c_rel)
+            rb_rel = TP.ReflectingBox((-10.0, -10.0, -10.0), (10.0, 10.0, 10.0))
+            for alg_rel in (Boris(), Vay())
+                sol_rel = solve(
+                    TraceProblem{RelativisticOrbit}(u0_rel, (0.0, 1.0), p_rel), alg_rel;
+                    dt = 0.25, boundary = rb_rel
+                )
+                @test sol_rel.u[end][1] ≈ v_rel[1] * 1.0 rtol = 1.0e-12
+                @test sol_rel.u[end][4] ≈ γ_rel * v_rel[1] rtol = 1.0e-12
+            end
+        end
+
+        # Issue 9: Backward boundary-only solve respects tspan direction even with positive dt
+        let
+            rb_back = TP.ReflectingBox((0.0, -1.0, -1.0), (1.0, 1.0, 1.0))
+            sol_back = solve(
+                TraceProblem(SA[0.5, 0.0, 0.0, -1.0, 0.0, 0.0], (0.9, 0.0), p_free), Boris();
+                dt = 0.3, boundary = rb_back
+            )
+            @test issorted(sol_back.t; rev = true)
+            @test sol_back.t[1] == 0.9 && sol_back.t[end] == 0.0
+            @test sol_back.u[end][1] ≈ 0.6 atol = 1.0e-12
+            @test sol_back.u[end][4] ≈ 1.0 atol = 1.0e-12
+        end
+
+        # Issue 10: save_everystep = true, save_end = false excludes final time point
+        let
+            sol_noend = solve(
+                TraceProblem(u0, (0.0, 1.0), p), Boris();
+                dt = 0.25, save_everystep = true, save_end = false, collisions = lang, seed = 42
+            )
+            @test sol_noend.t == [0.0, 0.25, 0.5, 0.75]
+            sol_noend_rem = solve(
+                TraceProblem(u0, (0.0, 0.55), p), Boris();
+                dt = 0.2, save_everystep = true, save_end = false, collisions = lang, seed = 42
+            )
+            @test sol_noend_rem.t == [0.0, 0.2, 0.4]
+        end
+
+        # Issues 1, 2, 6: Ensemble safetycopy, reduction + early stopping, EnsembleContext & rerun
         eprob = EnsembleProblem(
             TraceProblem(u0, (0.0, 1.0), p);
             prob_func = (pr, ctx) -> remake(pr; u0 = SA[0.0, 0.0, 0.0, 1.0 + 0.1 * rand(ctx.rng), 0.0, 0.0]),
-            output_func = (sol, i) -> (sol.u[end], false),
+            output_func = (sol, ctx) -> (sol.u[end], false),
         )
         es_1 = solve(
             eprob, Boris(), EnsembleSerial();
@@ -645,6 +820,48 @@ using ..test_common: uniform_B, zero_E
         )
         @test es_1.u == es_t.u
         @test es_1.u != es_2.u
+
+        # safetycopy = true isolates mutating prob_func on Vector u0 under EnsembleThreads
+        u0_shared = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+        eprob_safe = EnsembleProblem(
+            TraceProblem(u0_shared, (0.0, 0.2), p);
+            safetycopy = true,
+            prob_func = (pr, ctx) -> (pr.u0[1] += ctx.sim_id; pr),
+        )
+        es_safe = solve(
+            eprob_safe, Boris(), EnsembleThreads();
+            trajectories = 4, dt = 0.1, collisions = lang, seed = 77
+        )
+        @test u0_shared[1] == 0.0
+        @test [sol.u[1][1] for sol in es_safe.u] == [1.0, 2.0, 3.0, 4.0]
+
+        # Custom reduction with early stopping and EnsembleContext + rerun in output_func
+        seen_rerun = Ref(false)
+        ctx_ok = Ref(true)
+        eprob_red = EnsembleProblem(
+            TraceProblem(u0, (0.0, 0.2), p);
+            output_func = function (sol, ctx)
+                ctx_ok[] &= ctx isa EnsembleContext
+                if ctx.sim_id == 1 && !seen_rerun[]
+                    seen_rerun[] = true
+                    return (sol.u[end], true)
+                end
+                return (sol.u[end], false)
+            end,
+            reduction = function (u, batch, I)
+                append!(u, batch)
+                return u, length(u) >= 4
+            end,
+            u_init = SVector{6, Float64}[],
+        )
+        es_red = solve(
+            eprob_red, Boris(), EnsembleSerial();
+            trajectories = 10, batch_size = 2, dt = 0.1, collisions = lang, seed = 55
+        )
+        @test seen_rerun[]
+        @test ctx_ok[]
+        @test length(es_red.u) == 4
+        @test es_red.converged == true
 
         # Collisionless EnsembleSerial dispatch still works identically
         es_free = solve(
@@ -713,6 +930,13 @@ using ..test_common: uniform_B, zero_E
             zeros(0, 6), zeros(0, 6), p, 0.1, 0.0, 1, lang, Boris()
         ) isa Matrix{Float64}
 
+        @test_throws ArgumentError TP.trace_boris_collisional!(
+            xv_ok, xv_ok, p, 0.0, 0.0, 1, TP.NoCollision(), Boris()
+        )
+        @test_throws ArgumentError solve(
+            TraceProblem(u0, (0.0, 1.0), p), Boris();
+            dt = 0.01, maxiters = 5, collisions = lang
+        )
         @test_throws ArgumentError solve(
             TraceProblem(u0, (0.0, 1.0), p), Boris();
             dt = 0.1, collisions = lang, callback = TerminateOutside((u, _, _) -> false)

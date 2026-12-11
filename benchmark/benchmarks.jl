@@ -507,3 +507,75 @@ let (sols, weights, disk, sphere) = setup_flux_benchmarks()
     SUITE["flux"]["single detector"] = @benchmarkable get_particle_flux($sols, $disk, $weights)
     SUITE["flux"]["multi detector"] = @benchmarkable get_particle_flux($sols, $surfaces, $weights)
 end
+
+# --- Collision Benchmarks ---
+
+SUITE["collisions"] = BenchmarkGroup()
+let
+    p_coll = prepare(;
+        E = (r, t) -> SA[0.0, 0.0, 0.0],
+        B = (r, t) -> SA[0.0, 0.0, 1.0e-5],
+        species = Proton,
+    )
+    u0_coll = SA[0.0, 0.0, 0.0, 1.0e4, 0.0, 5.0e3]
+    tspan_coll = (0.0, 1.0e-3)
+    dt_coll = 2.0e-5
+    prob_coll = TraceProblem(u0_coll, tspan_coll, p_coll)
+
+    bg_plasma = TP.BackgroundPlasma(Proton, 1.0e16, 1.0e5)
+    coll_lang = TP.LangevinCollision(500.0, bg_plasma)
+    coll_coul = TP.CoulombCollision(bg_plasma; substep_tol = 0.05, max_substeps = 32)
+
+    bg_neutral = TP.BackgroundNeutral(Proton.m, 1.0e19, 1.0e4)
+    cs_tab = TP.TabulatedCrossSection(
+        [0.0, 1.0 * TP.eV, 100.0 * TP.eV],
+        [5.0e-19, 3.0e-19, 1.0e-19],
+    )
+    coll_mcc = TP.MCCCollision(
+        bg_neutral,
+        TP.ElasticCollision(cs_tab),
+        TP.ChargeExchangeCollision(TP.ConstantCrossSection(2.0e-19)),
+        TP.ExcitationCollision(TP.ConstantCrossSection(1.0e-19), 2.0 * TP.eV);
+        ν_max = 5.0e5,
+    )
+    coll_comp = TP.CompositeCollision(coll_coul, coll_mcc)
+    pb_coll = TP.PeriodicBox((-1.0, -1.0, -1.0), (1.0, 1.0, 1.0))
+
+    v_probe = SA[1.0e4, 2.0e3, -3.0e3]
+    SUITE["collisions"]["coulomb_rates"] = @benchmarkable TP.coulomb_rates(
+        $v_probe, $p_coll, $bg_plasma
+    )
+    SUITE["collisions"]["EM-BAOAB Langevin (single)"] = @benchmarkable solve(
+        $prob_coll, Boris(); dt = $dt_coll, collisions = $coll_lang, save_everystep = false, seed = 1
+    )
+    SUITE["collisions"]["EM-BAOAB Coulomb (single)"] = @benchmarkable solve(
+        $prob_coll, Boris(); dt = $dt_coll, collisions = $coll_coul, save_everystep = false, seed = 1
+    )
+    SUITE["collisions"]["MCC neutral (single, null-collision)"] = @benchmarkable solve(
+        $prob_coll, Boris(); dt = $dt_coll, collisions = $coll_mcc, save_everystep = false, seed = 1
+    )
+
+    n_batch = 256
+    xv_in = zeros(Float64, n_batch, 6)
+    xv_in[:, 4] .= 1.0e4
+    xv_in[:, 6] .= 5.0e3
+    xv_out = similar(xv_in)
+    counts = zeros(Int32, n_batch)
+
+    SUITE["collisions"]["batch Langevin (CPU, N=256)"] = @benchmarkable TP.trace_boris_collisional!(
+        $xv_out, $xv_in, $p_coll, $dt_coll, 0.0, 50, $coll_lang, Boris();
+        seed = 1, backend = CPU()
+    )
+    SUITE["collisions"]["batch Coulomb (CPU, N=256)"] = @benchmarkable TP.trace_boris_collisional!(
+        $xv_out, $xv_in, $p_coll, $dt_coll, 0.0, 50, $coll_coul, Boris();
+        seed = 1, backend = CPU()
+    )
+    SUITE["collisions"]["batch MCC null-collision (CPU, N=256)"] = @benchmarkable TP.trace_boris_collisional!(
+        $xv_out, $xv_in, $p_coll, $dt_coll, 0.0, 50, $coll_mcc, Boris();
+        seed = 1, collision_counts = $counts, backend = CPU()
+    )
+    SUITE["collisions"]["batch Composite Coulomb+MCC (CPU, N=256)"] = @benchmarkable TP.trace_boris_collisional!(
+        $xv_out, $xv_in, $p_coll, $dt_coll, 0.0, 50, $coll_comp, Boris();
+        boundary = $pb_coll, seed = 1, collision_counts = $counts, backend = CPU()
+    )
+end

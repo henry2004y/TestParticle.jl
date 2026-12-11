@@ -336,67 +336,8 @@ function solve(
     end
 end
 
-function __solve(
-        eprob::EnsembleProblem{<:TraceProblem}, alg::AbstractBoris,
-        ensemblealg::Union{EnsembleSerial, EnsembleThreads};
-        trajectories::Int = 1,
-        collisions::AbstractCollisionModel = NoCollision(),
-        boundary::AbstractBoundary = OpenBoundary(),
-        seed::Union{Nothing, Integer} = nothing,
-        rng = nothing,
-        kwargs...
-    )
-    if collisions isa NoCollision && boundary isa OpenBoundary
-        return invoke(
-            __solve,
-            Tuple{
-                SciMLBase.AbstractEnsembleProblem, AbstractBoris,
-                SciMLBase.BasicEnsembleAlgorithm,
-            },
-            eprob, alg, ensemblealg; trajectories, seed, rng, kwargs...
-        )
-    end
-    trajectories >= 1 ||
-        throw(ArgumentError("trajectories must be >= 1; got $trajectories."))
-    base_prob = eprob.prob
-    _check_boris_problem(base_prob, alg)
-
-    t0_ns = time_ns()
-    sim_seeds = generate_sim_seeds(rng, seed, trajectories)
-    coll_seeds = UInt64[_rng_seed(sim_seeds[i], 0x9e3779b97f4a7c15) for i in 1:trajectories]
-
-    function _run_one(i::Int)
-        s_i = sim_seeds[i]
-        prob_i = if eprob.prob_func === DEFAULT_PROB_FUNC
-            base_prob
-        else
-            ctx = EnsembleContext(i, 1, 0, s_i, Xoshiro(s_i), nothing)
-            eprob.prob_func(base_prob, ctx)
-        end
-        sol_i = solve(
-            prob_i, alg;
-            collisions, boundary, seed = coll_seeds[i], kwargs...
-        )
-        if eprob.output_func === SciMLBase.DEFAULT_OUTPUT_FUNC
-            return sol_i
-        end
-        out, _ = eprob.output_func(sol_i, i)
-        return out
-    end
-
-    sol_1 = _run_one(1)
-    sols = Vector{typeof(sol_1)}(undef, trajectories)
-    sols[1] = sol_1
-    if trajectories > 1
-        ens_chunk = ensemblealg isa EnsembleSerial ? EnsembleSerial() : EnsembleThreads()
-        _foreach_chunk(ens_chunk, trajectories - 1) do irange
-            for k in irange
-                @inbounds sols[k + 1] = _run_one(k + 1)
-            end
-        end
-    end
-    elapsed_time = (time_ns() - t0_ns) * 1.0e-9
-    return EnsembleSolution(sols, elapsed_time, true)
+@static if isdefined(SciMLBase, :supports_solve_rng)
+    SciMLBase.supports_solve_rng(::TraceProblem, ::AbstractBoris) = true
 end
 
 # --- AdaptiveHybrid Solver Implementation ---
@@ -1746,20 +1687,20 @@ _adapt_collision(c::AbstractCollisionModel, backend::Backend) = Adapt.adapt(back
         throw(
             ArgumentError(
                 "$(nameof(typeof(alg))) is adaptive; collisional Boris requires a " *
-                    "fixed-step non-relativistic Boris algorithm."
-            )
-        )
-    end
-    if alg isa RelOnlyBoris
-        throw(
-            ArgumentError(
-                "$(nameof(typeof(alg))) is relativistic-only and does not support " *
-                    "collisional EM-BAOAB stepping."
+                    "fixed-step Boris algorithm."
             )
         )
     end
     _check_boris_force(p)
     if !(collisions isa NoCollision)
+        if alg isa RelOnlyBoris
+            throw(
+                ArgumentError(
+                    "$(nameof(typeof(alg))) is relativistic-only and does not support " *
+                        "collisional EM-BAOAB stepping."
+                )
+            )
+        end
         (has_props || hasproperty(p, :m)) || throw(
             ArgumentError("Collision models require parameter field `m` (particle mass).")
         )
@@ -1779,6 +1720,12 @@ _adapt_collision(c::AbstractCollisionModel, backend::Backend) = Adapt.adapt(back
     return nothing
 end
 
+@inline function _baoab_gamma(u::SVector{3, T}, p) where {T}
+    c_val = hasproperty(p, :c) ? p.c : nothing
+    c_val === nothing && return one(T)
+    return sqrt(one(T) + sum(abs2, u) / T(c_val)^2)
+end
+
 @inline @muladd function _em_baoab_step(
         r::SVector{3, T}, v::SVector{3, T}, fields, p, dt, t, t_next,
         alg::AbstractBoris, collisions::AbstractCollisionModel,
@@ -1787,11 +1734,18 @@ end
     dt_T = T(dt)
     half_dt = T(0.5) * dt_T
     v1 = SVector{3, T}(update_velocity(v, r, half_dt, t, fields, alg))
-    r_mid = r + v1 * half_dt
+    γ1 = _baoab_gamma(v1, p)
+    r_mid_raw = r + (v1 / γ1) * half_dt
+    r_mid, v1_b, absorbed_mid = apply_boundary(r_mid_raw, v1, boundary)
+    if absorbed_mid
+        return SVector{3, T}(r_mid), SVector{3, T}(v1_b), fields, rng, Int32(0), true
+    end
+    r_mid_T = SVector{3, T}(r_mid)
     v2, rng_next, ncoll = _apply_collision(
-        v1, r_mid, t + half_dt, dt_T, p, collisions, rng
+        SVector{3, T}(v1_b), r_mid_T, t + half_dt, dt_T, p, collisions, rng
     )
-    r_raw = r_mid + v2 * half_dt
+    γ2 = _baoab_gamma(v2, p)
+    r_raw = r_mid_T + (v2 / γ2) * half_dt
     r_b, v_b, absorbed = apply_boundary(r_raw, v2, boundary)
     if absorbed
         return SVector{3, T}(r_b), SVector{3, T}(v_b), fields, rng_next, ncoll, true
@@ -1854,7 +1808,8 @@ function _solve_boris_collisional(
     p_sol = _boris_promote_p(prob, T_sol, prob.p)
     t0 = _promote_ad_val(T_sol, prob.tspan[1])
     t1 = _promote_ad_val(T_sol, prob.tspan[2])
-    dt_T = T_sol(step)
+    step_T = T_sol(step)
+    dt_T = t1 == t0 ? abs(step_T) : copysign(step_T, t1 - t0)
 
     prob_sol = remake(
         prob; u0 = SVector{6, T_sol}(prob.u0), tspan = (t0, t1), p = p_sol
@@ -1903,7 +1858,8 @@ function _solve_boris_collisional(
     retcode = ReturnCode.Success
 
     for it in 1:n_full
-        t_cur = (it == n_full && !has_rem) ? t1 : (t0 + it * dt_T)
+        is_final = it == n_full && !has_rem
+        t_cur = is_final ? t1 : (t0 + it * dt_T)
         r_next, v_next, fields_next, coll_rng, _, absorbed = _em_baoab_step(
             r, v, fields, p_sol, dt_T, t_prev, t_cur, alg, collisions, boundary, coll_rng
         )
@@ -1914,7 +1870,8 @@ function _solve_boris_collisional(
             break
         end
         isave, t_prev, y_cur = _coll_save!(
-            traj, tsave, plan, isave, t_prev, y_cur, t_cur, y_next, save_everystep
+            traj, tsave, plan, isave, t_prev, y_cur, t_cur, y_next,
+            save_everystep && (save_end || !is_final)
         )
         r = r_next
         v = v_next
@@ -1931,7 +1888,8 @@ function _solve_boris_collisional(
             retcode = ReturnCode.Terminated
         else
             isave, t_prev, y_cur = _coll_save!(
-                traj, tsave, plan, isave, t_prev, y_cur, t1, y_next, save_everystep
+                traj, tsave, plan, isave, t_prev, y_cur, t1, y_next,
+                save_everystep && save_end
             )
             r = r_next
             v = v_next

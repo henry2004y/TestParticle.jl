@@ -134,7 +134,7 @@ end
     m = _particle_mass(p, T)
     x = ν_loc * T(dt)
     c1 = exp(-x)
-    σ = sqrt((T(c.kB) * T_loc / m) * max(zero(T), -expm1(-T(2) * x)))
+    σ = sqrt(((T(c.kB) / m) * T_loc) * max(zero(T), -expm1(-T(2) * x)))
     ξ, rng_next = _randn3(T, rng)
     v_new = u_loc + c1 * (v - u_loc) + σ * ξ
     return v_new, rng_next, Int32(0)
@@ -168,6 +168,14 @@ function Adapt.adapt_structure(to, c::CoulombCollision)
     return CoulombCollision(Adapt.adapt(to, c.background), c.substep_tol, c.max_substeps)
 end
 
+@inline function _coulomb_gamma(
+        q2m::T, qb::T, eps0::T, n_b::T, lnΛ::T
+    ) where {T <: AbstractFloat}
+    # Form ratios before squaring so SI Float32 charge/mass/permittivity products cannot underflow.
+    r = q2m * (qb / eps0)
+    return (r * r) * (n_b * lnΛ / (T(4) * T(π)))
+end
+
 @inline function _coulomb_substep_coeffs(
         wmag::T, Γ::T, mass_ratio::T, vth::T, T_b::T
     ) where {T <: AbstractFloat}
@@ -175,20 +183,18 @@ end
         if wmag <= zero(T)
             return zero(T), zero(T), zero(T)
         end
-        inv_w3 = inv(wmag * wmag * wmag)
-        ν_s = (one(T) + mass_ratio) * Γ * inv_w3
+        Γ_over_w = Γ / wmag
+        ν_s = (one(T) + mass_ratio) * ((Γ_over_w / wmag) / wmag)
         # Cold background has zero parallel diffusion and pure pitch-angle scattering C_⊥1 = Γ / w.
-        C_perp1 = Γ / wmag
-        return ν_s, zero(T), C_perp1
+        return ν_s, zero(T), Γ_over_w
     end
     x = wmag / vth
     G_over_x, erf_m_G_over_x = _chandrasekhar_coeffs(x)
-    inv_vth = inv(vth)
-    inv_vth3 = inv_vth * inv_vth * inv_vth
-    two_Γ = T(2) * Γ
-    ν_s = (one(T) + mass_ratio) * (two_Γ * inv_vth3) * G_over_x
-    C_par = (two_Γ * inv_vth) * G_over_x
-    C_perp1 = (Γ * inv_vth) * erf_m_G_over_x
+    Γ_over_vth = Γ / vth
+    two_Γ_over_vth = T(2) * Γ_over_vth
+    ν_s = (one(T) + mass_ratio) * ((two_Γ_over_vth / vth) / vth) * G_over_x
+    C_par = two_Γ_over_vth * G_over_x
+    C_perp1 = Γ_over_vth * erf_m_G_over_x
     return ν_s, C_par, C_perp1
 end
 
@@ -222,15 +228,14 @@ function coulomb_rates(
     m_T = T(m)
     mb_T = T(bg.m)
     eps0_T = T(bg.eps0)
-    Γ = (q_T * q_T * qb_T * qb_T * n_b * lnΛ) / (T(4) * T(π) * eps0_T * eps0_T * m_T * m_T)
-    vth = T_b > zero(T) ? sqrt(T(2) * T(bg.kB) * T_b / mb_T) : zero(T)
+    Γ = _coulomb_gamma(q_T / m_T, qb_T, eps0_T, n_b, lnΛ)
+    vth = T_b > zero(T) ? sqrt(T(2) * (T(bg.kB) / mb_T) * T_b) : zero(T)
     ν_s, C_par, C_perp1 = _coulomb_substep_coeffs(wmag, Γ, m_T / mb_T, vth, T_b)
     D_par = T(0.5) * C_par
     D_perp = T(0.5) * C_perp1
     if wmag > zero(T)
-        inv_w2 = inv(wmag * wmag)
-        ν_par = C_par * inv_w2
-        ν_perp = T(2) * C_perp1 * inv_w2
+        ν_par = (C_par / wmag) / wmag
+        ν_perp = ((T(2) * C_perp1) / wmag) / wmag
     else
         ν_par = C_par > zero(T) ? T(Inf) : zero(T)
         ν_perp = C_perp1 > zero(T) ? T(Inf) : zero(T)
@@ -255,7 +260,7 @@ end
     n_b <= zero(T) && return v, rng, Int32(0)
 
     m = _particle_mass(p, T)
-    q = _particle_charge(p, m)
+    q2m = T(p.q2m)
     T_b = max(zero(T), T(_eval_scalar(bg.T, r, t)))
     u_b = SVector{3, T}(_eval_vec(bg.u, r, t))
     lnΛ = T(_eval_scalar(bg.coulomb_log, r, t))
@@ -263,9 +268,9 @@ end
     qb = T(bg.q)
     mb = T(bg.m)
     eps0 = T(bg.eps0)
-    Γ = (q * q * qb * qb * n_b * lnΛ) / (T(4) * T(π) * eps0 * eps0 * m * m)
+    Γ = _coulomb_gamma(q2m, qb, eps0, n_b, lnΛ)
     mass_ratio = m / mb
-    vth = T_b > zero(T) ? sqrt(T(2) * T(bg.kB) * T_b / mb) : zero(T)
+    vth = T_b > zero(T) ? sqrt(T(2) * (T(bg.kB) / mb) * T_b) : zero(T)
 
     w = v - u_b
     wmag0 = hypot(w[1], w[2], w[3])
@@ -519,7 +524,7 @@ function IonizationCollision(sigma, E_ion::Real; energy_share::Real = 0.5)
 end
 
 Adapt.adapt_structure(to, ch::IonizationCollision) =
-    IonizationCollision(Adapt.adapt(to, ch.sigma), ch.E_ion, ch.energy_share)
+    IonizationCollision(Adapt.adapt(to, ch.sigma), ch.E_ion; energy_share = ch.energy_share)
 
 @inline _channel_sigma(ch::ElasticCollision, E_cm::T) where {T} = max(zero(T), T(ch.sigma(E_cm)))
 @inline _channel_sigma(ch::ChargeExchangeCollision, E_cm::T) where {T} =
@@ -533,13 +538,20 @@ end
     return max(zero(T), T(ch.sigma(E_cm)))
 end
 
+@inline function _reduced_mass(m::T, m_n::T) where {T}
+    # Divide before multiplying to avoid SI mass-product underflow in Float32.
+    return m <= m_n ? m / (one(T) + m / m_n) : m_n / (one(T) + m_n / m)
+end
+
 @inline function _cm_isotropic_scatter(
         v::SVector{3, T}, v_n::SVector{3, T}, m::T, m_n::T, g_new::T, rng::_ParticleRNG
     ) where {T}
     inv_mtot = inv(m + m_n)
-    v_cm = (m * v + m_n * v_n) * inv_mtot
+    f_p = m * inv_mtot
+    f_n = m_n * inv_mtot
+    v_cm = f_p * v + f_n * v_n
     n̂, rng_next = _sample_unit_sphere(T, rng)
-    return v_cm + (m_n * inv_mtot) * g_new * n̂, rng_next
+    return v_cm + (f_n * g_new) * n̂, rng_next
 end
 
 @inline function _scatter_channel(
@@ -561,7 +573,7 @@ end
         g::T, E_cm::T, m::T, m_n::T, μ::T, rng::_ParticleRNG
     ) where {T}
     E_rem = max(zero(T), E_cm - T(ch.ΔE))
-    g_new = sqrt(T(2) * E_rem / μ)
+    g_new = sqrt(T(2) * (E_rem / μ))
     return _cm_isotropic_scatter(v, v_n, m, m_n, g_new, rng)
 end
 
@@ -570,7 +582,7 @@ end
         g::T, E_cm::T, m::T, m_n::T, μ::T, rng::_ParticleRNG
     ) where {T}
     E_rem = max(zero(T), (one(T) - T(ch.energy_share)) * (E_cm - T(ch.E_ion)))
-    g_new = sqrt(T(2) * E_rem / μ)
+    g_new = sqrt(T(2) * (E_rem / μ))
     return _cm_isotropic_scatter(v, v_n, m, m_n, g_new, rng)
 end
 
@@ -583,7 +595,9 @@ or more [`AbstractMCCChannel`](@ref) reactions.
 When `ν_max` [s⁻¹] is supplied, uses Vahedi–Surendra / Skullerud continuous-time Poisson
 thinning (the null-collision method) so particles skip neutral/cross-section evaluations when
 the Poisson wait exceeds `dt` and can experience multiple events in one step without
-saturation bias. When `ν_max = nothing`, evaluates `P = 1 - exp(-ν_tot dt)` directly per step.
+saturation bias. `ν_max` must upper-bound the sampled total rate `∑_k n_n σ_k(E_cm) |v - v_n|`;
+exceeding `ν_max` raises an error. When `ν_max = nothing`, evaluates `P = 1 - exp(-ν_tot dt)`
+directly per step.
 """
 struct MCCCollision{BG <: BackgroundNeutral, CH <: Tuple, NM <: Union{Nothing, AbstractFloat}} <:
     AbstractCollisionModel
@@ -622,7 +636,7 @@ end
     ) where {T}
     T_n <= zero(T) && return u_n, rng
     ξ, rng_next = _randn3(T, rng)
-    return u_n + sqrt(kB * T_n / m_n) * ξ, rng_next
+    return u_n + sqrt((kB / m_n) * T_n) * ξ, rng_next
 end
 
 @inline _mcc_total_rate(::Tuple{}, n_n::T, g::T, E_cm::T) where {T} = zero(T)
@@ -663,7 +677,7 @@ end
     bg = mcc.background
     m = _particle_mass(p, T)
     m_n = T(bg.m)
-    μ = (m * m_n) / (m + m_n)
+    μ = _reduced_mass(m, m_n)
     kB = T(bg.kB)
 
     if mcc.ν_max === nothing
@@ -706,6 +720,10 @@ end
             g = hypot(w[1], w[2], w[3])
             E_cm = T(0.5) * μ * (g * g)
             ν_tot = _mcc_total_rate(mcc.channels, n_n, g, E_cm)
+            ν_tot > ν_max && error(
+                "MCCCollision sampled total collision rate exceeded ν_max; " *
+                    "increase ν_max or use ν_max = nothing."
+            )
             u2, rng = _rand_open(T, rng)
             r_target = u2 * ν_max
             if r_target < ν_tot

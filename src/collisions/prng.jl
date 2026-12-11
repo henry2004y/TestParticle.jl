@@ -29,14 +29,14 @@ end
 
 @inline function _rand_open(::Type{Float64}, rng::_ParticleRNG)
     u, rng_next = _next_u64(rng)
-    # Shift top 53 bits with midpoint +0.5 so result lies strictly in (0, 1).
-    val = (Float64(u >> 11) + 0.5) * 0x1.0p-53
+    # Retain 52 bits with +0.5f64 midpoint so all outcomes remain strictly in (0, 1).
+    val = (Float64(u >> 12) + 0.5) * 0x1.0p-52
     return val, rng_next
 end
 
 @inline function _rand_open(::Type{Float32}, rng::_ParticleRNG)
     u, rng_next = _next_u64(rng)
-    val = (Float32(u >> 40) + 0.5f0) * Float32(0x1.0p-24)
+    val = (Float32(u >> 41) + 0.5f0) * Float32(0x1.0p-23)
     return val, rng_next
 end
 
