@@ -539,6 +539,190 @@ using ..test_common: zero_E
         end
     end
 
+    @testset "Review fixes: fixed-charge initial states, Coulomb scaling, & null-collision re-dispatch" begin
+        let
+            # 1. `solve` honors `initial_state != 1` with NoCollision() and fixed-charge MCCCollision
+            p = prepare(; E = zero_E, B = (r, t) -> SA[0.0, 0.0, 1.0], q = 1.0, m = 1.0)
+            p_2q = prepare(; E = zero_E, B = (r, t) -> SA[0.0, 0.0, 1.0], q = 2.0, m = 1.0)
+            u0 = SA[0.0, 0.0, 0.0, 2.0, 0.0, 0.0]
+            prob = TraceProblem(u0, (0.0, 1.0), p)
+            prob_2q = TraceProblem(u0, (0.0, 1.0), p_2q)
+
+            sol_nocoll_0 = solve(prob, Boris(); dt = 0.05, initial_state = 0)
+            @test sol_nocoll_0.u[end] ≈ SA[2.0, 0.0, 0.0, 2.0, 0.0, 0.0] atol = 1.0e-12
+            sol_nocoll_2 = solve(prob, Boris(); dt = 0.05, initial_state = 2)
+            sol_2q_1 = solve(prob_2q, Boris(); dt = 0.05, initial_state = 1)
+            @test sol_nocoll_2.u[end] ≈ sol_2q_1.u[end] rtol = 1.0e-12
+
+            # Fixed-charge elastic MCC with `initial_state = 0` stays straight; `initial_state = 2` matches `2q`
+            bg_zero = TP.BackgroundNeutral(1.0, 0.0, 0.0; kB = 1.0)
+            mcc_el = TP.MCCCollision(bg_zero, TP.ElasticCollision(TP.ConstantCrossSection(1.0)))
+            sol_mcc_0 = solve(prob, Boris(); dt = 0.05, collisions = mcc_el, initial_state = 0, seed = 11)
+            @test sol_mcc_0.u[end] ≈ SA[2.0, 0.0, 0.0, 2.0, 0.0, 0.0] atol = 1.0e-12
+            sol_mcc_2 = solve(prob, Boris(); dt = 0.05, collisions = mcc_el, initial_state = 2, seed = 11)
+            sol_mcc_2q = solve(prob_2q, Boris(); dt = 0.05, collisions = mcc_el, initial_state = 1, seed = 11)
+            sol_mcc_1 = solve(prob, Boris(); dt = 0.05, collisions = mcc_el, initial_state = 1, seed = 11)
+            @test sol_mcc_2.u[end] ≈ sol_mcc_2q.u[end] rtol = 1.0e-12
+            @test sol_mcc_2.u[end] ≈ sol_2q_1.u[end] rtol = 5.0e-3
+
+            # Remainder timestep check when `initial_state != 1` (covers both collisionless & collisional remainder)
+            prob_rem = TraceProblem(u0, (0.0, 0.23), p)
+            sol_rem_0 = solve(prob_rem, Boris(); dt = 0.1, initial_state = 0)
+            sol_rem_mcc_0 = solve(prob_rem, Boris(); dt = 0.1, collisions = mcc_el, initial_state = 0)
+            @test sol_rem_0.u[end] ≈ SA[0.46, 0.0, 0.0, 2.0, 0.0, 0.0] atol = 1.0e-12
+            @test sol_rem_mcc_0.u[end] ≈ SA[0.46, 0.0, 0.0, 2.0, 0.0, 0.0] atol = 1.0e-12
+
+            # 2. `trace_boris_collisional!` honors `states_in` on NoCollision and fixed-charge MCCCollision (CPU & JLBackend)
+            JLArrays.allowscalar(false)
+            try
+                xv_st = Float64[
+                    0.0 0.0 0.0 2.0 0.0 0.0
+                    0.0 0.0 0.0 2.0 0.0 0.0
+                    0.0 0.0 0.0 2.0 0.0 0.0
+                ]
+                st_in = Int8[0, 1, 2]
+                out_nc_cpu = similar(xv_st)
+                st_nc_cpu = zeros(Int8, 3)
+                TP.trace_boris_collisional!(
+                    out_nc_cpu, xv_st, p, 0.05, 0.0, 20, TP.NoCollision(), Boris();
+                    states_in = st_in, states_out = st_nc_cpu, backend = CPU()
+                )
+                @test out_nc_cpu[1, :] ≈ [2.0, 0.0, 0.0, 2.0, 0.0, 0.0] atol = 1.0e-12
+                @test out_nc_cpu[2, :] ≈ Vector(sol_mcc_1.u[end]) rtol = 1.0e-12
+                @test out_nc_cpu[3, :] ≈ Vector(sol_mcc_2q.u[end]) rtol = 1.0e-12
+                @test st_nc_cpu == st_in
+
+                out_nc_jl = JLArray(zeros(size(xv_st)))
+                st_nc_jl = JLArray(zeros(Int8, 3))
+                TP.trace_boris_collisional!(
+                    out_nc_jl, JLArray(xv_st), p, 0.05, 0.0, 20, TP.NoCollision(), Boris();
+                    states_in = st_in, states_out = st_nc_jl, backend = JLBackend()
+                )
+                @test Array(out_nc_jl) ≈ out_nc_cpu rtol = 1.0e-12
+                @test Array(st_nc_jl) == st_nc_cpu
+
+                out_mcc_cpu = similar(xv_st)
+                TP.trace_boris_collisional!(
+                    out_mcc_cpu, xv_st, p, 0.05, 0.0, 20, mcc_el, Boris();
+                    states_in = st_in, seed = 21, backend = CPU()
+                )
+                @test out_mcc_cpu ≈ out_nc_cpu rtol = 1.0e-12
+            finally
+                JLArrays.allowscalar(true)
+            end
+
+            # 3. `CoulombCollision` scales q2m by charge state (state 0 => 0 drag, state 2 => q2m = 2*p.q2m)
+            bg_coul = TP.BackgroundPlasma(; q = 1.0, m = 1.0, n = 0.5, T = 0.1, coulomb_log = 10.0, kB = 1.0, eps0 = 1.0)
+            coul = TP.CoulombCollision(bg_coul)
+            p_noB = prepare(; E = zero_E, B = (r, t) -> SA[0.0, 0.0, 0.0], q = 1.0, m = 1.0)
+            p_noB_2q = prepare(; E = zero_E, B = (r, t) -> SA[0.0, 0.0, 0.0], q = 2.0, m = 1.0)
+
+            sol_coul_0 = solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 5.0, 0.0, 0.0], (0.0, 1.0), p_noB), Boris();
+                dt = 0.05, collisions = coul, initial_state = 0, seed = 44
+            )
+            @test sol_coul_0.u[end][4:6] == SA[5.0, 0.0, 0.0]
+
+            sol_coul_s2 = solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 5.0, 0.0, 0.0], (0.0, 0.2), p_noB), Boris();
+                dt = 0.05, collisions = coul, initial_state = 2, seed = 44
+            )
+            sol_coul_2q = solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 5.0, 0.0, 0.0], (0.0, 0.2), p_noB_2q), Boris();
+                dt = 0.05, collisions = coul, initial_state = 1, seed = 44
+            )
+            @test sol_coul_s2.u[end] ≈ sol_coul_2q.u[end] rtol = 1.0e-12
+
+            # Verify CompositeCollision inside ChargeStateCollision applies zero Coulomb drag after capture
+            bg_cap = TP.BackgroundNeutral(1000.0, 50.0, 0.0; kB = 1.0)
+            mcc_cap_only = TP.MCCCollision(bg_cap, TP.ElectronCaptureCollision(TP.ConstantCrossSection(1.0), 0.0))
+            comp_cap_coul = TP.CompositeCollision(mcc_cap_only, coul)
+            xv_cc = repeat([0.0 0.0 0.0 10.0 0.0 0.0], 20, 1)
+            out_cc = similar(xv_cc)
+            st_cc = zeros(Int8, 20)
+            TP.trace_boris_collisional!(
+                out_cc, xv_cc, p_noB, 0.05, 0.0, 1,
+                TP.ChargeStateCollision(1 => comp_cap_coul, 0 => TP.NoCollision()),
+                Boris();
+                seed = 77, states_out = st_cc
+            )
+            out_cap_only = similar(xv_cc)
+            TP.trace_boris_collisional!(
+                out_cap_only, xv_cc, p_noB, 0.05, 0.0, 1,
+                TP.ChargeStateCollision(1 => mcc_cap_only, 0 => TP.NoCollision()),
+                Boris();
+                seed = 77
+            )
+            @test all(==(Int8(0)), st_cc)
+            @test out_cc ≈ out_cap_only rtol = 1.0e-12
+            @test all(i -> isapprox(out_cc[i, 4:6], [10.0, 0.0, 0.0]; atol = 1.0e-12), 1:20)
+
+            # 4. `ChargeStateCollision` null-collision intra-step re-dispatch
+            # 4a. Single capture event with ΔE = 1.0 and ν_max >> 1/dt stops immediately upon capture
+            ΔE_cap = 1.0
+            bg_fast = TP.BackgroundNeutral(1.0e6, 5.0, 0.0; kB = 1.0)
+            v0_cap = 5.0
+            E0_cap = 0.5 * 1.0 * v0_cap^2
+            mcc_cap_null = TP.MCCCollision(
+                bg_fast,
+                TP.ElectronCaptureCollision(TP.ConstantCrossSection(1.0), ΔE_cap);
+                ν_max = 100.0
+            )
+            csc_cap_only = TP.ChargeStateCollision(1 => mcc_cap_null, 0 => TP.NoCollision())
+            xv_cnull = repeat([0.0 0.0 0.0 v0_cap 0.0 0.0], 64, 1)
+            out_cnull = similar(xv_cnull)
+            cnt_cnull = zeros(Int32, 64)
+            st_cnull = zeros(Int8, 64)
+            TP.trace_boris_collisional!(
+                out_cnull, xv_cnull, p_noB, 0.5, 0.0, 1, csc_cap_only, Boris();
+                seed = 314, collision_counts = cnt_cnull, states_out = st_cnull
+            )
+            @test all(c -> c <= Int32(1), cnt_cnull)
+            @test all(==(Int8(0)), st_cnull)
+            for i in 1:64
+                E1 = 0.5 * sum(abs2, out_cnull[i, 4:6])
+                @test E0_cap - E1 ≈ ΔE_cap rtol = 1.0e-5
+            end
+
+            # 4b. Single-step (nt = 1) large-dt equilibrium for H+ <-> H0 with ν_max in both MCCCollision & NeutralAtmosphere
+            v_eq = 10.0
+            n_eq = 100.0
+            bg_eq = TP.BackgroundNeutral(1.0e6, n_eq, 0.0; kB = 1.0)
+            σ10 = 0.04
+            σ01 = 0.01
+            mcc_1 = TP.MCCCollision(bg_eq, TP.ElectronCaptureCollision(TP.ConstantCrossSection(σ10), 0.0); ν_max = 60.0)
+            mcc_0 = TP.MCCCollision(bg_eq, TP.ElectronStrippingCollision(TP.ConstantCrossSection(σ01), 1.0e-4); ν_max = 30.0)
+            csc_null_eq = TP.ChargeStateCollision(1 => mcc_1, 0 => mcc_0)
+
+            n_eq_p = 4000
+            xv_eq = repeat([0.0 0.0 0.0 v_eq 0.0 0.0], n_eq_p, 1)
+            out_eq = similar(xv_eq)
+            st_eq = zeros(Int8, n_eq_p)
+            # Single step dt = 1.0 (~40 captures and ~10 strippings per particle if re-dispatched properly)
+            TP.trace_boris_collisional!(
+                out_eq, xv_eq, p_noB, 1.0, 0.0, 1, csc_null_eq, Boris();
+                seed = 808, states_out = st_eq
+            )
+            f_Hp_null = count(==(Int8(1)), st_eq) / n_eq_p
+            @test abs(f_Hp_null - σ01 / (σ10 + σ01)) < 0.03
+
+            # Same check via NeutralAtmosphere null-collision mode + CompositeCollision inside ChargeStateCollision
+            natm_1 = TP.NeutralAtmosphere(mcc_1; ν_max = 60.0)
+            natm_0 = TP.NeutralAtmosphere(mcc_0; ν_max = 30.0)
+            lang_zero = TP.LangevinCollision(0.0, 0.0; kB = 1.0)
+            csc_natm_eq = TP.ChargeStateCollision(
+                1 => TP.CompositeCollision(natm_1, lang_zero),
+                0 => natm_0,
+            )
+            st_natm_eq = zeros(Int8, n_eq_p)
+            TP.trace_boris_collisional!(
+                out_eq, xv_eq, p_noB, 1.0, 0.0, 1, csc_natm_eq, Boris();
+                seed = 808, states_out = st_natm_eq
+            )
+            @test st_natm_eq == st_eq
+        end
+    end
+
     @testset "Collisionless solve zero-regression inference check" begin
         p = prepare(; E = zero_E, B = (r, t) -> SA[0.0, 0.0, 1.0], q = 1.0, m = 1.0)
         prob = TraceProblem(SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 1.0), p)

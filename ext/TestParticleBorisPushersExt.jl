@@ -230,11 +230,20 @@ end
 @inline _is_mutable_boris_u0(callback, ::StaticArray) = Val(false)
 @inline _is_mutable_boris_u0(callback, u0) = Val(true)
 
+@inline function _scale_boris_p(p::NamedTuple, state::Int8)
+    state == Int8(1) && return p
+    q2m_scaled = oftype(p.q2m, state) * p.q2m
+    return hasproperty(p, :q) ?
+        (; p..., q = oftype(p.q, state) * p.q, q2m = q2m_scaled) :
+        (; p..., q2m = q2m_scaled)
+end
+
 function _boris_problem(
-        prob::BorisProblem, ::Type{T} = eltype(prob.u0), ::Val{Mutable} = Val(false)
+        prob::BorisProblem, ::Type{T} = eltype(prob.u0), ::Val{Mutable} = Val(false),
+        initial_state::Int8 = Int8(1)
     ) where {T, Mutable}
     tspan = (_promote_ad_val(T, prob.tspan[1]), _promote_ad_val(T, prob.tspan[2]))
-    p = _boris_promote_p(prob, T, prob.p)
+    p = _scale_boris_p(_boris_promote_p(prob, T, prob.p), initial_state)
     if Mutable
         rhs! = prob isa RelFOProblem ? _boris_rel_rhs! : _boris_rhs!
         return ODEProblem{true, FullSpecialize}(rhs!, Vector{T}(prob.u0), tspan, p)
@@ -311,17 +320,18 @@ function solve(
     end
     _boris_check_limits(prob, step, alg, maxiters)
 
+    init_state = Int8(initial_state)
     if !(collisions isa NoCollision) || !(boundary isa OpenBoundary)
         return _solve_boris_collisional(
             prob, alg, step, saveat, isoutside, callback,
             save_start, save_end, save_everystep, maxiters,
-            rng, seed, collisions, boundary, Int8(initial_state)
+            rng, seed, collisions, boundary, init_state
         )
     end
 
     T_sol = _promote_ad_type(typeof(step), typeof(prob.tspan[1]))
     T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[2]))
-    ode_prob = _boris_problem(prob, T_sol, _is_mutable_boris_u0(callback, prob.u0))
+    ode_prob = _boris_problem(prob, T_sol, _is_mutable_boris_u0(callback, prob.u0), init_state)
     cb_out = _isoutside_callback(isoutside)
     cb = cb_out === nothing ? callback :
         callback === nothing ? cb_out : CallbackSet(cb_out, callback)
@@ -1801,6 +1811,58 @@ end
     return isave, t_out, y_out
 end
 
+@inline function _solve_boris_collisional_loop!(
+        traj, tsave, plan, isave::Int,
+        r::SVector{3, T_sol}, v::SVector{3, T_sol}, fields, p_sol,
+        t0::T_sol, t1::T_sol, dt_T::T_sol, dt_rem,
+        n_full::Int, has_rem::Bool, t_prev::T_sol, y_cur::SVector{6, T_sol},
+        alg::AbstractBoris, collisions::AbstractCollisionModel, boundary::AbstractBoundary,
+        coll_rng, state::Int8, has_states::Val{HasStates},
+        isoutside::F, save_end::Bool, save_everystep::Bool
+    ) where {T_sol, HasStates, F}
+    retcode = ReturnCode.Success
+    for it in 1:n_full
+        is_final = it == n_full && !has_rem
+        t_cur = is_final ? t1 : (t0 + it * dt_T)
+        r_next, v_next, fields_next, coll_rng, _, state, absorbed = _em_baoab_step(
+            r, v, fields, p_sol, dt_T, t_prev, t_cur,
+            alg, collisions, boundary, coll_rng, state, has_states
+        )
+        y_next = vcat(r_next, v_next)
+        if absorbed ||
+                (isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN && isoutside(y_next, p_sol, t_cur))
+            retcode = ReturnCode.Terminated
+            break
+        end
+        isave, t_prev, y_cur = _coll_save!(
+            traj, tsave, plan, isave, t_prev, y_cur, t_cur, y_next,
+            save_everystep && (save_end || !is_final)
+        )
+        r = r_next
+        v = v_next
+        fields = fields_next
+    end
+
+    if retcode == ReturnCode.Success && has_rem
+        r_next, v_next, fields_next, coll_rng, _, state, absorbed = _em_baoab_step(
+            r, v, fields, p_sol, T_sol(dt_rem), t_prev, t1,
+            alg, collisions, boundary, coll_rng, state, has_states
+        )
+        y_next = vcat(r_next, v_next)
+        if absorbed ||
+                (isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN && isoutside(y_next, p_sol, t1))
+            retcode = ReturnCode.Terminated
+        else
+            isave, t_prev, y_cur = _coll_save!(
+                traj, tsave, plan, isave, t_prev, y_cur, t1, y_next,
+                save_everystep && save_end
+            )
+        end
+    end
+
+    return retcode, t_prev, y_cur
+end
+
 function _solve_boris_collisional(
         prob::TraceProblem, alg::AbstractBoris, step, saveat, isoutside::F, callback,
         save_start::Bool, save_end::Bool, save_everystep::Bool, maxiters::Int,
@@ -1881,50 +1943,20 @@ function _solve_boris_collisional(
     end
     coll_rng = _make_particle_rng(seed_u64, 1)
     fields = _node_fields(p_sol, r, t0)
-    has_states = Val(_has_charge_states(typeof(collisions)))
     state = initial_state
     isave = 1
-    retcode = ReturnCode.Success
-
-    for it in 1:n_full
-        is_final = it == n_full && !has_rem
-        t_cur = is_final ? t1 : (t0 + it * dt_T)
-        r_next, v_next, fields_next, coll_rng, _, state, absorbed = _em_baoab_step(
-            r, v, fields, p_sol, dt_T, t_prev, t_cur,
-            alg, collisions, boundary, coll_rng, state, has_states
+    retcode, t_prev, y_cur = if _has_charge_states(typeof(collisions)) || state != Int8(1)
+        _solve_boris_collisional_loop!(
+            traj, tsave, plan, isave, r, v, fields, p_sol, t0, t1, dt_T, dt_rem,
+            n_full, has_rem, t_prev, y_cur, alg, collisions, boundary,
+            coll_rng, state, Val(true), isoutside, save_end, save_everystep
         )
-        y_next = vcat(r_next, v_next)
-        if absorbed ||
-                (isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN && isoutside(y_next, p_sol, t_cur))
-            retcode = ReturnCode.Terminated
-            break
-        end
-        isave, t_prev, y_cur = _coll_save!(
-            traj, tsave, plan, isave, t_prev, y_cur, t_cur, y_next,
-            save_everystep && (save_end || !is_final)
+    else
+        _solve_boris_collisional_loop!(
+            traj, tsave, plan, isave, r, v, fields, p_sol, t0, t1, dt_T, dt_rem,
+            n_full, has_rem, t_prev, y_cur, alg, collisions, boundary,
+            coll_rng, state, Val(false), isoutside, save_end, save_everystep
         )
-        r = r_next
-        v = v_next
-        fields = fields_next
-    end
-
-    if retcode == ReturnCode.Success && has_rem
-        r_next, v_next, fields_next, coll_rng, _, state, absorbed = _em_baoab_step(
-            r, v, fields, p_sol, T_sol(dt_rem), t_prev, t1,
-            alg, collisions, boundary, coll_rng, state, has_states
-        )
-        y_next = vcat(r_next, v_next)
-        if absorbed ||
-                (isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN && isoutside(y_next, p_sol, t1))
-            retcode = ReturnCode.Terminated
-        else
-            isave, t_prev, y_cur = _coll_save!(
-                traj, tsave, plan, isave, t_prev, y_cur, t1, y_next,
-                save_everystep && save_end
-            )
-            r = r_next
-            v = v_next
-        end
     end
 
     if save_end && (isempty(tsave) || tsave[end] != t_prev)
@@ -2050,7 +2082,7 @@ function TestParticle.trace_boris_collisional!(
     n == 0 && return xv_out
 
     seed_u64 = UInt64(mod(Int128(seed), Int128(typemax(UInt64)) + 1))
-    has_states = Val(_has_charge_states(typeof(collisions)))
+    has_states = Val(_has_charge_states(typeof(collisions)) || states_in !== nothing)
 
     if backend isa CPU
         p_eff = _wrap_props(p, props)

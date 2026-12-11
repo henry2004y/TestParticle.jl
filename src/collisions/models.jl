@@ -265,12 +265,13 @@ end
 @inline function _apply_collision_state(
         v::SVector{3, T}, r, t, dt, p, c::CoulombCollision, rng::_ParticleRNG, state::Int8
     ) where {T}
+    state == Int8(0) && return v, rng, Int32(0), state
     bg = c.background
     n_b = T(_eval_scalar(bg.n, r, t))
     n_b <= zero(T) && return v, rng, Int32(0), state
 
     m = _particle_mass(p, T)
-    q2m = T(p.q2m)
+    q2m = T(state) * T(p.q2m)
     T_b = max(zero(T), T(_eval_scalar(bg.T, r, t)))
     u_b = SVector{3, T}(_eval_vec(bg.u, r, t))
     lnΛ = T(_eval_scalar(bg.coulomb_log, r, t))
@@ -847,9 +848,10 @@ end
     )
 end
 
-@inline function _apply_collision_state(
-        v::SVector{3, T}, r, t, dt, p, mcc::MCCCollision, rng::_ParticleRNG, state::Int8
-    ) where {T}
+@inline function _apply_mcc_core(
+        v::SVector{3, T}, r, t, dt, p, mcc::MCCCollision, rng::_ParticleRNG, state::Int8,
+        ::Val{BreakOnChange}
+    ) where {T, BreakOnChange}
     dt_T = T(dt)
     bg = mcc.background
     m = _particle_mass(p, T)
@@ -859,7 +861,7 @@ end
 
     if mcc.ν_max === nothing
         n_n = T(_eval_scalar(bg.n, r, t))
-        n_n <= zero(T) && return v, rng, Int32(0), state
+        n_n <= zero(T) && return v, rng, Int32(0), state, zero(T)
         T_n = max(zero(T), T(_eval_scalar(bg.T, r, t)))
         u_n = SVector{3, T}(_eval_vec(bg.u, r, t))
         v_n, rng = _sample_neutral_velocity(T, u_n, T_n, m_n, kB, rng)
@@ -867,25 +869,25 @@ end
         g = hypot(w[1], w[2], w[3])
         E_cm = T(0.5) * μ * (g * g)
         ν_tot = _mcc_total_rate(mcc.channels, n_n, g, E_cm)
-        ν_tot <= zero(T) && return v, rng, Int32(0), state
+        ν_tot <= zero(T) && return v, rng, Int32(0), state, zero(T)
 
         P_coll = -expm1(-ν_tot * dt_T)
         u, rng = _rand_open(T, rng)
-        u < P_coll || return v, rng, Int32(0), state
+        u < P_coll || return v, rng, Int32(0), state, zero(T)
 
         r_target = (u / P_coll) * ν_tot
         v_new, rng, state_next = _mcc_select_and_scatter(
             mcc.channels, r_target, zero(T), n_n, w, g, E_cm, v, v_n, m, m_n, μ, rng, state
         )
-        return v_new, rng, Int32(1), state_next
+        return v_new, rng, Int32(1), state_next, zero(T)
     else
         ν_max = T(mcc.ν_max)
         u1, rng = _rand_open(T, rng)
         τ = -log(u1) / ν_max
-        τ < dt_T || return v, rng, Int32(0), state
+        τ < dt_T || return v, rng, Int32(0), state, zero(T)
 
         n_n = T(_eval_scalar(bg.n, r, t))
-        n_n <= zero(T) && return v, rng, Int32(0), state
+        n_n <= zero(T) && return v, rng, Int32(0), state, zero(T)
         T_n = max(zero(T), T(_eval_scalar(bg.T, r, t)))
         u_n = SVector{3, T}(_eval_vec(bg.u, r, t))
 
@@ -910,12 +912,24 @@ end
                     v_cur, v_n, m, m_n, μ, rng, state_cur
                 )
                 n_coll += Int32(1)
+                if BreakOnChange && state_cur != state
+                    return v_cur, rng, n_coll, state_cur, dt_T - τ
+                end
             end
             u3, rng = _rand_open(T, rng)
             τ += -log(u3) / ν_max
         end
-        return v_cur, rng, n_coll, state_cur
+        return v_cur, rng, n_coll, state_cur, zero(T)
     end
+end
+
+@inline function _apply_collision_state(
+        v::SVector{3, T}, r, t, dt, p, mcc::MCCCollision, rng::_ParticleRNG, state::Int8
+    ) where {T}
+    v_out, rng_out, n_coll, state_out, _ = _apply_mcc_core(
+        v, r, t, dt, p, mcc, rng, state, Val(false)
+    )
+    return v_out, rng_out, n_coll, state_out
 end
 
 # --- Multi-Species Neutral Atmosphere & Dynamic Charge-State Dispatch ---
@@ -1015,30 +1029,31 @@ end
     )
 end
 
-@inline function _apply_collision_state(
-        v::SVector{3, T}, r, t, dt, p, natm::NeutralAtmosphere, rng::_ParticleRNG, state::Int8
-    ) where {T}
+@inline function _apply_atmo_core(
+        v::SVector{3, T}, r, t, dt, p, natm::NeutralAtmosphere, rng::_ParticleRNG,
+        state::Int8, ::Val{BreakOnChange}
+    ) where {T, BreakOnChange}
     dt_T = T(dt)
     m = _particle_mass(p, T)
     if natm.ν_max === nothing
         sampled, rng1 = _atmo_sample_species(natm.species, r, t, v, m, rng)
         ν_tot = _sum_species_rates(sampled)
-        ν_tot <= zero(T) && return v, rng1, Int32(0), state
+        ν_tot <= zero(T) && return v, rng1, Int32(0), state, zero(T)
 
         P_coll = -expm1(-ν_tot * dt_T)
         u, rng2 = _rand_open(T, rng1)
-        u < P_coll || return v, rng2, Int32(0), state
+        u < P_coll || return v, rng2, Int32(0), state, zero(T)
 
         r_target = (u / P_coll) * ν_tot
         v_new, rng_out, state_next = _atmo_select_and_scatter(
             natm.species, sampled, r_target, zero(T), v, m, rng2, state
         )
-        return v_new, rng_out, Int32(1), state_next
+        return v_new, rng_out, Int32(1), state_next, zero(T)
     else
         ν_max = T(natm.ν_max)
         u1, rng = _rand_open(T, rng)
         τ = -log(u1) / ν_max
-        τ < dt_T || return v, rng, Int32(0), state
+        τ < dt_T || return v, rng, Int32(0), state, zero(T)
 
         v_cur = v
         state_cur = state
@@ -1057,12 +1072,72 @@ end
                     natm.species, sampled, r_target, zero(T), v_cur, m, rng, state_cur
                 )
                 n_coll += Int32(1)
+                if BreakOnChange && state_cur != state
+                    return v_cur, rng, n_coll, state_cur, dt_T - τ
+                end
             end
             u3, rng = _rand_open(T, rng)
             τ += -log(u3) / ν_max
         end
-        return v_cur, rng, n_coll, state_cur
+        return v_cur, rng, n_coll, state_cur, zero(T)
     end
+end
+
+@inline function _apply_collision_state(
+        v::SVector{3, T}, r, t, dt, p, natm::NeutralAtmosphere, rng::_ParticleRNG, state::Int8
+    ) where {T}
+    v_out, rng_out, n_coll, state_out, _ = _apply_atmo_core(
+        v, r, t, dt, p, natm, rng, state, Val(false)
+    )
+    return v_out, rng_out, n_coll, state_out
+end
+
+@inline function _apply_collision_step(
+        v::SVector{3, T}, r, t, dt, p, model::AbstractCollisionModel, rng::_ParticleRNG,
+        state::Int8
+    ) where {T}
+    v_out, rng_out, n_coll, state_out = _apply_collision_state(
+        v, r, t, dt, p, model, rng, state
+    )
+    return v_out, rng_out, n_coll, state_out, zero(T)
+end
+
+@inline function _apply_collision_step(
+        v::SVector{3, T}, r, t, dt, p, mcc::MCCCollision, rng::_ParticleRNG, state::Int8
+    ) where {T}
+    return _apply_mcc_core(v, r, t, dt, p, mcc, rng, state, Val(true))
+end
+
+@inline function _apply_collision_step(
+        v::SVector{3, T}, r, t, dt, p, natm::NeutralAtmosphere, rng::_ParticleRNG, state::Int8
+    ) where {T}
+    return _apply_atmo_core(v, r, t, dt, p, natm, rng, state, Val(true))
+end
+
+@inline function _apply_composite_step(
+        ::Tuple{}, v::SVector{3, T}, r, t, dt, p, rng::_ParticleRNG, ncoll::Int32, state::Int8
+    ) where {T}
+    return v, rng, ncoll, state, zero(T)
+end
+@inline function _apply_composite_step(
+        models::Tuple{M, Vararg}, v::SVector{3, T}, r, t, dt, p, rng::_ParticleRNG,
+        ncoll::Int32, state::Int8
+    ) where {M, T}
+    v1, rng1, c1, state1, dt_rem = _apply_collision_step(
+        v, r, t, dt, p, models[1], rng, state
+    )
+    if state1 != state
+        return v1, rng1, ncoll + c1, state1, dt_rem
+    end
+    return _apply_composite_step(
+        Base.tail(models), v1, r, t, dt, p, rng1, ncoll + c1, state1
+    )
+end
+
+@inline function _apply_collision_step(
+        v::SVector{3, T}, r, t, dt, p, c::CompositeCollision, rng::_ParticleRNG, state::Int8
+    ) where {T}
+    return _apply_composite_step(c.models, v, r, t, dt, p, rng, Int32(0), state)
 end
 
 """
@@ -1071,7 +1146,8 @@ end
 Dispatches between per-state [`AbstractCollisionModel`](@ref) entries based on the
 particle's integer charge-state multiplier `q_state::Int8` (e.g., `Int8(1) => atm_Hp`
 for protons and `Int8(0) => atm_H0` for energetic neutral hydrogen). Unmapped states advance
-free of collisions.
+free of collisions. When using null-collision stepping (`ν_max !== nothing`), state-changing
+events re-dispatch over the remaining step interval `dt - τ` with the new state's model.
 """
 struct ChargeStateCollision{N, M <: Tuple} <: AbstractCollisionModel
     states::NTuple{N, Int8}
@@ -1092,28 +1168,40 @@ function Adapt.adapt_structure(to, cs::ChargeStateCollision)
     return ChargeStateCollision(cs.states, map(m -> Adapt.adapt(to, m), cs.models))
 end
 
-@inline function _apply_charge_state(
-        ::Tuple{}, ::Tuple{}, v, r, t, dt, p, rng::_ParticleRNG, state::Int8
-    )
-    return v, rng, Int32(0), state
+@inline function _apply_charge_state_step(
+        ::Tuple{}, ::Tuple{}, v::SVector{3, T}, r, t, dt, p, rng::_ParticleRNG, state::Int8
+    ) where {T}
+    return v, rng, Int32(0), state, zero(T)
 end
 
-@inline function _apply_charge_state(
+@inline function _apply_charge_state_step(
         states::Tuple{Int8, Vararg}, models::Tuple{M, Vararg},
-        v, r, t, dt, p, rng::_ParticleRNG, state::Int8
-    ) where {M}
+        v::SVector{3, T}, r, t, dt, p, rng::_ParticleRNG, state::Int8
+    ) where {M, T}
     if state == states[1]
-        return _apply_collision_state(v, r, t, dt, p, models[1], rng, state)
+        return _apply_collision_step(v, r, t, dt, p, models[1], rng, state)
     end
-    return _apply_charge_state(
+    return _apply_charge_state_step(
         Base.tail(states), Base.tail(models), v, r, t, dt, p, rng, state
     )
 end
 
 @inline function _apply_collision_state(
-        v, r, t, dt, p, cs::ChargeStateCollision, rng::_ParticleRNG, state::Int8
-    )
-    return _apply_charge_state(cs.states, cs.models, v, r, t, dt, p, rng, state)
+        v::SVector{3, T}, r, t, dt, p, cs::ChargeStateCollision, rng::_ParticleRNG, state::Int8
+    ) where {T}
+    v_cur = v
+    state_cur = state
+    n_tot = Int32(0)
+    dt_rem = T(dt)
+    while dt_rem > zero(T)
+        v_cur, rng, n_step, state_next, dt_next = _apply_charge_state_step(
+            cs.states, cs.models, v_cur, r, t, dt_rem, p, rng, state_cur
+        )
+        n_tot += n_step
+        state_cur = state_next
+        dt_rem = dt_next
+    end
+    return v_cur, rng, n_tot, state_cur
 end
 
 # Compile-time charge-state trait so fixed-charge models incur zero overhead.
