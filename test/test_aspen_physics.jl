@@ -16,7 +16,7 @@ using LinearAlgebra: norm, dot
 using Statistics: mean
 using ..test_common: zero_E
 
-@testset "ASPEN Collision Physics (Phase 3b-1)" begin
+@testset "ASPEN Collision Physics" begin
     @testset "isbits invariants, docstrings, and trait checks" begin
         @test isbitstype(TP.AbsorbingShell{Float64})
         @test isbitstype(TP.IsotropicScattering)
@@ -140,11 +140,13 @@ using ..test_common: zero_E
         r_tmp = rng
         ĝ = w / g
         n_samples = 20_000
+        max_norm_err = 0.0
         for _ in 1:n_samples
             n̂, r_tmp = TP._sample_cm_direction(law_ruth, w, g, 1.0, r_tmp)
-            @test norm(n̂) ≈ 1.0 rtol = 1.0e-12
+            max_norm_err = max(max_norm_err, abs(norm(n̂) - 1.0))
             sum_one_m_cos += 1.0 - dot(n̂, ĝ)
         end
+        @test max_norm_err <= 1.0e-12
         @test isapprox(sum_one_m_cos / n_samples, expected_one_m_cos; rtol = 0.04)
 
         # Callable η(E_cm) and g == 0 fallback
@@ -234,12 +236,14 @@ using ..test_common: zero_E
         E_max = max_frac * E_avail
         expected_opal_mean = (w_opal / (2 * atan(E_max / w_opal))) * log(1 + (E_max / w_opal)^2)
         s_opal = 0.0
+        in_bounds = true
         r_op = rng
         for _ in 1:n_samples
             esec, r_op = TP._sample_secondary_energy(m_opal, 50.0, E_avail, r_op)
-            @test 0.0 <= esec <= E_max
+            in_bounds &= (0.0 <= esec <= E_max)
             s_opal += esec
         end
+        @test in_bounds
         @test isapprox(s_opal / n_samples, expected_opal_mean; rtol = 0.03)
 
         m_tsec = TP.TabulatedSecondaryEnergy([10.0, 20.0], [1.0 2.0; 5.0 6.0])
@@ -539,7 +543,7 @@ using ..test_common: zero_E
         end
     end
 
-    @testset "Review fixes: fixed-charge initial states, Coulomb scaling, & null-collision re-dispatch" begin
+    @testset "Fixed-charge initial states, Coulomb scaling, & null-collision re-dispatch" begin
         let
             # 1. `solve` honors `initial_state != 1` with NoCollision() and fixed-charge MCCCollision
             p = prepare(; E = zero_E, B = (r, t) -> SA[0.0, 0.0, 1.0], q = 1.0, m = 1.0)
@@ -679,10 +683,10 @@ using ..test_common: zero_E
             )
             @test all(c -> c <= Int32(1), cnt_cnull)
             @test all(==(Int8(0)), st_cnull)
-            for i in 1:64
-                E1 = 0.5 * sum(abs2, out_cnull[i, 4:6])
-                @test E0_cap - E1 ≈ ΔE_cap rtol = 1.0e-5
-            end
+            @test all(
+                i -> isapprox(E0_cap - 0.5 * sum(abs2, out_cnull[i, 4:6]), ΔE_cap; rtol = 1.0e-5),
+                1:64,
+            )
 
             # 4b. Single-step (nt = 1) large-dt equilibrium for H+ <-> H0 with ν_max in both MCCCollision & NeutralAtmosphere
             v_eq = 10.0
