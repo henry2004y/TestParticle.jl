@@ -198,14 +198,36 @@ function _terminated_flags(status, n::Int)
     return flags
 end
 
+@inline function _with_particle_props(p::NamedTuple, prop::ParticleProps)
+    q_i = prop.q2m * prop.m
+    if hasproperty(p, :q) && hasproperty(p, :m)
+        return (; p..., q = q_i, q2m = prop.q2m, m = prop.m)
+    elseif hasproperty(p, :m)
+        return (; p..., q2m = prop.q2m, m = prop.m)
+    elseif hasproperty(p, :q)
+        return (; p..., q = q_i, q2m = prop.q2m)
+    else
+        return (; p..., q2m = prop.q2m, m = prop.m)
+    end
+end
+@inline _with_particle_props(p, prop::ParticleProps) =
+    _SingleParticleParams(p, prop.q2m, prop.m)
+
+@inline _particle_solution_prob(prob, p_host, i::Int) = prob
+@inline function _particle_solution_prob(prob, p_host::PerParticleParams, i::Int)
+    prop = @inbounds p_host.props[i]
+    return SciMLBase.remake(prob; p = _with_particle_props(prob.p, prop))
+end
+
 function _unpack_endpoint_solutions!(
         sols, irange, xv_init, xv_cpu_end, saved_times, nout,
-        save_start::Bool, save_end::Bool, prob, alg, ::Type{T};
+        save_start::Bool, save_end::Bool, prob, p_host, alg, ::Type{T};
         status = nothing, t0 = nothing, dt = nothing
     ) where {T}
     n_particles = length(irange)
     _foreach_chunked(n_particles) do local_i
         i = irange[local_i]
+        prob_i = _particle_solution_prob(prob, p_host, i)
         terminated, n_completed, _ = status === nothing ?
             (false, 0, 0) : _term_info(status, nothing, i, nout)
 
@@ -238,7 +260,7 @@ function _unpack_endpoint_solutions!(
         end
         interp = LinearInterpolation(t_vec, traj)
         sols[local_i] = build_solution(
-            prob, alg, t_vec, traj;
+            prob_i, alg, t_vec, traj;
             interp, retcode, stats = nothing
         )
     end
@@ -246,13 +268,14 @@ function _unpack_endpoint_solutions!(
 end
 
 function _unpack_dense_solutions!(
-        sols, irange, saved_data_buf, saved_times, nout, prob, alg, ::Type{T};
+        sols, irange, saved_data_buf, saved_times, nout, prob, p_host, alg, ::Type{T};
         status = nothing, nout_out = nothing, t0 = nothing, dt = nothing,
         save_end::Bool = false
     ) where {T}
     n_particles = length(irange)
     _foreach_chunked(n_particles) do local_i
         i = irange[local_i]
+        prob_i = _particle_solution_prob(prob, p_host, i)
         emitted = nout
         terminated = false
         n_completed = 0
@@ -284,7 +307,7 @@ function _unpack_dense_solutions!(
         end
         interp = LinearInterpolation(t_vec, traj)
         sols[local_i] = build_solution(
-            prob, alg, t_vec, traj;
+            prob_i, alg, t_vec, traj;
             interp, retcode, stats = nothing
         )
     end
@@ -309,6 +332,13 @@ end
     return one(float(typeof(p.q2m)))
 end
 
+@inline _get_force(p) = hasproperty(p, :F) ? p.F : nothing
+@inline function _forces_match(f_i, f_base)
+    f_i === f_base && return true
+    (_is_zero_force(f_i) && _is_zero_force(f_base)) && return true
+    return f_i == f_base
+end
+
 function _init_particles_local!(
         xv_buf::Matrix{T}, props_buf, prob, prob_func, irange, sim_seeds, start_idx::Int
     ) where {T}
@@ -316,6 +346,7 @@ function _init_particles_local!(
     n_local = length(irange)
     base_q2m = prob.p.q2m
     base_m = _default_mass(prob.p)
+    base_F = _get_force(prob.p)
     props_vec = props_buf
     for idx in start_idx:n_local
         i = a + idx - 1
@@ -323,6 +354,13 @@ function _init_particles_local!(
         u0_i = new_prob.u0
         q2m_i = new_prob.p.q2m
         m_i = _default_mass(new_prob.p)
+        F_i = _get_force(new_prob.p)
+        _forces_match(F_i, base_F) || throw(
+            ArgumentError(
+                "prob_func cannot change external force `F` in EnsembleKernel; " *
+                    "set `F` on the base problem instead."
+            )
+        )
         T_next = _promote_ad_type(T, eltype(u0_i))
         T_next = _promote_ad_type(T_next, typeof(q2m_i))
         T_next = _promote_ad_type(T_next, typeof(m_i))
@@ -372,6 +410,7 @@ function _init_particles_chunk!(
     a = first(irange)
     base_q2m = prob.p.q2m
     base_m = _default_mass(prob.p)
+    base_F = _get_force(prob.p)
     props_local = props_init === nothing ? nothing :
         fill(ParticleProps(T(base_q2m), T(base_m)), length(irange))
     for (idx, i) in enumerate(irange)
@@ -379,6 +418,13 @@ function _init_particles_chunk!(
         u0_i = new_prob.u0
         q2m_i = new_prob.p.q2m
         m_i = _default_mass(new_prob.p)
+        F_i = _get_force(new_prob.p)
+        _forces_match(F_i, base_F) || throw(
+            ArgumentError(
+                "prob_func cannot change external force `F` in EnsembleKernel; " *
+                    "set `F` on the base problem instead."
+            )
+        )
         T_next = _promote_ad_type(T, eltype(u0_i))
         T_next = _promote_ad_type(T_next, typeof(q2m_i))
         T_next = _promote_ad_type(T_next, typeof(m_i))
@@ -610,9 +656,10 @@ function _solve_cpu_chunk_unchecked!(
         end
 
         if raw_out === nothing
+            prob_i = _particle_solution_prob(prob, p_host, i)
             interp = LinearInterpolation(saved_times, traj)
             sols[local_i] = build_solution(
-                prob, alg, saved_times, traj;
+                prob_i, alg, saved_times, traj;
                 interp, retcode = ReturnCode.Success, stats = nothing
             )
         end
@@ -707,6 +754,7 @@ function _solve_cpu_chunk_checked!(
         end
 
         if raw_out === nothing
+            prob_i = _particle_solution_prob(prob, p_host, i)
             t_vec = saved_times
             traj_vec = traj
             retcode = ReturnCode.Success
@@ -720,7 +768,7 @@ function _solve_cpu_chunk_checked!(
             end
             interp = LinearInterpolation(t_vec, traj_vec)
             sols[local_i] = build_solution(
-                prob, alg, t_vec, traj_vec; interp, retcode, stats = nothing
+                prob_i, alg, t_vec, traj_vec; interp, retcode, stats = nothing
             )
         end
     end
@@ -814,6 +862,12 @@ function _solve_raw!(
     end
 
     if !dense
+        u_dev = DeviceOut && !alias ? KA.zeros(backend, T, n_total, 6, nout) : nothing
+        if u_dev !== nothing && save_start && n_particles > 0
+            ckernel! = _copy_slice_kernel!(backend, workgroup_size)
+            ckernel!(u_dev, xv_current, offset, 1; ndrange = n_particles)
+            _sync(backend)
+        end
         if check
             status = KA.zeros(backend, Int, n_particles)
             kernel! = boris_trajectory_checked_kernel!(backend, workgroup_size)
@@ -849,15 +903,11 @@ function _solve_raw!(
                     terminated = terminated_dev,
                 )
             end
-            u_dev = KA.zeros(backend, T, n_total, 6, nout)
-            ckernel! = _copy_slice_kernel!(backend, workgroup_size)
-            if save_start
-                ckernel!(u_dev, xv_init, offset, 1; ndrange = n_particles)
-            end
-            if save_end
+            if save_end && n_particles > 0
+                ckernel! = _copy_slice_kernel!(backend, workgroup_size)
                 ckernel!(u_dev, xv_current, offset, nout; ndrange = n_particles)
+                _sync(backend)
             end
-            _sync(backend)
             return (; u = u_dev, t = saved_times, terminated = terminated_dev)
         end
 
@@ -998,8 +1048,9 @@ function _solve_kernel_serial(
         tspan, dt, nt, plan, save_start, save_end, save_everystep, time_type
     )
 
+    prob_sample = isempty(irange) ? prob : _particle_solution_prob(prob, p_host, first(irange))
     sols = Vector{
-        typeof(build_solution(prob, alg, saved_times, [SVector{6, T}(prob.u0)])),
+        typeof(build_solution(prob_sample, alg, saved_times, [SVector{6, T}(prob.u0)])),
     }(undef, n_particles)
 
     if backend isa CPU
@@ -1036,7 +1087,7 @@ function _solve_kernel_serial(
         xv_init_host = xv_init isa Array ? xv_init : _copy_matrix_to_host(xv_init)
         _unpack_endpoint_solutions!(
             sols, irange, xv_init_host, xv_cpu_end, saved_times, nout, save_start,
-            save_end, prob, alg, T;
+            save_end, prob, p_host, alg, T;
             status = _copy_to_host(status, n_particles),
             t0 = tspan[1], dt
         )
@@ -1098,7 +1149,7 @@ function _solve_kernel_serial(
         end
 
         _unpack_dense_solutions!(
-            sols, irange, saved_data_buf, saved_times, nout, prob, alg, T;
+            sols, irange, saved_data_buf, saved_times, nout, prob, p_host, alg, T;
             status = _copy_to_host(status, n_particles),
             nout_out = _copy_to_host(nout_out, n_particles),
             t0 = tspan[1], dt, save_end
@@ -1366,36 +1417,42 @@ function _dispatch_ensemble_solve(
             nout, nt, save_start, save_end, save_everystep, prob = base_prob,
             pin = effective_pin, isoutside
         )
-    elseif backend isa CPU && Threads.nthreads() > 1 && trajectories > 16
-        saved_times = _build_saved_times(
-            tspan, dt_T, nt, plan, save_start, save_end, save_everystep, time_type
-        )
-        sample_sol = build_solution(
-            base_prob, alg, saved_times, [SVector{6, T}(base_prob.u0)]
-        )
-        res_sols = Vector{typeof(sample_sol)}(undef, trajectories)
-
-        chunks = index_chunks(1:trajectories; n = Threads.nthreads())
-        Threads.@threads for irange in chunks
-            chunk_sols = _solve_kernel_serial(
-                base_prob, backend, irange;
-                dt = dt_T, tspan, plan, save_start, save_end, save_everystep,
-                workgroup_size,
-                xv_current, xv_init, is_cpu_accessible,
-                p_gpu, p_host, alg, nout, nt, pin = effective_pin, isoutside
-            )
-            for (local_i, i) in enumerate(irange)
-                res_sols[i] = chunk_sols[local_i]
-            end
-        end
-        res_sols
     else
-        _solve_kernel_serial(
-            base_prob, backend, 1:trajectories;
-            dt = dt_T, tspan, plan, save_start, save_end, save_everystep, workgroup_size,
-            xv_current, xv_init, is_cpu_accessible,
-            p_gpu, p_host, alg, nout, nt, pin = effective_pin, isoutside
-        )
+        p_host_cpu = (p_host isa PerParticleParams && !(p_host.props isa Array)) ?
+            PerParticleParams(p_host.base, Array(p_host.props)) : p_host
+        if backend isa CPU && Threads.nthreads() > 1 && trajectories > 16
+            saved_times = _build_saved_times(
+                tspan, dt_T, nt, plan, save_start, save_end, save_everystep, time_type
+            )
+            prob_sample = trajectories > 0 ?
+                _particle_solution_prob(base_prob, p_host_cpu, 1) : base_prob
+            sample_sol = build_solution(
+                prob_sample, alg, saved_times, [SVector{6, T}(base_prob.u0)]
+            )
+            res_sols = Vector{typeof(sample_sol)}(undef, trajectories)
+
+            chunks = index_chunks(1:trajectories; n = Threads.nthreads())
+            Threads.@threads for irange in chunks
+                chunk_sols = _solve_kernel_serial(
+                    base_prob, backend, irange;
+                    dt = dt_T, tspan, plan, save_start, save_end, save_everystep,
+                    workgroup_size,
+                    xv_current, xv_init, is_cpu_accessible,
+                    p_gpu, p_host = p_host_cpu, alg, nout, nt, pin = effective_pin, isoutside
+                )
+                for (local_i, i) in enumerate(irange)
+                    res_sols[i] = chunk_sols[local_i]
+                end
+            end
+            res_sols
+        else
+            _solve_kernel_serial(
+                base_prob, backend, 1:trajectories;
+                dt = dt_T, tspan, plan, save_start, save_end, save_everystep, workgroup_size,
+                xv_current, xv_init, is_cpu_accessible,
+                p_gpu, p_host = p_host_cpu, alg, nout, nt, pin = effective_pin, isoutside
+            )
+        end
     end
 
     elapsed_time = (time_ns() - t0) * 1.0e-9

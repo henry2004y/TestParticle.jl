@@ -275,8 +275,9 @@ end
 
 @inline function _kinetic_energy(u::SVector{3, T}, m::Real, c::Real) where {T}
     c_T = T(c)
-    γ = sqrt(one(T) + sum(abs2, u) / (c_T * c_T))
-    return (γ - one(T)) * T(m) * c_T * c_T
+    u2 = sum(abs2, u)
+    γ = sqrt(one(T) + u2 / (c_T * c_T))
+    return T(m) * u2 / (γ + one(T))
 end
 
 """

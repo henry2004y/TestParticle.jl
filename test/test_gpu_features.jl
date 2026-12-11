@@ -16,6 +16,23 @@ import TestParticle.ForwardDiff
 using OrdinaryDiffEqLowOrderRK, OrdinaryDiffEqVerner
 using ..test_common: uniform_B, zero_E, max_rel_diff
 
+struct _CustomForcedParam{Q, M, EF, BF, FF}
+    q2m::Q
+    m::M
+    E::EF
+    B::BF
+    F::FF
+end
+
+struct _CustomForcedRelParam{Q, M, EF, BF, FF, C}
+    q2m::Q
+    m::M
+    E::EF
+    B::BF
+    F::FF
+    c::C
+end
+
 @testset "Phase 2 GPU-first and isbits features" begin
     @testset "isbits invariants" begin
         @test isbitstype(typeof(ParticleProps(1.0, 1.0)))
@@ -483,6 +500,118 @@ using ..test_common: uniform_B, zero_E, max_rel_diff
             return raw.u[2, 2, end]
         end
         @test isfinite(d_q2m) && abs(d_q2m) > 0.0
+
+        # Custom non-NamedTuple structs with F and m preserve force in solve & backward pass
+        F_cust = (r, t) -> SA[0.0, 0.0, 4.0]
+        B_2arg = (r, t) -> uniform_B(r)
+        p_cf = _CustomForcedParam(0.0, 2.0, (r, t) -> SA[0.0, 0.0, 0.0], B_2arg, F_cust)
+        prob_cf = TraceProblem(SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 2.0), p_cf)
+        sol_cf = solve(prob_cf, Boris(); dt = 0.05)
+        @test sol_cf.u[end][3] ≈ 4.0 atol = 1.0e-12
+        @test sol_cf.u[end][6] ≈ 4.0 atol = 1.0e-12
+
+        p_cfr = _CustomForcedRelParam(
+            1.0, 2.0, (r, t) -> SA[0.0, 1.0, 0.0], B_2arg, F_cust, 100.0
+        )
+        prob_cfr = TraceProblem{RelativisticOrbit}(
+            SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 1.0), p_cfr
+        )
+        sol_cfr_b = solve(prob_cfr, Boris(); dt = 0.01)
+        sol_cfr_v = solve(prob_cfr, Vay(); dt = 0.01)
+        @test sol_cfr_v.u[end] ≈ sol_cfr_b.u[end] rtol = 1.0e-3
+
+        det_back = TP.PlaneDetector(SA[-100.0e3, 0.0, 0.0], SA[1.0, 0.0, 0.0])
+        f_src_back(v) = exp(-sum(abs2, v) / (100.0e3)^2)
+        p_vdf_cf_rel = _CustomForcedRelParam(
+            TP.Proton.q / TP.Proton.m, TP.Proton.m,
+            (r, t) -> SA[0.0, 0.0, 0.0], (r, t) -> SA[0.0, 0.0, 1.0e-9],
+            (r, t) -> SA[0.0, 0.0, 1.0e-22], 1.0e5,
+        )
+        p_vdf_nt = (;
+            q2m = p_vdf_cf_rel.q2m, m = p_vdf_cf_rel.m,
+            E = p_vdf_cf_rel.E, B = p_vdf_cf_rel.B, F = p_vdf_cf_rel.F,
+        )
+        vdf_cf = vdf_backward_trace(
+            p_vdf_cf_rel, -200.0e3, det_back, f_src_back;
+            v_range = 200.0e3, dv = 100.0e3, dt = 0.05,
+            tspan = (0.0, -4.0), adaptive = false, alg = Boris()
+        )
+        vdf_nt = vdf_backward_trace(
+            p_vdf_nt, -200.0e3, det_back, f_src_back;
+            v_range = 200.0e3, dv = 100.0e3, dt = 0.05,
+            tspan = (0.0, -4.0), adaptive = false, alg = Boris()
+        )
+        @test any(>(0), vdf_cf.f)
+        @test vdf_cf.f ≈ vdf_nt.f rtol = 1.0e-12
+
+        # prob_func changing external force F in EnsembleKernel is rejected
+        p_unforced = prepare(; E = zero_E, B = uniform_B, species = Proton)
+        eprob_bad_F = EnsembleProblem(
+            TraceProblem(SA[0.0, 0.0, 0.0, 1.0e4, 0.0, 0.0], (0.0, 1.0e-6), p_unforced);
+            prob_func = (pr, ctx) -> remake(
+                pr; p = prepare(; E = zero_E, B = uniform_B, F = F_cust, species = Proton)
+            ),
+        )
+        @test_throws ArgumentError solve(
+            eprob_bad_F, Boris(), EnsembleKernel(); trajectories = 2, dt = 1.0e-7
+        )
+
+        # Non-raw multi-species EnsembleKernel attaches per-particle props to sol.prob.p
+        props_ep = [ParticleProps(TP.Proton), ParticleProps(TP.Electron)]
+        eprob_ep = EnsembleProblem(
+            TraceProblem(SA[0.0, 0.0, 0.0, 1.0e4, 0.0, 0.0], (0.0, 1.0e-8), p_unforced)
+        )
+        sol_ep_cpu = solve(
+            eprob_ep, Boris(), CPU(); trajectories = 2, dt = 1.0e-10, props = props_ep
+        )
+        @test sol_ep_cpu.u[1].prob.p.m == TP.Proton.m
+        @test sol_ep_cpu.u[2].prob.p.m == TP.Electron.m
+        @test sol_ep_cpu.u[2].prob.p.q ≈ TP.Electron.q
+        @test TP.get_energy(sol_ep_cpu.u[2])[end] ≈
+            0.5 * TP.Electron.m * sum(abs2, sol_ep_cpu.u[2].u[end][SA[4, 5, 6]]) /
+            abs(TP.Electron.q)
+        sol_ep_jl = solve(
+            eprob_ep, Boris(), JLBackend();
+            trajectories = 2, dt = 1.0e-10, props = JLArray(props_ep),
+        )
+        @test sol_ep_jl.u[2].prob.p.m == TP.Electron.m
+        @test TP.get_energy(sol_ep_jl.u[2])[end] ≈
+            0.5 * TP.Electron.m * sum(abs2, sol_ep_jl.u[2].u[end][SA[4, 5, 6]]) /
+            abs(TP.Electron.q)
+
+        # Host-initialized EnsembleKernel with device_output=true, save_start=true, save_everystep=false
+        u0_start_1 = SA[0.0, 0.0, 0.0, 1.0e4, 0.0, 0.0]
+        u0_start_2 = SA[1.0, 0.0, 0.0, 2.0e4, 0.0, 0.0]
+        eprob_dev_start = EnsembleProblem(
+            TraceProblem(u0_start_1, (0.0, 1.0e-8), p_unforced);
+            prob_func = (pr, ctx) -> ctx.sim_id == 2 ? remake(pr; u0 = u0_start_2) : pr,
+        )
+        raw_dev_start = solve(
+            eprob_dev_start, Boris(), JLBackend();
+            trajectories = 2, dt = 1.0e-9, save_start = true, save_everystep = false,
+            raw_output = true, device_output = true,
+        )
+        @test raw_dev_start.u isa JLArray
+        u_dev_start_h = Array(raw_dev_start.u)
+        @test size(u_dev_start_h) == (2, 6, 2)
+        @test u_dev_start_h[1, :, 1] ≈ collect(u0_start_1)
+        @test u_dev_start_h[2, :, 1] ≈ collect(u0_start_2)
+        raw_host_ref = solve(
+            eprob_dev_start, Boris(), CPU();
+            trajectories = 2, dt = 1.0e-9, save_start = true, save_everystep = false,
+            raw_output = true,
+        )
+        @test u_dev_start_h ≈ raw_host_ref.u
+
+        # Slow relativistic kinetic energy avoids cancellation in EnergyHistogram
+        @test TP._kinetic_energy(SA[1.0, 0.0, 0.0], 1.0, TP.c) ≈ 0.5 rtol = 1.0e-12
+        h_slow_cpu = TP.EnergyHistogram(zeros(4), 0.1, 1.0; log_scale = true)
+        xv_slow = [0.0 0.0 0.0 1.0 0.0 0.0]
+        TP.accumulate_energy!(h_slow_cpu, xv_slow, 1.0; c = TP.c)
+        @test sum(h_slow_cpu.counts) == 1.0
+        h_slow_jl = TP.EnergyHistogram(JLArray(zeros(4)), 0.1, 1.0; log_scale = true)
+        TP.accumulate_energy!(h_slow_jl, JLArray(xv_slow), 1.0, JLBackend(); c = TP.c)
+        @test Array(h_slow_jl.counts) == h_slow_cpu.counts
     end
 end
 

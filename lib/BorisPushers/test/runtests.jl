@@ -641,11 +641,13 @@ end
         sol_ms = solve(prob_ms, Boris(), CPU(); dt = 0.05, trajectories = 2, props)
         @test sol_ms.u[1].u[end] ≈ vcat(r1, v1)
         @test sol_ms.u[2].u[end] ≈ vcat(r2, v2)
+        @test sol_ms.u[1].prob.p.q2m == 1.0 && sol_ms.u[1].prob.p.m == 1.0
+        @test sol_ms.u[2].prob.p.q2m == -2.0 && sol_ms.u[2].prob.p.m == 1.0
         @test_throws DimensionMismatch solve(
             prob_ms, Boris(), CPU(); dt = 0.05, trajectories = 1, props
         )
 
-        # prob_func overriding q2m dynamically
+        # prob_func overriding q2m dynamically, and rejecting changed F
         eprob_q2m = EnsembleProblem(
             prob_ms;
             prob_func = (pr, ctx) -> remake(
@@ -656,6 +658,18 @@ end
         sol_q2m = solve(eprob_q2m, Boris(), CPU(); dt = 0.05, trajectories = 2)
         @test sol_q2m.u[1].u[end] ≈ vcat(r1, v1)
         @test sol_q2m.u[2].u[end] ≈ vcat(r2, v2)
+        @test sol_q2m.u[1].prob.p.q2m == 1.0 && sol_q2m.u[2].prob.p.q2m == -2.0
+
+        eprob_bad_f = EnsembleProblem(
+            prob_ms;
+            prob_func = (pr, ctx) -> remake(
+                pr;
+                p = (; pr.p..., F = (r, t) -> SA[0.0, 0.0, 1.0])
+            )
+        )
+        @test_throws ArgumentError solve(
+            eprob_bad_f, Boris(), CPU(); dt = 0.05, trajectories = 2
+        )
 
         # External force F across all Boris pushers, including neutral q2m = 0
         F_const(r, t) = SA[0.0, 0.0, 4.0]

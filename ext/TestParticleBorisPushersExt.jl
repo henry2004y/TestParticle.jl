@@ -26,6 +26,8 @@ import BorisPushers: AbstractBoris, Boris, AdaptiveBoris, MultistepBoris,
     adapt_params, _node_fields,
     SavingPlan, use_saveat, saveat_reached, saveat_interpolate, _span_direction
 
+using BorisPushers: Backend, CPU, KA, @kernel, @index, @Const
+
 @static if isdefined(BorisPushers, :_particle_params)
     import BorisPushers: _particle_params, _wrap_props, _is_on_backend, _sync
 else
@@ -51,7 +53,6 @@ using SciMLBase: AbstractEnsembleProblem, AbstractODEProblem, BasicEnsembleAlgor
     generate_sim_seeds, get_proposed_dt, value
 import SciMLBase: solve, __solve
 
-using BorisPushers: Backend, CPU, KA, @kernel, @index, @Const
 using LinearAlgebra: norm, ⋅, ×
 using MuladdMacro: @muladd
 using StaticArrays: SVector, SA, StaticArray
@@ -77,8 +78,21 @@ _equations_model(::typeof(_boris_rel_rhs!)) = RelativisticOrbit
 
 # Boris solvers build their own update from `p.q2m`, `p.E`, `p.B`, and optional `p.F`
 # (plus `c` for relativistic orbits); `AdaptiveHybrid` only supports `FullOrbit` without `F`.
-@static if isdefined(BorisPushers, :_is_zero_force)
+const _BORIS_HAS_FORCE = isdefined(BorisPushers, :_is_zero_force)
+
+@static if _BORIS_HAS_FORCE
     BorisPushers._is_zero_force(::ZeroField) = true
+end
+
+@inline function _check_boris_force(p)
+    if !_BORIS_HAS_FORCE && hasproperty(p, :F) && !(p.F isa Union{ZeroField, Nothing})
+        throw(
+            ArgumentError(
+                "External force `F` in Boris solvers requires BorisPushers >= 0.3.2."
+            )
+        )
+    end
+    return nothing
 end
 
 function _check_boris_problem(prob, alg::AbstractBoris = Boris())
@@ -88,6 +102,7 @@ function _check_boris_problem(prob, alg::AbstractBoris = Boris())
             "Boris solvers need the default `FullOrbit` or `RelativisticOrbit` equations."
         )
     )
+    _check_boris_force(prob.p)
     if alg isa RelOnlyBoris && M !== RelativisticOrbit
         throw(
             ArgumentError(
@@ -107,9 +122,36 @@ function _check_hybrid_problem(prob)
     return
 end
 
+@inline function _boris_promote_custom_p(::Type{T}, p, c_val) where {T}
+    q2m = _promote_ad_val(T, p.q2m)
+    has_F = hasproperty(p, :F) && !(p.F isa Union{ZeroField, Nothing})
+    has_m = hasproperty(p, :m)
+    return if c_val === nothing
+        if has_F && has_m
+            return (; q2m, m = _promote_ad_val(T, p.m), E = p.E, B = p.B, F = p.F)
+        elseif has_F
+            return (; q2m, E = p.E, B = p.B, F = p.F)
+        elseif has_m
+            return (; q2m, m = _promote_ad_val(T, p.m), E = p.E, B = p.B)
+        else
+            return (; q2m, E = p.E, B = p.B)
+        end
+    else
+        if has_F && has_m
+            return (; q2m, m = _promote_ad_val(T, p.m), E = p.E, B = p.B, F = p.F, c = c_val)
+        elseif has_F
+            return (; q2m, E = p.E, B = p.B, F = p.F, c = c_val)
+        elseif has_m
+            return (; q2m, m = _promote_ad_val(T, p.m), E = p.E, B = p.B, c = c_val)
+        else
+            return (; q2m, E = p.E, B = p.B, c = c_val)
+        end
+    end
+end
+
 @inline function _boris_promote_p(::FOProblem, ::Type{T}, p) where {T}
     p_T = _promote_p(T, p)
-    p_T isa NamedTuple || return (; q2m = _promote_ad_val(T, p.q2m), E = p.E, B = p.B)
+    p_T isa NamedTuple || return _boris_promote_custom_p(T, p, nothing)
     return hasproperty(p_T, :c) ? (; p_T..., c = nothing) : p_T
 end
 
@@ -117,7 +159,7 @@ end
     p_T = _promote_p(T, p)
     c_val = _promote_ad_val(T, _speed_of_light(p))
     return p_T isa NamedTuple ? (; p_T..., c = c_val) :
-        (; q2m = _promote_ad_val(T, p.q2m), E = p.E, B = p.B, c = c_val)
+        _boris_promote_custom_p(T, p, c_val)
 end
 
 function __solve(
@@ -127,6 +169,7 @@ function __solve(
     base_prob = eprob.prob
     _check_boris_problem(base_prob, alg)
     base_model = _equations_model(base_prob.f)
+    base_F = hasproperty(base_prob.p, :F) ? base_prob.p.F : ZeroField()
     T = eltype(base_prob.u0)
     adapted_base = TraceProblem{base_model}(
         base_prob.f, base_prob.u0, base_prob.tspan,
@@ -142,6 +185,17 @@ function __solve(
             _check_boris_problem(new_prob, alg);
             _equations_model(new_prob.f) === base_model || throw(
                 ArgumentError("prob_func cannot change the orbit model in EnsembleKernel.")
+            );
+            new_F = hasproperty(new_prob.p, :F) ? new_prob.p.F : ZeroField();
+            (
+                new_F === base_F ||
+                    (new_F isa Union{ZeroField, Nothing} && base_F isa Union{ZeroField, Nothing}) ||
+                    new_F == base_F
+            ) || throw(
+                ArgumentError(
+                    "prob_func cannot change external force `F` in EnsembleKernel; " *
+                        "set `F` on the base problem instead."
+                )
             );
             new_prob
         )
@@ -1231,6 +1285,7 @@ end
             )
         )
     end
+    _check_boris_force(param)
     return _trace_first_crossing_unchecked(u0, param, tspan, dt, source, alg, isoutside)
 end
 
@@ -1249,9 +1304,13 @@ function TestParticle._run_backward_pass(
         vx, vy, vz, x0, param, tspan, dt, source::AbstractDetector,
         f_src, isoutside, alg::Union{Boris, MultistepBoris}, ensemblealg
     )
+    _check_boris_force(param)
     p_fo = if hasproperty(param, :c)
-        param isa NamedTuple ? (; param..., c = nothing) :
-            (; q2m = param.q2m, E = param.E, B = param.B)
+        if param isa NamedTuple
+            (; param..., c = nothing)
+        else
+            _boris_promote_custom_p(float(eltype(x0)), param, nothing)
+        end
     else
         param
     end
@@ -1319,6 +1378,7 @@ function TestParticle.trace_first_crossing!(
             )
         )
     end
+    _check_boris_force(p)
     size(xv_in, 2) == 6 ||
         throw(DimensionMismatch("xv_in must have 6 columns; got size $(size(xv_in))."))
     size(crossings_out) == size(xv_in) ||
@@ -1470,6 +1530,7 @@ function TestParticle.trace_boris_subcycled!(
             )
         )
     end
+    _check_boris_force(p)
     k_max >= 1 || throw(ArgumentError("k_max must be >= 1; got $k_max."))
     safety > 0 || throw(ArgumentError("safety must be positive; got $safety."))
     size(xv_in, 2) == 6 ||
