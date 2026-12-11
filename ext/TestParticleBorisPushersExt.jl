@@ -7,7 +7,7 @@ import TestParticle: TraceProblem, FullOrbit, RelativisticOrbit, AdaptiveHybrid,
     _equations_model, _speed_of_light, _lorentz_factor, _model,
     AbstractField, Field, ZeroField, PerpField, FieldInterpolator, FieldInterpolator1D,
     FieldInterpolator2D, SphericalFieldInterpolator, GPUGridSlab,
-    AbstractBoundary, OpenBoundary, apply_boundary,
+    AbstractBoundary, OpenBoundary, AbsorbingShell, apply_boundary,
     _to_gpu_grid, _project_perp, _eval_E_with_B,
     get_x, get_magnetic_properties, _promote_p, _promote_ad_type, _promote_ad_val,
     _gc_to_full, _gc_state_at_switch, _gc_switch_state_checked,
@@ -21,7 +21,9 @@ import TestParticle: TraceProblem, FullOrbit, RelativisticOrbit, AdaptiveHybrid,
     BackgroundPlasma, BackgroundNeutral, LangevinCollision, CoulombCollision,
     TabulatedCrossSection, ElasticCollision, ChargeExchangeCollision,
     ExcitationCollision, IonizationCollision, MCCCollision,
-    _make_particle_rng, _apply_collision, _rng_seed
+    NeutralAtmosphere, ChargeStateCollision,
+    _make_particle_rng, _apply_collision, _apply_collision_state,
+    _has_charge_states, _rng_seed
 
 using BorisPushers
 import BorisPushers: AbstractBoris, Boris, AdaptiveBoris, MultistepBoris,
@@ -228,11 +230,20 @@ end
 @inline _is_mutable_boris_u0(callback, ::StaticArray) = Val(false)
 @inline _is_mutable_boris_u0(callback, u0) = Val(true)
 
+@inline function _scale_boris_p(p::NamedTuple, state::Int8)
+    state == Int8(1) && return p
+    q2m_scaled = oftype(p.q2m, state) * p.q2m
+    return hasproperty(p, :q) ?
+        (; p..., q = oftype(p.q, state) * p.q, q2m = q2m_scaled) :
+        (; p..., q2m = q2m_scaled)
+end
+
 function _boris_problem(
-        prob::BorisProblem, ::Type{T} = eltype(prob.u0), ::Val{Mutable} = Val(false)
+        prob::BorisProblem, ::Type{T} = eltype(prob.u0), ::Val{Mutable} = Val(false),
+        initial_state::Int8 = Int8(1)
     ) where {T, Mutable}
     tspan = (_promote_ad_val(T, prob.tspan[1]), _promote_ad_val(T, prob.tspan[2]))
-    p = _boris_promote_p(prob, T, prob.p)
+    p = _scale_boris_p(_boris_promote_p(prob, T, prob.p), initial_state)
     if Mutable
         rhs! = prob isa RelFOProblem ? _boris_rel_rhs! : _boris_rhs!
         return ODEProblem{true, FullSpecialize}(rhs!, Vector{T}(prob.u0), tspan, p)
@@ -297,6 +308,7 @@ function solve(
         seed = nothing,
         collisions::AbstractCollisionModel = NoCollision(),
         boundary::AbstractBoundary = OpenBoundary(),
+        initial_state::Integer = Int8(1),
         kwargs...
     ) where {F}
     _check_boris_problem(prob, alg)
@@ -308,17 +320,18 @@ function solve(
     end
     _boris_check_limits(prob, step, alg, maxiters)
 
+    init_state = Int8(initial_state)
     if !(collisions isa NoCollision) || !(boundary isa OpenBoundary)
         return _solve_boris_collisional(
             prob, alg, step, saveat, isoutside, callback,
             save_start, save_end, save_everystep, maxiters,
-            rng, seed, collisions, boundary
+            rng, seed, collisions, boundary, init_state
         )
     end
 
     T_sol = _promote_ad_type(typeof(step), typeof(prob.tspan[1]))
     T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[2]))
-    ode_prob = _boris_problem(prob, T_sol, _is_mutable_boris_u0(callback, prob.u0))
+    ode_prob = _boris_problem(prob, T_sol, _is_mutable_boris_u0(callback, prob.u0), init_state)
     cb_out = _isoutside_callback(isoutside)
     cb = cb_out === nothing ? callback :
         callback === nothing ? cb_out : CallbackSet(cb_out, callback)
@@ -1673,6 +1686,14 @@ function _adapt_collision(c::MCCCollision, backend::Backend)
         c.ν_max
     )
 end
+_adapt_collision(c::NeutralAtmosphere, ::CPU) = c
+function _adapt_collision(c::NeutralAtmosphere, backend::Backend)
+    return NeutralAtmosphere(map(s -> _adapt_collision(s, backend), c.species), c.ν_max)
+end
+_adapt_collision(c::ChargeStateCollision, ::CPU) = c
+function _adapt_collision(c::ChargeStateCollision, backend::Backend)
+    return ChargeStateCollision(c.states, map(m -> _adapt_collision(m, backend), c.models))
+end
 _adapt_collision(c::CompositeCollision, ::CPU) = c
 function _adapt_collision(c::CompositeCollision, backend::Backend)
     return CompositeCollision(map(m -> _adapt_collision(m, backend), c.models))
@@ -1726,35 +1747,50 @@ end
     return sqrt(one(T) + sum(abs2, u) / T(c_val)^2)
 end
 
+@static if hasfield(CachedFields, :a_ext)
+    @inline _scale_cached_q2m(f::CachedFields, q2m_eff) =
+        CachedFields(q2m_eff, f.E, f.B, f.r, f.t, f.c, f.a_ext)
+else
+    @inline _scale_cached_q2m(f::CachedFields, q2m_eff) =
+        CachedFields(q2m_eff, f.E, f.B, f.r, f.t, f.c)
+end
+
+@inline _step_fields(fields, state::Int8, ::Val{false}) = fields
+@inline _step_fields(fields::CachedFields, state::Int8, ::Val{true}) =
+    _scale_cached_q2m(fields, oftype(fields.q2m, state) * fields.q2m)
+
 @inline @muladd function _em_baoab_step(
         r::SVector{3, T}, v::SVector{3, T}, fields, p, dt, t, t_next,
         alg::AbstractBoris, collisions::AbstractCollisionModel,
-        boundary::AbstractBoundary, rng
-    ) where {T}
+        boundary::AbstractBoundary, rng, state::Int8, has_states::Val{HasStates}
+    ) where {T, HasStates}
     dt_T = T(dt)
     half_dt = T(0.5) * dt_T
-    v1 = SVector{3, T}(update_velocity(v, r, half_dt, t, fields, alg))
+    fields1 = _step_fields(fields, state, has_states)
+    v1 = SVector{3, T}(update_velocity(v, r, half_dt, t, fields1, alg))
     γ1 = _baoab_gamma(v1, p)
     r_mid_raw = r + (v1 / γ1) * half_dt
     r_mid, v1_b, absorbed_mid = apply_boundary(r_mid_raw, v1, boundary)
     if absorbed_mid
-        return SVector{3, T}(r_mid), SVector{3, T}(v1_b), fields, rng, Int32(0), true
+        return SVector{3, T}(r_mid), SVector{3, T}(v1_b), fields, rng, Int32(0), state, true
     end
     r_mid_T = SVector{3, T}(r_mid)
-    v2, rng_next, ncoll = _apply_collision(
-        SVector{3, T}(v1_b), r_mid_T, t + half_dt, dt_T, p, collisions, rng
+    v2, rng_next, ncoll, state_next = _apply_collision_state(
+        SVector{3, T}(v1_b), r_mid_T, t + half_dt, dt_T, p, collisions, rng, state
     )
     γ2 = _baoab_gamma(v2, p)
     r_raw = r_mid_T + (v2 / γ2) * half_dt
     r_b, v_b, absorbed = apply_boundary(r_raw, v2, boundary)
     if absorbed
-        return SVector{3, T}(r_b), SVector{3, T}(v_b), fields, rng_next, ncoll, true
+        return SVector{3, T}(r_b), SVector{3, T}(v_b), fields, rng_next, ncoll, state_next, true
     end
-    fields_next = _node_fields(p, SVector{3, T}(r_b), t_next)
+    r_b_T = SVector{3, T}(r_b)
+    fields_next = _node_fields(p, r_b_T, t_next)
+    fields2 = _step_fields(fields_next, state_next, has_states)
     v_next = SVector{3, T}(
-        update_velocity(SVector{3, T}(v_b), SVector{3, T}(r_b), half_dt, t_next, fields_next, alg)
+        update_velocity(SVector{3, T}(v_b), r_b_T, half_dt, t_next, fields2, alg)
     )
-    return SVector{3, T}(r_b), v_next, fields_next, rng_next, ncoll, false
+    return r_b_T, v_next, fields_next, rng_next, ncoll, state_next, false
 end
 
 @inline function _coll_save!(
@@ -1775,10 +1811,63 @@ end
     return isave, t_out, y_out
 end
 
+@inline function _solve_boris_collisional_loop!(
+        traj, tsave, plan, isave::Int,
+        r::SVector{3, T_sol}, v::SVector{3, T_sol}, fields, p_sol,
+        t0::T_sol, t1::T_sol, dt_T::T_sol, dt_rem,
+        n_full::Int, has_rem::Bool, t_prev::T_sol, y_cur::SVector{6, T_sol},
+        alg::AbstractBoris, collisions::AbstractCollisionModel, boundary::AbstractBoundary,
+        coll_rng, state::Int8, has_states::Val{HasStates},
+        isoutside::F, save_end::Bool, save_everystep::Bool
+    ) where {T_sol, HasStates, F}
+    retcode = ReturnCode.Success
+    for it in 1:n_full
+        is_final = it == n_full && !has_rem
+        t_cur = is_final ? t1 : (t0 + it * dt_T)
+        r_next, v_next, fields_next, coll_rng, _, state, absorbed = _em_baoab_step(
+            r, v, fields, p_sol, dt_T, t_prev, t_cur,
+            alg, collisions, boundary, coll_rng, state, has_states
+        )
+        y_next = vcat(r_next, v_next)
+        if absorbed ||
+                (isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN && isoutside(y_next, p_sol, t_cur))
+            retcode = ReturnCode.Terminated
+            break
+        end
+        isave, t_prev, y_cur = _coll_save!(
+            traj, tsave, plan, isave, t_prev, y_cur, t_cur, y_next,
+            save_everystep && (save_end || !is_final)
+        )
+        r = r_next
+        v = v_next
+        fields = fields_next
+    end
+
+    if retcode == ReturnCode.Success && has_rem
+        r_next, v_next, fields_next, coll_rng, _, state, absorbed = _em_baoab_step(
+            r, v, fields, p_sol, T_sol(dt_rem), t_prev, t1,
+            alg, collisions, boundary, coll_rng, state, has_states
+        )
+        y_next = vcat(r_next, v_next)
+        if absorbed ||
+                (isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN && isoutside(y_next, p_sol, t1))
+            retcode = ReturnCode.Terminated
+        else
+            isave, t_prev, y_cur = _coll_save!(
+                traj, tsave, plan, isave, t_prev, y_cur, t1, y_next,
+                save_everystep && save_end
+            )
+        end
+    end
+
+    return retcode, t_prev, y_cur
+end
+
 function _solve_boris_collisional(
         prob::TraceProblem, alg::AbstractBoris, step, saveat, isoutside::F, callback,
         save_start::Bool, save_end::Bool, save_everystep::Bool, maxiters::Int,
-        rng_arg, seed_arg, collisions::AbstractCollisionModel, boundary::AbstractBoundary
+        rng_arg, seed_arg, collisions::AbstractCollisionModel, boundary::AbstractBoundary,
+        initial_state::Int8 = Int8(1)
     ) where {F}
     callback === nothing || throw(
         ArgumentError(
@@ -1854,46 +1943,20 @@ function _solve_boris_collisional(
     end
     coll_rng = _make_particle_rng(seed_u64, 1)
     fields = _node_fields(p_sol, r, t0)
+    state = initial_state
     isave = 1
-    retcode = ReturnCode.Success
-
-    for it in 1:n_full
-        is_final = it == n_full && !has_rem
-        t_cur = is_final ? t1 : (t0 + it * dt_T)
-        r_next, v_next, fields_next, coll_rng, _, absorbed = _em_baoab_step(
-            r, v, fields, p_sol, dt_T, t_prev, t_cur, alg, collisions, boundary, coll_rng
+    retcode, t_prev, y_cur = if _has_charge_states(typeof(collisions)) || state != Int8(1)
+        _solve_boris_collisional_loop!(
+            traj, tsave, plan, isave, r, v, fields, p_sol, t0, t1, dt_T, dt_rem,
+            n_full, has_rem, t_prev, y_cur, alg, collisions, boundary,
+            coll_rng, state, Val(true), isoutside, save_end, save_everystep
         )
-        y_next = vcat(r_next, v_next)
-        if absorbed ||
-                (isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN && isoutside(y_next, p_sol, t_cur))
-            retcode = ReturnCode.Terminated
-            break
-        end
-        isave, t_prev, y_cur = _coll_save!(
-            traj, tsave, plan, isave, t_prev, y_cur, t_cur, y_next,
-            save_everystep && (save_end || !is_final)
+    else
+        _solve_boris_collisional_loop!(
+            traj, tsave, plan, isave, r, v, fields, p_sol, t0, t1, dt_T, dt_rem,
+            n_full, has_rem, t_prev, y_cur, alg, collisions, boundary,
+            coll_rng, state, Val(false), isoutside, save_end, save_everystep
         )
-        r = r_next
-        v = v_next
-        fields = fields_next
-    end
-
-    if retcode == ReturnCode.Success && has_rem
-        r_next, v_next, fields_next, coll_rng, _, absorbed = _em_baoab_step(
-            r, v, fields, p_sol, T_sol(dt_rem), t_prev, t1, alg, collisions, boundary, coll_rng
-        )
-        y_next = vcat(r_next, v_next)
-        if absorbed ||
-                (isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN && isoutside(y_next, p_sol, t1))
-            retcode = ReturnCode.Terminated
-        else
-            isave, t_prev, y_cur = _coll_save!(
-                traj, tsave, plan, isave, t_prev, y_cur, t1, y_next,
-                save_everystep && save_end
-            )
-            r = r_next
-            v = v_next
-        end
     end
 
     if save_end && (isempty(tsave) || tsave[end] != t_prev)
@@ -1910,41 +1973,48 @@ end
 @inline function _advance_collisional_particle(
         r::SVector{3, T}, v::SVector{3, T}, p_i, dt::T, t0::T, nt::Integer,
         collisions::AbstractCollisionModel, alg::AbstractBoris,
-        boundary::AbstractBoundary, seed_u64::UInt64, i::Integer
-    ) where {T}
+        boundary::AbstractBoundary, seed_u64::UInt64, i::Integer,
+        state::Int8, has_states::Val{HasStates}
+    ) where {T, HasStates}
     rng = _make_particle_rng(seed_u64, i)
     fields = _node_fields(p_i, r, t0)
     ncoll_tot = Int32(0)
     for it in 1:nt
         t_cur = t0 + T(it - 1) * dt
         t_next = t0 + T(it) * dt
-        r_next, v_next, fields, rng, ncoll, absorbed = _em_baoab_step(
-            r, v, fields, p_i, dt, t_cur, t_next, alg, collisions, boundary, rng
+        r_next, v_next, fields, rng, ncoll, state, absorbed = _em_baoab_step(
+            r, v, fields, p_i, dt, t_cur, t_next,
+            alg, collisions, boundary, rng, state, has_states
         )
         ncoll_tot += ncoll
         r = r_next
         v = v_next
         absorbed && break
     end
-    return r, v, ncoll_tot
+    return r, v, ncoll_tot, state
 end
 
 KA.@kernel function _trace_boris_collisional_kernel!(
         xv_out, @Const(xv_in), p, @Const(dt), @Const(t0), @Const(nt),
-        collisions, alg, @Const(boundary), @Const(seed), collision_counts
+        collisions, alg, @Const(boundary), @Const(seed), collision_counts,
+        @Const(states_in), states_out, has_states
     )
     i = @index(Global)
     @inbounds begin
         r = SVector(xv_in[i, 1], xv_in[i, 2], xv_in[i, 3])
         v = SVector(xv_in[i, 4], xv_in[i, 5], xv_in[i, 6])
+        state0 = states_in === nothing ? Int8(1) : Int8(states_in[i])
     end
     T = eltype(r)
-    r_f, v_f, ncoll_tot = _advance_collisional_particle(
+    r_f, v_f, ncoll_tot, state_f = _advance_collisional_particle(
         r, v, _particle_params(p, i), T(dt), T(t0), nt,
-        collisions, alg, boundary, seed, i
+        collisions, alg, boundary, seed, i, state0, has_states
     )
     if collision_counts !== nothing
         @inbounds collision_counts[i] = ncoll_tot
+    end
+    if states_out !== nothing
+        @inbounds states_out[i] = eltype(states_out)(state_f)
     end
     @inbounds begin
         xv_out[i, 1] = r_f[1]
@@ -1963,6 +2033,8 @@ function TestParticle.trace_boris_collisional!(
         seed::Integer = 0,
         props = nothing,
         collision_counts::Union{Nothing, AbstractVector{<:Integer}} = nothing,
+        states_in::Union{Nothing, AbstractVector{<:Integer}} = nothing,
+        states_out::Union{Nothing, AbstractVector{<:Integer}} = nothing,
         backend::Backend = KA.get_backend(xv_in),
         workgroup_size::Int = 256
     )
@@ -1992,10 +2064,25 @@ function TestParticle.trace_boris_collisional!(
             )
         )
     end
+    if states_in !== nothing && length(states_in) != n
+        throw(
+            DimensionMismatch(
+                "states_in length $(length(states_in)) must match particle count $n."
+            )
+        )
+    end
+    if states_out !== nothing && length(states_out) != n
+        throw(
+            DimensionMismatch(
+                "states_out length $(length(states_out)) must match particle count $n."
+            )
+        )
+    end
     collision_counts !== nothing && fill!(collision_counts, zero(eltype(collision_counts)))
     n == 0 && return xv_out
 
     seed_u64 = UInt64(mod(Int128(seed), Int128(typemax(UInt64)) + 1))
+    has_states = Val(_has_charge_states(typeof(collisions)) || states_in !== nothing)
 
     if backend isa CPU
         p_eff = _wrap_props(p, props)
@@ -2003,14 +2090,18 @@ function TestParticle.trace_boris_collisional!(
             @inbounds begin
                 r = SVector(xv_in[i, 1], xv_in[i, 2], xv_in[i, 3])
                 v = SVector(xv_in[i, 4], xv_in[i, 5], xv_in[i, 6])
+                state0 = states_in === nothing ? Int8(1) : Int8(states_in[i])
             end
             T = eltype(r)
-            r_f, v_f, ncoll_tot = _advance_collisional_particle(
+            r_f, v_f, ncoll_tot, state_f = _advance_collisional_particle(
                 r, v, _particle_params(p_eff, i), T(dt), T(t0), nt,
-                collisions, alg, boundary, seed_u64, i
+                collisions, alg, boundary, seed_u64, i, state0, has_states
             )
             if collision_counts !== nothing
                 @inbounds collision_counts[i] = ncoll_tot
+            end
+            if states_out !== nothing
+                @inbounds states_out[i] = eltype(states_out)(state_f)
             end
             @inbounds begin
                 xv_out[i, 1] = r_f[1]
@@ -2027,6 +2118,11 @@ function TestParticle.trace_boris_collisional!(
         else
             Adapt.adapt(backend, props)
         end
+        states_in_dev = if states_in === nothing || _is_on_backend(states_in, backend)
+            states_in
+        else
+            Adapt.adapt(backend, states_in)
+        end
         p_dev0 = adapt_params(_wrap_props(p, props_dev), backend)
         p_dev = if props === nothing && hasproperty(p, :m) && !hasproperty(p_dev0, :m)
             (; p_dev0..., m = p.m)
@@ -2038,7 +2134,7 @@ function TestParticle.trace_boris_collisional!(
         kernel! = _trace_boris_collisional_kernel!(backend, workgroup_size)
         kernel!(
             xv_out, xv_in, p_dev, dt, t0, nt, coll_dev, alg, b_dev, seed_u64,
-            collision_counts; ndrange = n
+            collision_counts, states_in_dev, states_out, has_states; ndrange = n
         )
         _sync(backend)
     end

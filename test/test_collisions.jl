@@ -20,7 +20,7 @@ using ..test_common: uniform_B, zero_E
 
 struct _DummyCollision <: TP.AbstractCollisionModel end
 
-@testset "Background-Medium Collisions (Phase 3)" begin
+@testset "Background-Medium Collisions" begin
     @testset "isbits invariants & public docstrings" begin
         rng = TP._make_particle_rng(42, 7)
         @test isbitstype(typeof(rng))

@@ -37,6 +37,9 @@ B_along_z(r) = SA[0.0, 0.0, 1.0]
 
 "Zero electric field."
 
+const _QUIET_VERBOSE = isdefined(OrdinaryDiffEq, :DEVerbosity) ?
+    OrdinaryDiffEq.DEVerbosity(OrdinaryDiffEq.SciMLLogging.None()) : false
+
 @testset "Callbacks and Termination" begin
 
     @testset "NaN handling with DiscreteCallback" begin
@@ -83,7 +86,7 @@ B_along_z(r) = SA[0.0, 0.0, 1.0]
             u0_gc = [0.9, 0.0, 0.0, 1.0, 0.0]
             p_gc = (; q = 1.0, q2m = 1.0, E = E_nan, B = B_nan)
             prob = TraceGCProblem(u0_gc, tspan, p_gc)
-            sol = solve(prob, Vern7(); dt = 0.01, isoutside = outside_or_nan)
+            sol = solve(prob, Vern7(); dt = 0.01, isoutside = outside_or_nan, verbose = _QUIET_VERBOSE)
 
             @test !any(isnan, sol.u[end])
             @test norm(sol.u[end][1:3]) <= 1.0
@@ -96,7 +99,7 @@ B_along_z(r) = SA[0.0, 0.0, 1.0]
             u0_gc = [0.9, 0.0, 0.0, 1.0, 0.0]
             p_gc = (; q = 1.0, q2m = 1.0, E = E_nan, B = B_nan)
             prob = TraceGCProblem(u0_gc, tspan, p_gc)
-            sol = solve(prob, Vern7(); dt = 0.01)
+            sol = solve(prob, Vern7(); dt = 0.01, verbose = _QUIET_VERBOSE)
 
             @test !any(isnan, sol.u[end])
             @test norm(sol.u[end][1:3]) <= 1.0
