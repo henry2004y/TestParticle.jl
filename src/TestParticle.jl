@@ -71,7 +71,13 @@ public ReturnCode, Field, ErasedField, ZeroField, PerpField, PotentialField,
     trace_first_crossing, trace_first_crossing!,
     EnergyHistogram, VDFHistogram, energy_bin, vdf_bin,
     accumulate_energy!, accumulate_vdf!,
-    trace_gc_kernel!, trace_boris_subcycled!,
+    trace_gc_kernel!, trace_boris_subcycled!, trace_boris_collisional!,
+    AbstractCollisionModel, NoCollision, CompositeCollision,
+    BackgroundPlasma, BackgroundNeutral,
+    LangevinCollision, CoulombCollision, coulomb_rates,
+    AbstractCrossSection, ConstantCrossSection, PowerLawCrossSection, TabulatedCrossSection,
+    AbstractMCCChannel, ElasticCollision, ChargeExchangeCollision,
+    ExcitationCollision, IonizationCollision, MCCCollision,
     sph2cart, cart2sph, sph2cartvec, cart2sphvec,
     bin_velocity_space, project_vdf,
     FillExtrap, ClampExtrap, WrapExtrap, PeriodicBC, OnTheFly, PreCompute, StorePolicy
@@ -85,6 +91,9 @@ include("utility/work.jl")
 include("utility/interpolation.jl")
 include("utility/gpu_grid.jl")
 include("prepare.jl")
+include("collisions/prng.jl")
+include("collisions/backgrounds.jl")
+include("collisions/models.jl")
 include("gc/gc.jl")
 include("gc/equations.jl")
 include("equations.jl")
@@ -146,6 +155,21 @@ bounded per-particle gyro-subcycling (`1 <= k <= k_max`) and `isbits` `boundary`
 Requires `BorisPushers` to be loaded.
 """
 function trace_boris_subcycled! end
+
+"""
+    trace_boris_collisional!(
+        xv_out, xv_in, param, dt, t0, nt, collisions::AbstractCollisionModel, alg = Boris();
+        boundary = OpenBoundary(), seed = 0, props = nothing,
+        collision_counts = nothing, backend, workgroup_size
+    )
+
+Advance `N` particles in `(N, 6)` matrix `xv_in` over `nt` steps `dt` from `t0` using
+symmetric EM-BAOAB splitting (`E/B/F` Boris push interleaved with continuous plasma or
+neutral-gas Monte Carlo collisions `collisions`) and `isbits` `boundary` handling. Seeds
+each trajectory deterministically from `(seed, i)` for bit-identical CPU and GPU runs.
+Requires `BorisPushers` to be loaded.
+"""
+function trace_boris_collisional! end
 
 function save_trajectory end
 
