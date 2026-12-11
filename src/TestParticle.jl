@@ -66,7 +66,7 @@ public ReturnCode, Field, ErasedField, ZeroField, PerpField, PotentialField,
     AbstractAdiabaticityCriterion, CurvatureAdiabaticity, GradBAdiabaticity,
     CombinedAdiabaticity, JacobianAdiabaticity,
     AbstractBoundary, OpenBoundary, PeriodicBox, ReflectingBox, AbsorbingBox,
-    AbsorbingSphere, is_outside, apply_boundary,
+    AbsorbingSphere, AbsorbingShell, is_outside, apply_boundary,
     AbstractDetector, PlaneDetector, DiskDetector, SphereDetector,
     trace_first_crossing, trace_first_crossing!,
     EnergyHistogram, VDFHistogram, energy_bin, vdf_bin,
@@ -75,9 +75,15 @@ public ReturnCode, Field, ErasedField, ZeroField, PerpField, PotentialField,
     AbstractCollisionModel, NoCollision, CompositeCollision,
     BackgroundPlasma, BackgroundNeutral,
     LangevinCollision, CoulombCollision, coulomb_rates,
+    AbstractScatteringLaw, IsotropicScattering, ForwardScattering,
+    ScreenedRutherfordScattering, TabulatedAngularScattering,
+    AbstractSecondaryEnergyModel, FixedEnergyShare, FixedSecondaryEnergy,
+    OpalSecondaryEnergy, TabulatedSecondaryEnergy,
     AbstractCrossSection, ConstantCrossSection, PowerLawCrossSection, TabulatedCrossSection,
     AbstractMCCChannel, ElasticCollision, ChargeExchangeCollision,
-    ExcitationCollision, IonizationCollision, MCCCollision,
+    ExcitationCollision, IonizationCollision,
+    ElectronCaptureCollision, ElectronStrippingCollision,
+    MCCCollision, NeutralAtmosphere, ChargeStateCollision,
     sph2cart, cart2sph, sph2cartvec, cart2sphvec,
     bin_velocity_space, project_vdf,
     FillExtrap, ClampExtrap, WrapExtrap, PeriodicBC, OnTheFly, PreCompute, StorePolicy
@@ -93,6 +99,7 @@ include("utility/gpu_grid.jl")
 include("prepare.jl")
 include("collisions/prng.jl")
 include("collisions/backgrounds.jl")
+include("collisions/scattering.jl")
 include("collisions/models.jl")
 include("gc/gc.jl")
 include("gc/equations.jl")
@@ -160,14 +167,16 @@ function trace_boris_subcycled! end
     trace_boris_collisional!(
         xv_out, xv_in, param, dt, t0, nt, collisions::AbstractCollisionModel, alg = Boris();
         boundary = OpenBoundary(), seed = 0, props = nothing,
-        collision_counts = nothing, backend, workgroup_size
+        collision_counts = nothing, states_in = nothing, states_out = nothing,
+        backend, workgroup_size
     )
 
 Advance `N` particles in `(N, 6)` matrix `xv_in` over `nt` steps `dt` from `t0` using
 symmetric EM-BAOAB splitting (`E/B/F` Boris push interleaved with continuous plasma or
 neutral-gas Monte Carlo collisions `collisions`) and `isbits` `boundary` handling. Seeds
-each trajectory deterministically from `(seed, i)` for bit-identical CPU and GPU runs.
-Requires `BorisPushers` to be loaded.
+each trajectory deterministically from `(seed, i)` for bit-identical CPU and GPU runs,
+and optionally reads/writes integer per-particle charge-state multipliers via `states_in`
+and `states_out` (defaulting to `Int8(1)`). Requires `BorisPushers` to be loaded.
 """
 function trace_boris_collisional! end
 

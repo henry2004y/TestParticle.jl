@@ -14,8 +14,17 @@ Zero-overhead collision model representing a collisionless background.
 """
 struct NoCollision <: AbstractCollisionModel end
 
-@inline function _apply_collision(v, r, t, dt, p, ::NoCollision, rng::_ParticleRNG)
-    return v, rng, Int32(0)
+@inline function _apply_collision_state(
+        v, r, t, dt, p, ::NoCollision, rng::_ParticleRNG, state::Int8
+    )
+    return v, rng, Int32(0), state
+end
+
+@inline function _apply_collision(v, r, t, dt, p, model::AbstractCollisionModel, rng::_ParticleRNG)
+    v_new, rng_next, n_coll, _ = _apply_collision_state(
+        v, r, t, dt, p, model, rng, Int8(1)
+    )
+    return v_new, rng_next, n_coll
 end
 
 """
@@ -47,19 +56,20 @@ function Adapt.adapt_structure(to, c::CompositeCollision)
     return CompositeCollision(map(m -> Adapt.adapt(to, m), c.models))
 end
 
-@inline _apply_composite(::Tuple{}, v, r, t, dt, p, rng::_ParticleRNG, ncoll::Int32) =
-    (v, rng, ncoll)
+@inline _apply_composite(
+    ::Tuple{}, v, r, t, dt, p, rng::_ParticleRNG, ncoll::Int32, state::Int8
+) = (v, rng, ncoll, state)
 @inline function _apply_composite(
-        models::Tuple{M, Vararg}, v, r, t, dt, p, rng::_ParticleRNG, ncoll::Int32
+        models::Tuple{M, Vararg}, v, r, t, dt, p, rng::_ParticleRNG, ncoll::Int32, state::Int8
     ) where {M}
-    v1, rng1, c1 = _apply_collision(v, r, t, dt, p, models[1], rng)
-    return _apply_composite(Base.tail(models), v1, r, t, dt, p, rng1, ncoll + c1)
+    v1, rng1, c1, state1 = _apply_collision_state(v, r, t, dt, p, models[1], rng, state)
+    return _apply_composite(Base.tail(models), v1, r, t, dt, p, rng1, ncoll + c1, state1)
 end
 
-@inline function _apply_collision(
-        v, r, t, dt, p, c::CompositeCollision, rng::_ParticleRNG
+@inline function _apply_collision_state(
+        v, r, t, dt, p, c::CompositeCollision, rng::_ParticleRNG, state::Int8
     )
-    return _apply_composite(c.models, v, r, t, dt, p, rng, Int32(0))
+    return _apply_composite(c.models, v, r, t, dt, p, rng, Int32(0), state)
 end
 
 @inline function _particle_mass(p, ::Type{T}) where {T}
@@ -124,11 +134,11 @@ function Adapt.adapt_structure(to, c::LangevinCollision)
     )
 end
 
-@inline function _apply_collision(
-        v::SVector{3, T}, r, t, dt, p, c::LangevinCollision, rng::_ParticleRNG
+@inline function _apply_collision_state(
+        v::SVector{3, T}, r, t, dt, p, c::LangevinCollision, rng::_ParticleRNG, state::Int8
     ) where {T}
     ν_loc = T(_eval_scalar(c.ν, r, t))
-    ν_loc <= zero(T) && return v, rng, Int32(0)
+    ν_loc <= zero(T) && return v, rng, Int32(0), state
     T_loc = max(zero(T), T(_eval_scalar(c.T, r, t)))
     u_loc = SVector{3, T}(_eval_vec(c.u, r, t))
     m = _particle_mass(p, T)
@@ -137,7 +147,7 @@ end
     σ = sqrt(((T(c.kB) / m) * T_loc) * max(zero(T), -expm1(-T(2) * x)))
     ξ, rng_next = _randn3(T, rng)
     v_new = u_loc + c1 * (v - u_loc) + σ * ξ
-    return v_new, rng_next, Int32(0)
+    return v_new, rng_next, Int32(0), state
 end
 
 """
@@ -252,12 +262,12 @@ function coulomb_rates(
     return coulomb_rates(v, q, m, bg; r, t)
 end
 
-@inline function _apply_collision(
-        v::SVector{3, T}, r, t, dt, p, c::CoulombCollision, rng::_ParticleRNG
+@inline function _apply_collision_state(
+        v::SVector{3, T}, r, t, dt, p, c::CoulombCollision, rng::_ParticleRNG, state::Int8
     ) where {T}
     bg = c.background
     n_b = T(_eval_scalar(bg.n, r, t))
-    n_b <= zero(T) && return v, rng, Int32(0)
+    n_b <= zero(T) && return v, rng, Int32(0), state
 
     m = _particle_mass(p, T)
     q2m = T(p.q2m)
@@ -312,7 +322,7 @@ end
         σ_perp = sqrt(max(zero(T), C_perp1 * δt_eff))
         w = c1 * w + (σ_par * ξ[1]) * ŵ + (σ_perp * ξ[2]) * e1 + (σ_perp * ξ[3]) * e2
     end
-    return u_b + w, rng, Int32(0)
+    return u_b + w, rng, Int32(0), state
 end
 
 # --- Part B: Neutral-Gas Monte Carlo Collisions (MCC) ---
@@ -450,15 +460,25 @@ Abstract supertype for neutral-gas Monte Carlo collision reaction channels.
 abstract type AbstractMCCChannel end
 
 """
-    ElasticCollision(sigma)
+    ElasticCollision(sigma; scattering = IsotropicScattering())
 
-Isotropic center-of-mass elastic scattering channel with cross section `sigma(E_cm)`.
+Elastic scattering channel with cross section `sigma(E_cm)` and center-of-mass angular
+[`AbstractScatteringLaw`](@ref) `scattering`.
 """
-struct ElasticCollision{S} <: AbstractMCCChannel
+struct ElasticCollision{S, L <: AbstractScatteringLaw} <: AbstractMCCChannel
     sigma::S
+    scattering::L
 end
 
-Adapt.adapt_structure(to, ch::ElasticCollision) = ElasticCollision(Adapt.adapt(to, ch.sigma))
+function ElasticCollision(
+        sigma; scattering::AbstractScatteringLaw = IsotropicScattering()
+    )
+    return ElasticCollision{typeof(sigma), typeof(scattering)}(sigma, scattering)
+end
+
+Adapt.adapt_structure(to, ch::ElasticCollision) = ElasticCollision(
+    Adapt.adapt(to, ch.sigma); scattering = Adapt.adapt(to, ch.scattering)
+)
 
 """
     ChargeExchangeCollision(sigma)
@@ -474,57 +494,178 @@ Adapt.adapt_structure(to, ch::ChargeExchangeCollision) =
     ChargeExchangeCollision(Adapt.adapt(to, ch.sigma))
 
 """
-    ExcitationCollision(sigma, ΔE)
+    ExcitationCollision(sigma, ΔE; scattering = IsotropicScattering())
 
 Inelastic threshold excitation channel losing center-of-mass kinetic energy `ΔE` [J] and
-scattering isotropically in the center-of-mass frame.
+scattering via `scattering` ([`IsotropicScattering()`](@ref) by default, or
+[`ForwardScattering()`](@ref) for ASPEN-style beams).
 """
-struct ExcitationCollision{S, T <: AbstractFloat} <: AbstractMCCChannel
+struct ExcitationCollision{S, T <: AbstractFloat, L <: AbstractScatteringLaw} <:
+    AbstractMCCChannel
     sigma::S
     ΔE::T
-    function ExcitationCollision{S, T}(sigma::S, ΔE::T) where {S, T <: AbstractFloat}
+    scattering::L
+    function ExcitationCollision{S, T, L}(
+            sigma::S, ΔE::T, scattering::L
+        ) where {S, T <: AbstractFloat, L <: AbstractScatteringLaw}
         ΔE > 0 || throw(ArgumentError("Excitation threshold `ΔE` must be positive; got $ΔE."))
-        return new{S, T}(sigma, ΔE)
+        return new{S, T, L}(sigma, ΔE, scattering)
     end
 end
 
-function ExcitationCollision(sigma, ΔE::Real)
+function ExcitationCollision(
+        sigma, ΔE::Real; scattering::AbstractScatteringLaw = IsotropicScattering()
+    )
     T = float(typeof(ΔE))
-    return ExcitationCollision{typeof(sigma), T}(sigma, T(ΔE))
+    return ExcitationCollision{typeof(sigma), T, typeof(scattering)}(
+        sigma, T(ΔE), scattering
+    )
 end
 
-Adapt.adapt_structure(to, ch::ExcitationCollision) =
-    ExcitationCollision(Adapt.adapt(to, ch.sigma), ch.ΔE)
+Adapt.adapt_structure(to, ch::ExcitationCollision) = ExcitationCollision(
+    Adapt.adapt(to, ch.sigma), ch.ΔE; scattering = Adapt.adapt(to, ch.scattering)
+)
 
 """
-    IonizationCollision(sigma, E_ion; energy_share = 0.5)
+    IonizationCollision(
+        sigma, E_ion;
+        energy_share = 0.5, secondary = nothing, scattering = IsotropicScattering()
+    )
 
 Electron- or heavy-particle-impact ionization channel subtracting threshold `E_ion` [J]
-from the center-of-mass kinetic energy and allocating fraction `1 - energy_share` of the
-post-threshold energy to the scattered primary relative speed.
+from the center-of-mass kinetic energy and sampling secondary-electron energy via
+`secondary` ([`FixedEnergyShare(energy_share)`](@ref) when `secondary === nothing`).
 """
-struct IonizationCollision{S, T <: AbstractFloat} <: AbstractMCCChannel
+struct IonizationCollision{
+        S, T <: AbstractFloat, M <: AbstractSecondaryEnergyModel, L <: AbstractScatteringLaw,
+    } <: AbstractMCCChannel
     sigma::S
     E_ion::T
-    energy_share::T
-    function IonizationCollision{S, T}(
-            sigma::S, E_ion::T, energy_share::T
-        ) where {S, T <: AbstractFloat}
+    secondary::M
+    scattering::L
+    function IonizationCollision{S, T, M, L}(
+            sigma::S, E_ion::T, secondary::M, scattering::L
+        ) where {S, T <: AbstractFloat, M <: AbstractSecondaryEnergyModel, L <: AbstractScatteringLaw}
         E_ion > 0 ||
             throw(ArgumentError("Ionization threshold `E_ion` must be positive; got $E_ion."))
-        0 <= energy_share <= 1 ||
-            throw(ArgumentError("`energy_share` must lie in [0, 1]; got $energy_share."))
-        return new{S, T}(sigma, E_ion, energy_share)
+        return new{S, T, M, L}(sigma, E_ion, secondary, scattering)
     end
 end
 
-function IonizationCollision(sigma, E_ion::Real; energy_share::Real = 0.5)
-    T = float(promote_type(typeof(E_ion), typeof(energy_share)))
-    return IonizationCollision{typeof(sigma), T}(sigma, T(E_ion), T(energy_share))
+function IonizationCollision(
+        sigma, E_ion::Real;
+        energy_share::Real = 0.5,
+        secondary::Union{Nothing, AbstractSecondaryEnergyModel} = nothing,
+        scattering::AbstractScatteringLaw = IsotropicScattering(),
+    )
+    sec = secondary === nothing ? FixedEnergyShare(energy_share) : secondary
+    T = float(typeof(E_ion))
+    return IonizationCollision{typeof(sigma), T, typeof(sec), typeof(scattering)}(
+        sigma, T(E_ion), sec, scattering
+    )
 end
 
-Adapt.adapt_structure(to, ch::IonizationCollision) =
-    IonizationCollision(Adapt.adapt(to, ch.sigma), ch.E_ion; energy_share = ch.energy_share)
+function Base.getproperty(ch::IonizationCollision, sym::Symbol)
+    if sym === :energy_share
+        sec = getfield(ch, :secondary)
+        return sec isa FixedEnergyShare ? sec.share : nothing
+    end
+    return getfield(ch, sym)
+end
+
+Adapt.adapt_structure(to, ch::IonizationCollision) = IonizationCollision(
+    Adapt.adapt(to, ch.sigma),
+    ch.E_ion;
+    secondary = Adapt.adapt(to, ch.secondary),
+    scattering = Adapt.adapt(to, ch.scattering),
+)
+
+"""
+    ElectronCaptureCollision(sigma, ΔE = 0.0; new_state = Int8(0), scattering = ForwardScattering())
+
+Projectile electron-capture channel (e.g., `H⁺ + M -> H⁰ + M⁺`) subtracting inelastic
+defect `ΔE` [J] from the center-of-mass kinetic energy, scattering via `scattering`, and
+switching the tracked projectile charge-state multiplier to `new_state` (default `0`).
+"""
+struct ElectronCaptureCollision{S, T <: AbstractFloat, L <: AbstractScatteringLaw} <:
+    AbstractMCCChannel
+    sigma::S
+    ΔE::T
+    new_state::Int8
+    scattering::L
+    function ElectronCaptureCollision{S, T, L}(
+            sigma::S, ΔE::T, new_state::Int8, scattering::L
+        ) where {S, T <: AbstractFloat, L <: AbstractScatteringLaw}
+        ΔE >= 0 || throw(ArgumentError("Capture defect `ΔE` must be non-negative; got $ΔE."))
+        return new{S, T, L}(sigma, ΔE, new_state, scattering)
+    end
+end
+
+function ElectronCaptureCollision(
+        sigma, ΔE::Real = 0.0;
+        new_state::Integer = Int8(0),
+        scattering::AbstractScatteringLaw = ForwardScattering(),
+    )
+    T = float(typeof(ΔE))
+    return ElectronCaptureCollision{typeof(sigma), T, typeof(scattering)}(
+        sigma, T(ΔE), Int8(new_state), scattering
+    )
+end
+
+Adapt.adapt_structure(to, ch::ElectronCaptureCollision) = ElectronCaptureCollision(
+    Adapt.adapt(to, ch.sigma),
+    ch.ΔE;
+    new_state = ch.new_state,
+    scattering = Adapt.adapt(to, ch.scattering),
+)
+
+"""
+    ElectronStrippingCollision(
+        sigma, E_strip;
+        new_state = Int8(1), secondary = FixedEnergyShare(0.0), scattering = ForwardScattering()
+    )
+
+Projectile electron-stripping channel (e.g., `H⁰ + M -> H⁺ + M + e⁻`) subtracting
+stripping threshold `E_strip` [J] plus secondary energy sampled from `secondary`,
+scattering via `scattering`, and switching the projectile charge-state multiplier to
+`new_state` (default `1`).
+"""
+struct ElectronStrippingCollision{
+        S, T <: AbstractFloat, M <: AbstractSecondaryEnergyModel, L <: AbstractScatteringLaw,
+    } <: AbstractMCCChannel
+    sigma::S
+    E_strip::T
+    new_state::Int8
+    secondary::M
+    scattering::L
+    function ElectronStrippingCollision{S, T, M, L}(
+            sigma::S, E_strip::T, new_state::Int8, secondary::M, scattering::L
+        ) where {S, T <: AbstractFloat, M <: AbstractSecondaryEnergyModel, L <: AbstractScatteringLaw}
+        E_strip > 0 ||
+            throw(ArgumentError("Stripping threshold `E_strip` must be positive; got $E_strip."))
+        return new{S, T, M, L}(sigma, E_strip, new_state, secondary, scattering)
+    end
+end
+
+function ElectronStrippingCollision(
+        sigma, E_strip::Real;
+        new_state::Integer = Int8(1),
+        secondary::AbstractSecondaryEnergyModel = FixedEnergyShare(0.0),
+        scattering::AbstractScatteringLaw = ForwardScattering(),
+    )
+    T = float(typeof(E_strip))
+    return ElectronStrippingCollision{typeof(sigma), T, typeof(secondary), typeof(scattering)}(
+        sigma, T(E_strip), Int8(new_state), secondary, scattering
+    )
+end
+
+Adapt.adapt_structure(to, ch::ElectronStrippingCollision) = ElectronStrippingCollision(
+    Adapt.adapt(to, ch.sigma),
+    ch.E_strip;
+    new_state = ch.new_state,
+    secondary = Adapt.adapt(to, ch.secondary),
+    scattering = Adapt.adapt(to, ch.scattering),
+)
 
 @inline _channel_sigma(ch::ElasticCollision, E_cm::T) where {T} = max(zero(T), T(ch.sigma(E_cm)))
 @inline _channel_sigma(ch::ChargeExchangeCollision, E_cm::T) where {T} =
@@ -537,53 +678,89 @@ end
     E_cm > T(ch.E_ion) || return zero(T)
     return max(zero(T), T(ch.sigma(E_cm)))
 end
+@inline function _channel_sigma(ch::ElectronCaptureCollision, E_cm::T) where {T}
+    ch.ΔE > zero(ch.ΔE) && !(E_cm > T(ch.ΔE)) && return zero(T)
+    return max(zero(T), T(ch.sigma(E_cm)))
+end
+@inline function _channel_sigma(ch::ElectronStrippingCollision, E_cm::T) where {T}
+    E_cm > T(ch.E_strip) || return zero(T)
+    return max(zero(T), T(ch.sigma(E_cm)))
+end
 
 @inline function _reduced_mass(m::T, m_n::T) where {T}
     # Divide before multiplying to avoid SI mass-product underflow in Float32.
     return m <= m_n ? m / (one(T) + m / m_n) : m_n / (one(T) + m_n / m)
 end
 
-@inline function _cm_isotropic_scatter(
-        v::SVector{3, T}, v_n::SVector{3, T}, m::T, m_n::T, g_new::T, rng::_ParticleRNG
+@inline function _cm_scatter(
+        law::AbstractScatteringLaw, v::SVector{3, T}, v_n::SVector{3, T},
+        w::SVector{3, T}, g::T, E_cm::T, m::T, m_n::T, g_new::T, rng::_ParticleRNG
     ) where {T}
     inv_mtot = inv(m + m_n)
     f_p = m * inv_mtot
     f_n = m_n * inv_mtot
     v_cm = f_p * v + f_n * v_n
-    n̂, rng_next = _sample_unit_sphere(T, rng)
+    n̂, rng_next = _sample_cm_direction(law, w, g, E_cm, rng)
     return v_cm + (f_n * g_new) * n̂, rng_next
 end
 
 @inline function _scatter_channel(
-        ::ElasticCollision, v::SVector{3, T}, v_n::SVector{3, T},
-        g::T, E_cm::T, m::T, m_n::T, μ::T, rng::_ParticleRNG
+        ch::ElasticCollision, v::SVector{3, T}, v_n::SVector{3, T},
+        w::SVector{3, T}, g::T, E_cm::T, m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8
     ) where {T}
-    return _cm_isotropic_scatter(v, v_n, m, m_n, g, rng)
+    v_new, rng_next = _cm_scatter(ch.scattering, v, v_n, w, g, E_cm, m, m_n, g, rng)
+    return v_new, rng_next, state
 end
 
 @inline function _scatter_channel(
         ::ChargeExchangeCollision, v::SVector{3, T}, v_n::SVector{3, T},
-        g::T, E_cm::T, m::T, m_n::T, μ::T, rng::_ParticleRNG
+        w::SVector{3, T}, g::T, E_cm::T, m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8
     ) where {T}
-    return v_n, rng
+    return v_n, rng, state
 end
 
 @inline function _scatter_channel(
         ch::ExcitationCollision, v::SVector{3, T}, v_n::SVector{3, T},
-        g::T, E_cm::T, m::T, m_n::T, μ::T, rng::_ParticleRNG
+        w::SVector{3, T}, g::T, E_cm::T, m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8
     ) where {T}
     E_rem = max(zero(T), E_cm - T(ch.ΔE))
     g_new = sqrt(T(2) * (E_rem / μ))
-    return _cm_isotropic_scatter(v, v_n, m, m_n, g_new, rng)
+    v_new, rng_next = _cm_scatter(ch.scattering, v, v_n, w, g, E_cm, m, m_n, g_new, rng)
+    return v_new, rng_next, state
 end
 
 @inline function _scatter_channel(
         ch::IonizationCollision, v::SVector{3, T}, v_n::SVector{3, T},
-        g::T, E_cm::T, m::T, m_n::T, μ::T, rng::_ParticleRNG
+        w::SVector{3, T}, g::T, E_cm::T, m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8
     ) where {T}
-    E_rem = max(zero(T), (one(T) - T(ch.energy_share)) * (E_cm - T(ch.E_ion)))
+    E_avail = max(zero(T), E_cm - T(ch.E_ion))
+    E_sec, rng1 = _sample_secondary_energy(ch.secondary, E_cm, E_avail, rng)
+    E_rem = max(zero(T), E_avail - E_sec)
     g_new = sqrt(T(2) * (E_rem / μ))
-    return _cm_isotropic_scatter(v, v_n, m, m_n, g_new, rng)
+    v_new, rng_next = _cm_scatter(ch.scattering, v, v_n, w, g, E_cm, m, m_n, g_new, rng1)
+    return v_new, rng_next, state
+end
+
+@inline function _scatter_channel(
+        ch::ElectronCaptureCollision, v::SVector{3, T}, v_n::SVector{3, T},
+        w::SVector{3, T}, g::T, E_cm::T, m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8
+    ) where {T}
+    E_rem = max(zero(T), E_cm - T(ch.ΔE))
+    g_new = iszero(ch.ΔE) ? g : sqrt(T(2) * (E_rem / μ))
+    v_new, rng_next = _cm_scatter(ch.scattering, v, v_n, w, g, E_cm, m, m_n, g_new, rng)
+    return v_new, rng_next, ch.new_state
+end
+
+@inline function _scatter_channel(
+        ch::ElectronStrippingCollision, v::SVector{3, T}, v_n::SVector{3, T},
+        w::SVector{3, T}, g::T, E_cm::T, m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8
+    ) where {T}
+    E_avail = max(zero(T), E_cm - T(ch.E_strip))
+    E_sec, rng1 = _sample_secondary_energy(ch.secondary, E_cm, E_avail, rng)
+    E_rem = max(zero(T), E_avail - E_sec)
+    g_new = sqrt(T(2) * (E_rem / μ))
+    v_new, rng_next = _cm_scatter(ch.scattering, v, v_n, w, g, E_cm, m, m_n, g_new, rng1)
+    return v_new, rng_next, ch.new_state
 end
 
 """
@@ -649,29 +826,29 @@ end
 
 @inline function _mcc_select_and_scatter(
         channels::Tuple{C}, r_target::T, acc::T,
-        n_n::T, g::T, E_cm::T, v::SVector{3, T}, v_n::SVector{3, T},
-        m::T, m_n::T, μ::T, rng::_ParticleRNG
+        n_n::T, w::SVector{3, T}, g::T, E_cm::T, v::SVector{3, T}, v_n::SVector{3, T},
+        m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8
     ) where {C, T}
-    return _scatter_channel(channels[1], v, v_n, g, E_cm, m, m_n, μ, rng)
+    return _scatter_channel(channels[1], v, v_n, w, g, E_cm, m, m_n, μ, rng, state)
 end
 
 @inline function _mcc_select_and_scatter(
         channels::Tuple{C1, C2, Vararg}, r_target::T, acc::T,
-        n_n::T, g::T, E_cm::T, v::SVector{3, T}, v_n::SVector{3, T},
-        m::T, m_n::T, μ::T, rng::_ParticleRNG
+        n_n::T, w::SVector{3, T}, g::T, E_cm::T, v::SVector{3, T}, v_n::SVector{3, T},
+        m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8
     ) where {C1, C2, T}
     ν1 = n_n * _channel_sigma(channels[1], E_cm) * g
     acc_next = acc + ν1
     if r_target <= acc_next
-        return _scatter_channel(channels[1], v, v_n, g, E_cm, m, m_n, μ, rng)
+        return _scatter_channel(channels[1], v, v_n, w, g, E_cm, m, m_n, μ, rng, state)
     end
     return _mcc_select_and_scatter(
-        Base.tail(channels), r_target, acc_next, n_n, g, E_cm, v, v_n, m, m_n, μ, rng
+        Base.tail(channels), r_target, acc_next, n_n, w, g, E_cm, v, v_n, m, m_n, μ, rng, state
     )
 end
 
-@inline function _apply_collision(
-        v::SVector{3, T}, r, t, dt, p, mcc::MCCCollision, rng::_ParticleRNG
+@inline function _apply_collision_state(
+        v::SVector{3, T}, r, t, dt, p, mcc::MCCCollision, rng::_ParticleRNG, state::Int8
     ) where {T}
     dt_T = T(dt)
     bg = mcc.background
@@ -682,7 +859,7 @@ end
 
     if mcc.ν_max === nothing
         n_n = T(_eval_scalar(bg.n, r, t))
-        n_n <= zero(T) && return v, rng, Int32(0)
+        n_n <= zero(T) && return v, rng, Int32(0), state
         T_n = max(zero(T), T(_eval_scalar(bg.T, r, t)))
         u_n = SVector{3, T}(_eval_vec(bg.u, r, t))
         v_n, rng = _sample_neutral_velocity(T, u_n, T_n, m_n, kB, rng)
@@ -690,29 +867,30 @@ end
         g = hypot(w[1], w[2], w[3])
         E_cm = T(0.5) * μ * (g * g)
         ν_tot = _mcc_total_rate(mcc.channels, n_n, g, E_cm)
-        ν_tot <= zero(T) && return v, rng, Int32(0)
+        ν_tot <= zero(T) && return v, rng, Int32(0), state
 
         P_coll = -expm1(-ν_tot * dt_T)
         u, rng = _rand_open(T, rng)
-        u < P_coll || return v, rng, Int32(0)
+        u < P_coll || return v, rng, Int32(0), state
 
         r_target = (u / P_coll) * ν_tot
-        v_new, rng = _mcc_select_and_scatter(
-            mcc.channels, r_target, zero(T), n_n, g, E_cm, v, v_n, m, m_n, μ, rng
+        v_new, rng, state_next = _mcc_select_and_scatter(
+            mcc.channels, r_target, zero(T), n_n, w, g, E_cm, v, v_n, m, m_n, μ, rng, state
         )
-        return v_new, rng, Int32(1)
+        return v_new, rng, Int32(1), state_next
     else
         ν_max = T(mcc.ν_max)
         u1, rng = _rand_open(T, rng)
         τ = -log(u1) / ν_max
-        τ < dt_T || return v, rng, Int32(0)
+        τ < dt_T || return v, rng, Int32(0), state
 
         n_n = T(_eval_scalar(bg.n, r, t))
-        n_n <= zero(T) && return v, rng, Int32(0)
+        n_n <= zero(T) && return v, rng, Int32(0), state
         T_n = max(zero(T), T(_eval_scalar(bg.T, r, t)))
         u_n = SVector{3, T}(_eval_vec(bg.u, r, t))
 
         v_cur = v
+        state_cur = state
         n_coll = Int32(0)
         while τ < dt_T
             v_n, rng = _sample_neutral_velocity(T, u_n, T_n, m_n, kB, rng)
@@ -727,15 +905,237 @@ end
             u2, rng = _rand_open(T, rng)
             r_target = u2 * ν_max
             if r_target < ν_tot
-                v_cur, rng = _mcc_select_and_scatter(
-                    mcc.channels, r_target, zero(T), n_n, g, E_cm,
-                    v_cur, v_n, m, m_n, μ, rng
+                v_cur, rng, state_cur = _mcc_select_and_scatter(
+                    mcc.channels, r_target, zero(T), n_n, w, g, E_cm,
+                    v_cur, v_n, m, m_n, μ, rng, state_cur
                 )
                 n_coll += Int32(1)
             end
             u3, rng = _rand_open(T, rng)
             τ += -log(u3) / ν_max
         end
-        return v_cur, rng, n_coll
+        return v_cur, rng, n_coll, state_cur
     end
 end
+
+# --- Multi-Species Neutral Atmosphere & Dynamic Charge-State Dispatch ---
+
+"""
+    NeutralAtmosphere(species::MCCCollision...; ν_max = nothing)
+
+Multi-species background neutral atmosphere combining several [`MCCCollision`](@ref)
+species entries under a single joint collision probability / null-collision rate bound `ν_max`
+[s⁻¹]. At each collision event, at most one species and channel is selected in proportion to
+its partial rate `n_s σ_{s,k}(E_cm) |v - v_n|`.
+"""
+struct NeutralAtmosphere{S <: Tuple, NM <: Union{Nothing, AbstractFloat}} <:
+    AbstractCollisionModel
+    species::S
+    ν_max::NM
+end
+
+function NeutralAtmosphere(
+        species::MCCCollision...; ν_max::Union{Nothing, Real} = nothing
+    )
+    !isempty(species) ||
+        throw(ArgumentError("NeutralAtmosphere requires at least one MCCCollision species."))
+    ν_max_val = if ν_max === nothing
+        nothing
+    else
+        ν_max > 0 || throw(ArgumentError("Null-collision bound `ν_max` must be positive."))
+        float(ν_max)
+    end
+    return NeutralAtmosphere{typeof(species), typeof(ν_max_val)}(species, ν_max_val)
+end
+
+function Adapt.adapt_structure(to, natm::NeutralAtmosphere)
+    return NeutralAtmosphere(map(s -> Adapt.adapt(to, s), natm.species), natm.ν_max)
+end
+
+@inline function _atmo_sample_one(
+        mcc::MCCCollision, r, t, v::SVector{3, T}, m::T, rng::_ParticleRNG
+    ) where {T}
+    bg = mcc.background
+    n_n = T(_eval_scalar(bg.n, r, t))
+    m_n = T(bg.m)
+    μ = _reduced_mass(m, m_n)
+    if n_n <= zero(T)
+        z = zero(T)
+        zv = zero(SVector{3, T})
+        return (n_n = z, v_n = zv, w = v, g = z, E_cm = z, m_n = m_n, μ = μ, ν_s = z), rng
+    end
+    T_n = max(zero(T), T(_eval_scalar(bg.T, r, t)))
+    u_n = SVector{3, T}(_eval_vec(bg.u, r, t))
+    v_n, rng1 = _sample_neutral_velocity(T, u_n, T_n, m_n, T(bg.kB), rng)
+    w = v - v_n
+    g = hypot(w[1], w[2], w[3])
+    E_cm = T(0.5) * μ * (g * g)
+    ν_s = _mcc_total_rate(mcc.channels, n_n, g, E_cm)
+    return (n_n = n_n, v_n = v_n, w = w, g = g, E_cm = E_cm, m_n = m_n, μ = μ, ν_s = ν_s), rng1
+end
+
+@inline _atmo_sample_species(::Tuple{}, r, t, v, m, rng::_ParticleRNG) = ((), rng)
+@inline function _atmo_sample_species(
+        species::Tuple{M, Vararg}, r, t, v::SVector{3, T}, m::T, rng::_ParticleRNG
+    ) where {M, T}
+    s1, rng1 = _atmo_sample_one(species[1], r, t, v, m, rng)
+    rest, rng_out = _atmo_sample_species(Base.tail(species), r, t, v, m, rng1)
+    return (s1, rest...), rng_out
+end
+
+@inline _sum_species_rates(sampled::Tuple{S}) where {S} = sampled[1].ν_s
+@inline _sum_species_rates(sampled::Tuple{S1, S2, Vararg}) where {S1, S2} =
+    sampled[1].ν_s + _sum_species_rates(Base.tail(sampled))
+
+@inline function _atmo_select_and_scatter(
+        species::Tuple{M}, sampled::Tuple{S}, r_target, acc::T,
+        v::SVector{3, T}, m::T, rng::_ParticleRNG, state::Int8
+    ) where {M, S, T}
+    s = sampled[1]
+    return _mcc_select_and_scatter(
+        species[1].channels, r_target, acc, s.n_n, s.w, s.g, s.E_cm,
+        v, s.v_n, m, s.m_n, s.μ, rng, state
+    )
+end
+
+@inline function _atmo_select_and_scatter(
+        species::Tuple{M1, M2, Vararg}, sampled::Tuple{S1, S2, Vararg}, r_target, acc::T,
+        v::SVector{3, T}, m::T, rng::_ParticleRNG, state::Int8
+    ) where {M1, M2, S1, S2, T}
+    s = sampled[1]
+    acc_next = acc + s.ν_s
+    if r_target <= acc_next
+        return _mcc_select_and_scatter(
+            species[1].channels, r_target, acc, s.n_n, s.w, s.g, s.E_cm,
+            v, s.v_n, m, s.m_n, s.μ, rng, state
+        )
+    end
+    return _atmo_select_and_scatter(
+        Base.tail(species), Base.tail(sampled), r_target, acc_next, v, m, rng, state
+    )
+end
+
+@inline function _apply_collision_state(
+        v::SVector{3, T}, r, t, dt, p, natm::NeutralAtmosphere, rng::_ParticleRNG, state::Int8
+    ) where {T}
+    dt_T = T(dt)
+    m = _particle_mass(p, T)
+    if natm.ν_max === nothing
+        sampled, rng1 = _atmo_sample_species(natm.species, r, t, v, m, rng)
+        ν_tot = _sum_species_rates(sampled)
+        ν_tot <= zero(T) && return v, rng1, Int32(0), state
+
+        P_coll = -expm1(-ν_tot * dt_T)
+        u, rng2 = _rand_open(T, rng1)
+        u < P_coll || return v, rng2, Int32(0), state
+
+        r_target = (u / P_coll) * ν_tot
+        v_new, rng_out, state_next = _atmo_select_and_scatter(
+            natm.species, sampled, r_target, zero(T), v, m, rng2, state
+        )
+        return v_new, rng_out, Int32(1), state_next
+    else
+        ν_max = T(natm.ν_max)
+        u1, rng = _rand_open(T, rng)
+        τ = -log(u1) / ν_max
+        τ < dt_T || return v, rng, Int32(0), state
+
+        v_cur = v
+        state_cur = state
+        n_coll = Int32(0)
+        while τ < dt_T
+            sampled, rng = _atmo_sample_species(natm.species, r, t, v_cur, m, rng)
+            ν_tot = _sum_species_rates(sampled)
+            ν_tot > ν_max && error(
+                "NeutralAtmosphere sampled total collision rate exceeded ν_max; " *
+                    "increase ν_max or use ν_max = nothing."
+            )
+            u2, rng = _rand_open(T, rng)
+            r_target = u2 * ν_max
+            if r_target < ν_tot
+                v_cur, rng, state_cur = _atmo_select_and_scatter(
+                    natm.species, sampled, r_target, zero(T), v_cur, m, rng, state_cur
+                )
+                n_coll += Int32(1)
+            end
+            u3, rng = _rand_open(T, rng)
+            τ += -log(u3) / ν_max
+        end
+        return v_cur, rng, n_coll, state_cur
+    end
+end
+
+"""
+    ChargeStateCollision(state => model, ...)
+
+Dispatches between per-state [`AbstractCollisionModel`](@ref) entries based on the
+particle's integer charge-state multiplier `q_state::Int8` (e.g., `Int8(1) => atm_Hp`
+for protons and `Int8(0) => atm_H0` for energetic neutral hydrogen). Unmapped states advance
+free of collisions.
+"""
+struct ChargeStateCollision{N, M <: Tuple} <: AbstractCollisionModel
+    states::NTuple{N, Int8}
+    models::M
+end
+
+function ChargeStateCollision(pairs::Pair{<:Integer, <:AbstractCollisionModel}...)
+    !isempty(pairs) ||
+        throw(ArgumentError("ChargeStateCollision requires at least one state => model pair."))
+    st = ntuple(i -> Int8(first(pairs[i])), length(pairs))
+    allunique(st) ||
+        throw(ArgumentError("ChargeStateCollision charge states must be unique."))
+    mods = ntuple(i -> last(pairs[i]), length(pairs))
+    return ChargeStateCollision{length(pairs), typeof(mods)}(st, mods)
+end
+
+function Adapt.adapt_structure(to, cs::ChargeStateCollision)
+    return ChargeStateCollision(cs.states, map(m -> Adapt.adapt(to, m), cs.models))
+end
+
+@inline function _apply_charge_state(
+        ::Tuple{}, ::Tuple{}, v, r, t, dt, p, rng::_ParticleRNG, state::Int8
+    )
+    return v, rng, Int32(0), state
+end
+
+@inline function _apply_charge_state(
+        states::Tuple{Int8, Vararg}, models::Tuple{M, Vararg},
+        v, r, t, dt, p, rng::_ParticleRNG, state::Int8
+    ) where {M}
+    if state == states[1]
+        return _apply_collision_state(v, r, t, dt, p, models[1], rng, state)
+    end
+    return _apply_charge_state(
+        Base.tail(states), Base.tail(models), v, r, t, dt, p, rng, state
+    )
+end
+
+@inline function _apply_collision_state(
+        v, r, t, dt, p, cs::ChargeStateCollision, rng::_ParticleRNG, state::Int8
+    )
+    return _apply_charge_state(cs.states, cs.models, v, r, t, dt, p, rng, state)
+end
+
+# Compile-time charge-state trait so fixed-charge models incur zero overhead.
+@inline _channel_changes_state(::Type) = false
+@inline _channel_changes_state(::Type{<:ElectronCaptureCollision}) = true
+@inline _channel_changes_state(::Type{<:ElectronStrippingCollision}) = true
+
+@generated function _tuple_channel_changes_state(::Type{CH}) where {CH <: Tuple}
+    res = any(_channel_changes_state, fieldtypes(CH))
+    return :($res)
+end
+
+@generated function _tuple_has_charge_states(::Type{T}) where {T <: Tuple}
+    res = any(_has_charge_states, fieldtypes(T))
+    return :($res)
+end
+
+@inline _has_charge_states(::Type) = false
+@inline _has_charge_states(::Type{<:ChargeStateCollision}) = true
+@inline _has_charge_states(::Type{MCCCollision{BG, CH, NM}}) where {BG, CH, NM} =
+    _tuple_channel_changes_state(CH)
+@inline _has_charge_states(::Type{NeutralAtmosphere{S, NM}}) where {S, NM} =
+    _tuple_has_charge_states(S)
+@inline _has_charge_states(::Type{CompositeCollision{C}}) where {C} =
+    _tuple_has_charge_states(C)

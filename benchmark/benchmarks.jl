@@ -578,4 +578,40 @@ let
         $xv_out, $xv_in, $p_coll, $dt_coll, 0.0, 50, $coll_comp, Boris();
         boundary = $pb_coll, seed = 1, collision_counts = $counts, backend = CPU()
     )
+
+    bg_co2 = TP.BackgroundNeutral(44.0 * Proton.m, 1.0e18, 200.0)
+    bg_o = TP.BackgroundNeutral(16.0 * Proton.m, 2.0e17, 200.0)
+    cs_asp = TP.ConstantCrossSection(1.0e-19)
+    atm_Hp = TP.NeutralAtmosphere(
+        TP.MCCCollision(
+            bg_co2,
+            TP.ElasticCollision(cs_asp; scattering = TP.ScreenedRutherfordScattering(0.05)),
+            TP.ElectronCaptureCollision(cs_asp, 2.0 * TP.eV),
+        ),
+        TP.MCCCollision(
+            bg_o,
+            TP.IonizationCollision(
+                cs_asp, 13.6 * TP.eV;
+                secondary = TP.OpalSecondaryEnergy(10.0 * TP.eV),
+                scattering = TP.ForwardScattering(),
+            ),
+        );
+        ν_max = 5.0e4,
+    )
+    atm_H0 = TP.NeutralAtmosphere(
+        TP.MCCCollision(
+            bg_co2,
+            TP.ElasticCollision(cs_asp; scattering = TP.ScreenedRutherfordScattering(0.05)),
+            TP.ElectronStrippingCollision(cs_asp, 13.6 * TP.eV),
+        );
+        ν_max = 5.0e4,
+    )
+    coll_aspen = TP.ChargeStateCollision(Int8(1) => atm_Hp, Int8(0) => atm_H0)
+    states_in = fill(Int8(1), n_batch)
+    states_out = similar(states_in)
+    SUITE["collisions"]["batch H+/H0 charge-state atmosphere (CPU, N=256)"] = @benchmarkable TP.trace_boris_collisional!(
+        $xv_out, $xv_in, $p_coll, $dt_coll, 0.0, 50, $coll_aspen, Boris();
+        seed = 1, collision_counts = $counts, states_in = $states_in,
+        states_out = $states_out, backend = CPU()
+    )
 end

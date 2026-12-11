@@ -189,3 +189,48 @@ end
 
 @inline apply_boundary(r::SVector{3}, v::SVector{3}, b::AbsorbingSphere) =
     (r, v, is_outside(r, b))
+
+"""
+    AbsorbingShell(r_min, r_max; center = SA[0.0, 0.0, 0.0])
+    AbsorbingShell(center, r_min, r_max)
+
+Spherical-shell absorbing domain terminating particles whose radial distance
+`|r - center|` lies outside `[r_min, r_max]`. Also callable as an `isoutside(u, p, t)`
+predicate.
+"""
+struct AbsorbingShell{T <: AbstractFloat} <: AbstractBoundary
+    center::SVector{3, T}
+    r_min::T
+    r_max::T
+    function AbsorbingShell{T}(
+            center::SVector{3, T}, r_min::T, r_max::T
+        ) where {T <: AbstractFloat}
+        r_min >= 0 ||
+            throw(ArgumentError("AbsorbingShell r_min must be non-negative; got $r_min."))
+        r_max > r_min ||
+            throw(
+            ArgumentError(
+                "AbsorbingShell requires r_max > r_min; got r_min = $r_min, r_max = $r_max."
+            )
+        )
+        return new{T}(center, r_min, r_max)
+    end
+end
+
+function AbsorbingShell(r_min::Real, r_max::Real; center = SA[0.0, 0.0, 0.0])
+    length(center) == 3 ||
+        throw(ArgumentError("AbsorbingShell requires a 3-element `center`."))
+    T = float(promote_type(typeof(r_min), typeof(r_max), eltype(center)))
+    c_s = SVector{3, T}(center[1], center[2], center[3])
+    return AbsorbingShell{T}(c_s, T(r_min), T(r_max))
+end
+
+AbsorbingShell(center, r_min::Real, r_max::Real) = AbsorbingShell(r_min, r_max; center)
+
+@inline function is_outside(r, b::AbsorbingShell)
+    d = hypot(r[1] - b.center[1], r[2] - b.center[2], r[3] - b.center[3])
+    return d < b.r_min || d > b.r_max
+end
+
+@inline apply_boundary(r::SVector{3}, v::SVector{3}, b::AbsorbingShell) =
+    (r, v, is_outside(r, b))
