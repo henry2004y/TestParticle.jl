@@ -234,3 +234,63 @@ end
 
 @inline apply_boundary(r::SVector{3}, v::SVector{3}, b::AbsorbingShell) =
     (r, v, is_outside(r, b))
+
+"""
+    ExitFate::Int8
+
+Particle termination/status classification returned by [`boundary_fate`](@ref) and the
+collisional/optical-depth Boris tracers:
+- `FATE_ACTIVE` (`0`): particle remained active in the domain above `E_min`.
+- `FATE_INNER_BOUNDARY` (`1`): absorbed at the inner boundary (`r < r_min` of [`AbsorbingShell`](@ref)).
+- `FATE_OUTER_BOUNDARY` (`2`): absorbed at the outer boundary (`AbsorbingShell`, [`AbsorbingSphere`](@ref), or [`AbsorbingBox`](@ref)).
+- `FATE_THERMALIZED` (`3`): kinetic energy dropped to or below `E_min`.
+- `FATE_OUTSIDE` (`4`): terminated by a custom `isoutside(u, p, t)` predicate.
+- `FATE_MAX_SUBSTEPS` (`5`): adaptive optical-depth substep budget exhausted before interval completion.
+"""
+@enum ExitFate::Int8 begin
+    FATE_ACTIVE = Int8(0)
+    FATE_INNER_BOUNDARY = Int8(1)
+    FATE_OUTER_BOUNDARY = Int8(2)
+    FATE_THERMALIZED = Int8(3)
+    FATE_OUTSIDE = Int8(4)
+    FATE_MAX_SUBSTEPS = Int8(5)
+end
+
+"""
+    boundary_fate(r, boundary::AbstractBoundary) -> ExitFate
+
+Classify position `r` against `boundary` as [`FATE_ACTIVE`](@ref ExitFate),
+[`FATE_INNER_BOUNDARY`](@ref ExitFate), or [`FATE_OUTER_BOUNDARY`](@ref ExitFate).
+"""
+@inline boundary_fate(r, b::AbstractBoundary) =
+    is_outside(r, b) ? FATE_OUTER_BOUNDARY : FATE_ACTIVE
+
+@inline boundary_fate(r, ::Union{OpenBoundary, PeriodicBox, ReflectingBox}) = FATE_ACTIVE
+
+@inline boundary_fate(r, b::Union{AbsorbingBox, AbsorbingSphere}) =
+    is_outside(r, b) ? FATE_OUTER_BOUNDARY : FATE_ACTIVE
+
+@inline function boundary_fate(r, b::AbsorbingShell)
+    d = hypot(r[1] - b.center[1], r[2] - b.center[2], r[3] - b.center[3])
+    d < b.r_min && return FATE_INNER_BOUNDARY
+    d > b.r_max && return FATE_OUTER_BOUNDARY
+    return FATE_ACTIVE
+end
+
+@inline function _apply_boundary_fate(r::SVector{3}, v::SVector{3}, b::AbstractBoundary)
+    r_new, v_new, absorbed = apply_boundary(r, v, b)
+    return r_new, v_new, absorbed ? FATE_OUTER_BOUNDARY : FATE_ACTIVE
+end
+
+@inline function _apply_boundary_fate(
+        r::SVector{3}, v::SVector{3}, b::Union{OpenBoundary, PeriodicBox, ReflectingBox}
+    )
+    r_new, v_new, _ = apply_boundary(r, v, b)
+    return r_new, v_new, FATE_ACTIVE
+end
+
+@inline function _apply_boundary_fate(
+        r::SVector{3}, v::SVector{3}, b::Union{AbsorbingBox, AbsorbingSphere, AbsorbingShell}
+    )
+    return r, v, boundary_fate(r, b)
+end

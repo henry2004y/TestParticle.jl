@@ -7,6 +7,7 @@ import TestParticle as TP
 # `UndefVarError` on use, e.g. after a rename that misses the declaration.
 @testset "Public names are defined" begin
     @test all(name -> isdefined(TP, name), names(TP))
+    @test Base.isexported(TP, :OpticalDepthBoris)
 end
 
 end

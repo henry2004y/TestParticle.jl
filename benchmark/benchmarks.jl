@@ -562,19 +562,19 @@ let
     xv_out = similar(xv_in)
     counts = zeros(Int32, n_batch)
 
-    SUITE["collisions"]["batch Langevin (CPU, N=256)"] = @benchmarkable TP.trace_boris_collisional!(
+    SUITE["collisions"]["batch Langevin (N=256)"] = @benchmarkable TP.trace_boris_collisional!(
         $xv_out, $xv_in, $p_coll, $dt_coll, 0.0, 50, $coll_lang, Boris();
         seed = 1, backend = CPU()
     )
-    SUITE["collisions"]["batch Coulomb (CPU, N=256)"] = @benchmarkable TP.trace_boris_collisional!(
+    SUITE["collisions"]["batch Coulomb (N=256)"] = @benchmarkable TP.trace_boris_collisional!(
         $xv_out, $xv_in, $p_coll, $dt_coll, 0.0, 50, $coll_coul, Boris();
         seed = 1, backend = CPU()
     )
-    SUITE["collisions"]["batch MCC null-collision (CPU, N=256)"] = @benchmarkable TP.trace_boris_collisional!(
+    SUITE["collisions"]["batch MCC null-collision (N=256)"] = @benchmarkable TP.trace_boris_collisional!(
         $xv_out, $xv_in, $p_coll, $dt_coll, 0.0, 50, $coll_mcc, Boris();
         seed = 1, collision_counts = $counts, backend = CPU()
     )
-    SUITE["collisions"]["batch Composite Coulomb+MCC (CPU, N=256)"] = @benchmarkable TP.trace_boris_collisional!(
+    SUITE["collisions"]["batch Composite Coulomb+MCC (N=256)"] = @benchmarkable TP.trace_boris_collisional!(
         $xv_out, $xv_in, $p_coll, $dt_coll, 0.0, 50, $coll_comp, Boris();
         boundary = $pb_coll, seed = 1, collision_counts = $counts, backend = CPU()
     )
@@ -613,5 +613,16 @@ let
         $xv_out, $xv_in, $p_coll, $dt_coll, 0.0, 50, $coll_aspen, Boris();
         seed = 1, collision_counts = $counts, states_in = $states_in,
         states_out = $states_out, backend = CPU()
+    )
+    od_bench = TP.OpticalDepthBoris(Boris(); safety = 0.05, max_optical_depth = 0.1, max_substeps = 16)
+    fates_bench = fill(TP.FATE_ACTIVE, n_batch)
+    hist_bench = TP.RadialDepositionHistogram(16, 0.0, 1.0e5)
+    SUITE["collisions"]["batch OpticalDepthBoris atmosphere + RadialDeposition (CPU, N=256)"] = @benchmarkable (
+        TP.empty!($hist_bench);
+        TP.trace_boris_collisional!(
+            $xv_out, $xv_in, $p_coll, $dt_coll, 0.0, 50, $coll_aspen, $od_bench;
+            seed = 1, collision_counts = $counts, states_in = $states_in,
+            states_out = $states_out, fates = $fates_bench, recorder = $hist_bench, backend = CPU()
+        )
     )
 end

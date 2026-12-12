@@ -15,7 +15,8 @@ Zero-overhead collision model representing a collisionless background.
 struct NoCollision <: AbstractCollisionModel end
 
 @inline function _apply_collision_state(
-        v, r, t, dt, p, ::NoCollision, rng::_ParticleRNG, state::Int8
+        v, r, t, dt, p, ::NoCollision, rng::_ParticleRNG, state::Int8,
+        ::AbstractCollisionRecorder = NoRecorder(),
     )
     return v, rng, Int32(0), state
 end
@@ -57,19 +58,26 @@ function Adapt.adapt_structure(to, c::CompositeCollision)
 end
 
 @inline _apply_composite(
-    ::Tuple{}, v, r, t, dt, p, rng::_ParticleRNG, ncoll::Int32, state::Int8
+    ::Tuple{}, v, r, t, dt, p, rng::_ParticleRNG, ncoll::Int32, state::Int8,
+    ::AbstractCollisionRecorder,
 ) = (v, rng, ncoll, state)
 @inline function _apply_composite(
-        models::Tuple{M, Vararg}, v, r, t, dt, p, rng::_ParticleRNG, ncoll::Int32, state::Int8
+        models::Tuple{M, Vararg}, v, r, t, dt, p, rng::_ParticleRNG, ncoll::Int32,
+        state::Int8, recorder::AbstractCollisionRecorder,
     ) where {M}
-    v1, rng1, c1, state1 = _apply_collision_state(v, r, t, dt, p, models[1], rng, state)
-    return _apply_composite(Base.tail(models), v1, r, t, dt, p, rng1, ncoll + c1, state1)
+    v1, rng1, c1, state1 = _apply_collision_state(
+        v, r, t, dt, p, models[1], rng, state, recorder
+    )
+    return _apply_composite(
+        Base.tail(models), v1, r, t, dt, p, rng1, ncoll + c1, state1, recorder
+    )
 end
 
 @inline function _apply_collision_state(
-        v, r, t, dt, p, c::CompositeCollision, rng::_ParticleRNG, state::Int8
+        v, r, t, dt, p, c::CompositeCollision, rng::_ParticleRNG, state::Int8,
+        recorder::AbstractCollisionRecorder = NoRecorder(),
     )
-    return _apply_composite(c.models, v, r, t, dt, p, rng, Int32(0), state)
+    return _apply_composite(c.models, v, r, t, dt, p, rng, Int32(0), state, recorder)
 end
 
 @inline function _particle_mass(p, ::Type{T}) where {T}
@@ -135,7 +143,8 @@ function Adapt.adapt_structure(to, c::LangevinCollision)
 end
 
 @inline function _apply_collision_state(
-        v::SVector{3, T}, r, t, dt, p, c::LangevinCollision, rng::_ParticleRNG, state::Int8
+        v::SVector{3, T}, r, t, dt, p, c::LangevinCollision, rng::_ParticleRNG, state::Int8,
+        ::AbstractCollisionRecorder = NoRecorder(),
     ) where {T}
     ν_loc = T(_eval_scalar(c.ν, r, t))
     ν_loc <= zero(T) && return v, rng, Int32(0), state
@@ -262,16 +271,9 @@ function coulomb_rates(
     return coulomb_rates(v, q, m, bg; r, t)
 end
 
-@inline function _apply_collision_state(
-        v::SVector{3, T}, r, t, dt, p, c::CoulombCollision, rng::_ParticleRNG, state::Int8
+@inline function _coulomb_local_state(
+        v::SVector{3, T}, r, t, m::T, q2m::T, bg::BackgroundPlasma, n_b::T
     ) where {T}
-    state == Int8(0) && return v, rng, Int32(0), state
-    bg = c.background
-    n_b = T(_eval_scalar(bg.n, r, t))
-    n_b <= zero(T) && return v, rng, Int32(0), state
-
-    m = _particle_mass(p, T)
-    q2m = T(state) * T(p.q2m)
     T_b = max(zero(T), T(_eval_scalar(bg.T, r, t)))
     u_b = SVector{3, T}(_eval_vec(bg.u, r, t))
     lnΛ = T(_eval_scalar(bg.coulomb_log, r, t))
@@ -290,6 +292,22 @@ end
     w2_scale = wmag0 > zero(T) ? wmag0 * wmag0 : max(vth * vth, floatmin(T))
     ν_diff_est = max(C_par0, C_perp1_0) / w2_scale
     ν_est = max(ν_s0, ν_diff_est)
+    return (; Γ, mass_ratio, vth, T_b, u_b, w, ν_est)
+end
+
+@inline function _apply_collision_state(
+        v::SVector{3, T}, r, t, dt, p, c::CoulombCollision, rng::_ParticleRNG, state::Int8,
+        ::AbstractCollisionRecorder = NoRecorder(),
+    ) where {T}
+    state == Int8(0) && return v, rng, Int32(0), state
+    bg = c.background
+    n_b = T(_eval_scalar(bg.n, r, t))
+    n_b <= zero(T) && return v, rng, Int32(0), state
+
+    m = _particle_mass(p, T)
+    q2m = T(state) * T(p.q2m)
+    loc = _coulomb_local_state(v, r, t, m, q2m, bg, n_b)
+    (; Γ, mass_ratio, vth, T_b, u_b, w, ν_est) = loc
     ratio = ν_est * T(dt) / T(c.substep_tol)
     k = if !(ratio > one(T))
         Int32(1)
@@ -705,19 +723,27 @@ end
     return v_cm + (f_n * g_new) * n̂, rng_next
 end
 
+@inline _reaction_kind(::AbstractMCCChannel) = REACTION_OTHER
+@inline _reaction_kind(::ElasticCollision) = REACTION_ELASTIC
+@inline _reaction_kind(::ChargeExchangeCollision) = REACTION_CHARGE_EXCHANGE
+@inline _reaction_kind(::ExcitationCollision) = REACTION_EXCITATION
+@inline _reaction_kind(::IonizationCollision) = REACTION_IONIZATION
+@inline _reaction_kind(::ElectronCaptureCollision) = REACTION_CAPTURE
+@inline _reaction_kind(::ElectronStrippingCollision) = REACTION_STRIPPING
+
 @inline function _scatter_channel(
         ch::ElasticCollision, v::SVector{3, T}, v_n::SVector{3, T},
         w::SVector{3, T}, g::T, E_cm::T, m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8
     ) where {T}
     v_new, rng_next = _cm_scatter(ch.scattering, v, v_n, w, g, E_cm, m, m_n, g, rng)
-    return v_new, rng_next, state
+    return v_new, rng_next, state, zero(T)
 end
 
 @inline function _scatter_channel(
         ::ChargeExchangeCollision, v::SVector{3, T}, v_n::SVector{3, T},
         w::SVector{3, T}, g::T, E_cm::T, m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8
     ) where {T}
-    return v_n, rng, state
+    return v_n, rng, state, zero(T)
 end
 
 @inline function _scatter_channel(
@@ -727,7 +753,7 @@ end
     E_rem = max(zero(T), E_cm - T(ch.ΔE))
     g_new = sqrt(T(2) * (E_rem / μ))
     v_new, rng_next = _cm_scatter(ch.scattering, v, v_n, w, g, E_cm, m, m_n, g_new, rng)
-    return v_new, rng_next, state
+    return v_new, rng_next, state, zero(T)
 end
 
 @inline function _scatter_channel(
@@ -739,7 +765,7 @@ end
     E_rem = max(zero(T), E_avail - E_sec)
     g_new = sqrt(T(2) * (E_rem / μ))
     v_new, rng_next = _cm_scatter(ch.scattering, v, v_n, w, g, E_cm, m, m_n, g_new, rng1)
-    return v_new, rng_next, state
+    return v_new, rng_next, state, E_sec
 end
 
 @inline function _scatter_channel(
@@ -749,7 +775,7 @@ end
     E_rem = max(zero(T), E_cm - T(ch.ΔE))
     g_new = iszero(ch.ΔE) ? g : sqrt(T(2) * (E_rem / μ))
     v_new, rng_next = _cm_scatter(ch.scattering, v, v_n, w, g, E_cm, m, m_n, g_new, rng)
-    return v_new, rng_next, ch.new_state
+    return v_new, rng_next, ch.new_state, zero(T)
 end
 
 @inline function _scatter_channel(
@@ -761,7 +787,25 @@ end
     E_rem = max(zero(T), E_avail - E_sec)
     g_new = sqrt(T(2) * (E_rem / μ))
     v_new, rng_next = _cm_scatter(ch.scattering, v, v_n, w, g, E_cm, m, m_n, g_new, rng1)
-    return v_new, rng_next, ch.new_state
+    return v_new, rng_next, ch.new_state, E_sec
+end
+
+@inline function _dispatch_channel_scatter(
+        ch, v::SVector{3, T}, v_n::SVector{3, T},
+        w::SVector{3, T}, g::T, E_cm::T, m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8,
+        r, t, species_idx::Int16, channel_idx::Int16, recorder::AbstractCollisionRecorder,
+    ) where {T}
+    v_new, rng_next, state_next, E_sec = _scatter_channel(
+        ch, v, v_n, w, g, E_cm, m, m_n, μ, rng, state
+    )
+    if !(recorder isa NoRecorder)
+        ΔE = T(0.5) * m * (sum(abs2, v) - sum(abs2, v_new))
+        _record_event!(
+            recorder, t, SVector{3, T}(r[1], r[2], r[3]), v, v_new, ΔE, E_sec,
+            _reaction_kind(ch), species_idx, channel_idx, state, state_next
+        )
+    end
+    return v_new, rng_next, state_next
 end
 
 """
@@ -828,29 +872,38 @@ end
 @inline function _mcc_select_and_scatter(
         channels::Tuple{C}, r_target::T, acc::T,
         n_n::T, w::SVector{3, T}, g::T, E_cm::T, v::SVector{3, T}, v_n::SVector{3, T},
-        m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8
+        m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8,
+        r, t, species_idx::Int16, channel_idx::Int16, recorder::AbstractCollisionRecorder,
     ) where {C, T}
-    return _scatter_channel(channels[1], v, v_n, w, g, E_cm, m, m_n, μ, rng, state)
+    return _dispatch_channel_scatter(
+        channels[1], v, v_n, w, g, E_cm, m, m_n, μ, rng, state,
+        r, t, species_idx, channel_idx, recorder
+    )
 end
 
 @inline function _mcc_select_and_scatter(
         channels::Tuple{C1, C2, Vararg}, r_target::T, acc::T,
         n_n::T, w::SVector{3, T}, g::T, E_cm::T, v::SVector{3, T}, v_n::SVector{3, T},
-        m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8
+        m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8,
+        r, t, species_idx::Int16, channel_idx::Int16, recorder::AbstractCollisionRecorder,
     ) where {C1, C2, T}
     ν1 = n_n * _channel_sigma(channels[1], E_cm) * g
     acc_next = acc + ν1
     if r_target <= acc_next
-        return _scatter_channel(channels[1], v, v_n, w, g, E_cm, m, m_n, μ, rng, state)
+        return _dispatch_channel_scatter(
+            channels[1], v, v_n, w, g, E_cm, m, m_n, μ, rng, state,
+            r, t, species_idx, channel_idx, recorder
+        )
     end
     return _mcc_select_and_scatter(
-        Base.tail(channels), r_target, acc_next, n_n, w, g, E_cm, v, v_n, m, m_n, μ, rng, state
+        Base.tail(channels), r_target, acc_next, n_n, w, g, E_cm, v, v_n, m, m_n, μ, rng,
+        state, r, t, species_idx, channel_idx + Int16(1), recorder
     )
 end
 
 @inline function _apply_mcc_core(
         v::SVector{3, T}, r, t, dt, p, mcc::MCCCollision, rng::_ParticleRNG, state::Int8,
-        ::Val{BreakOnChange}
+        ::Val{BreakOnChange}, recorder::AbstractCollisionRecorder = NoRecorder(),
     ) where {T, BreakOnChange}
     dt_T = T(dt)
     bg = mcc.background
@@ -877,7 +930,8 @@ end
 
         r_target = (u / P_coll) * ν_tot
         v_new, rng, state_next = _mcc_select_and_scatter(
-            mcc.channels, r_target, zero(T), n_n, w, g, E_cm, v, v_n, m, m_n, μ, rng, state
+            mcc.channels, r_target, zero(T), n_n, w, g, E_cm, v, v_n, m, m_n, μ, rng,
+            state, r, t, Int16(1), Int16(1), recorder
         )
         return v_new, rng, Int32(1), state_next, zero(T)
     else
@@ -909,7 +963,8 @@ end
             if r_target < ν_tot
                 v_cur, rng, state_cur = _mcc_select_and_scatter(
                     mcc.channels, r_target, zero(T), n_n, w, g, E_cm,
-                    v_cur, v_n, m, m_n, μ, rng, state_cur
+                    v_cur, v_n, m, m_n, μ, rng, state_cur,
+                    r, t, Int16(1), Int16(1), recorder
                 )
                 n_coll += Int32(1)
                 if BreakOnChange && state_cur != state
@@ -924,10 +979,11 @@ end
 end
 
 @inline function _apply_collision_state(
-        v::SVector{3, T}, r, t, dt, p, mcc::MCCCollision, rng::_ParticleRNG, state::Int8
+        v::SVector{3, T}, r, t, dt, p, mcc::MCCCollision, rng::_ParticleRNG, state::Int8,
+        recorder::AbstractCollisionRecorder = NoRecorder(),
     ) where {T}
     v_out, rng_out, n_coll, state_out, _ = _apply_mcc_core(
-        v, r, t, dt, p, mcc, rng, state, Val(false)
+        v, r, t, dt, p, mcc, rng, state, Val(false), recorder
     )
     return v_out, rng_out, n_coll, state_out
 end
@@ -1003,35 +1059,38 @@ end
 
 @inline function _atmo_select_and_scatter(
         species::Tuple{M}, sampled::Tuple{S}, r_target, acc::T,
-        v::SVector{3, T}, m::T, rng::_ParticleRNG, state::Int8
+        v::SVector{3, T}, m::T, rng::_ParticleRNG, state::Int8,
+        r, t, species_idx::Int16, recorder::AbstractCollisionRecorder,
     ) where {M, S, T}
     s = sampled[1]
     return _mcc_select_and_scatter(
         species[1].channels, r_target, acc, s.n_n, s.w, s.g, s.E_cm,
-        v, s.v_n, m, s.m_n, s.μ, rng, state
+        v, s.v_n, m, s.m_n, s.μ, rng, state, r, t, species_idx, Int16(1), recorder
     )
 end
 
 @inline function _atmo_select_and_scatter(
         species::Tuple{M1, M2, Vararg}, sampled::Tuple{S1, S2, Vararg}, r_target, acc::T,
-        v::SVector{3, T}, m::T, rng::_ParticleRNG, state::Int8
+        v::SVector{3, T}, m::T, rng::_ParticleRNG, state::Int8,
+        r, t, species_idx::Int16, recorder::AbstractCollisionRecorder,
     ) where {M1, M2, S1, S2, T}
     s = sampled[1]
     acc_next = acc + s.ν_s
     if r_target <= acc_next
         return _mcc_select_and_scatter(
             species[1].channels, r_target, acc, s.n_n, s.w, s.g, s.E_cm,
-            v, s.v_n, m, s.m_n, s.μ, rng, state
+            v, s.v_n, m, s.m_n, s.μ, rng, state, r, t, species_idx, Int16(1), recorder
         )
     end
     return _atmo_select_and_scatter(
-        Base.tail(species), Base.tail(sampled), r_target, acc_next, v, m, rng, state
+        Base.tail(species), Base.tail(sampled), r_target, acc_next, v, m, rng, state,
+        r, t, species_idx + Int16(1), recorder
     )
 end
 
 @inline function _apply_atmo_core(
         v::SVector{3, T}, r, t, dt, p, natm::NeutralAtmosphere, rng::_ParticleRNG,
-        state::Int8, ::Val{BreakOnChange}
+        state::Int8, ::Val{BreakOnChange}, recorder::AbstractCollisionRecorder = NoRecorder(),
     ) where {T, BreakOnChange}
     dt_T = T(dt)
     m = _particle_mass(p, T)
@@ -1046,7 +1105,8 @@ end
 
         r_target = (u / P_coll) * ν_tot
         v_new, rng_out, state_next = _atmo_select_and_scatter(
-            natm.species, sampled, r_target, zero(T), v, m, rng2, state
+            natm.species, sampled, r_target, zero(T), v, m, rng2, state,
+            r, t, Int16(1), recorder
         )
         return v_new, rng_out, Int32(1), state_next, zero(T)
     else
@@ -1069,7 +1129,8 @@ end
             r_target = u2 * ν_max
             if r_target < ν_tot
                 v_cur, rng, state_cur = _atmo_select_and_scatter(
-                    natm.species, sampled, r_target, zero(T), v_cur, m, rng, state_cur
+                    natm.species, sampled, r_target, zero(T), v_cur, m, rng, state_cur,
+                    r, t, Int16(1), recorder
                 )
                 n_coll += Int32(1)
                 if BreakOnChange && state_cur != state
@@ -1084,60 +1145,65 @@ end
 end
 
 @inline function _apply_collision_state(
-        v::SVector{3, T}, r, t, dt, p, natm::NeutralAtmosphere, rng::_ParticleRNG, state::Int8
+        v::SVector{3, T}, r, t, dt, p, natm::NeutralAtmosphere, rng::_ParticleRNG, state::Int8,
+        recorder::AbstractCollisionRecorder = NoRecorder(),
     ) where {T}
     v_out, rng_out, n_coll, state_out, _ = _apply_atmo_core(
-        v, r, t, dt, p, natm, rng, state, Val(false)
+        v, r, t, dt, p, natm, rng, state, Val(false), recorder
     )
     return v_out, rng_out, n_coll, state_out
 end
 
 @inline function _apply_collision_step(
         v::SVector{3, T}, r, t, dt, p, model::AbstractCollisionModel, rng::_ParticleRNG,
-        state::Int8
+        state::Int8, recorder::AbstractCollisionRecorder,
     ) where {T}
     v_out, rng_out, n_coll, state_out = _apply_collision_state(
-        v, r, t, dt, p, model, rng, state
+        v, r, t, dt, p, model, rng, state, recorder
     )
     return v_out, rng_out, n_coll, state_out, zero(T)
 end
 
 @inline function _apply_collision_step(
-        v::SVector{3, T}, r, t, dt, p, mcc::MCCCollision, rng::_ParticleRNG, state::Int8
+        v::SVector{3, T}, r, t, dt, p, mcc::MCCCollision, rng::_ParticleRNG, state::Int8,
+        recorder::AbstractCollisionRecorder,
     ) where {T}
-    return _apply_mcc_core(v, r, t, dt, p, mcc, rng, state, Val(true))
+    return _apply_mcc_core(v, r, t, dt, p, mcc, rng, state, Val(true), recorder)
 end
 
 @inline function _apply_collision_step(
-        v::SVector{3, T}, r, t, dt, p, natm::NeutralAtmosphere, rng::_ParticleRNG, state::Int8
+        v::SVector{3, T}, r, t, dt, p, natm::NeutralAtmosphere, rng::_ParticleRNG,
+        state::Int8, recorder::AbstractCollisionRecorder,
     ) where {T}
-    return _apply_atmo_core(v, r, t, dt, p, natm, rng, state, Val(true))
+    return _apply_atmo_core(v, r, t, dt, p, natm, rng, state, Val(true), recorder)
 end
 
 @inline function _apply_composite_step(
-        ::Tuple{}, v::SVector{3, T}, r, t, dt, p, rng::_ParticleRNG, ncoll::Int32, state::Int8
+        ::Tuple{}, v::SVector{3, T}, r, t, dt, p, rng::_ParticleRNG, ncoll::Int32,
+        state::Int8, ::AbstractCollisionRecorder,
     ) where {T}
     return v, rng, ncoll, state, zero(T)
 end
 @inline function _apply_composite_step(
         models::Tuple{M, Vararg}, v::SVector{3, T}, r, t, dt, p, rng::_ParticleRNG,
-        ncoll::Int32, state::Int8
+        ncoll::Int32, state::Int8, recorder::AbstractCollisionRecorder,
     ) where {M, T}
     v1, rng1, c1, state1, dt_rem = _apply_collision_step(
-        v, r, t, dt, p, models[1], rng, state
+        v, r, t, dt, p, models[1], rng, state, recorder
     )
     if state1 != state
         return v1, rng1, ncoll + c1, state1, dt_rem
     end
     return _apply_composite_step(
-        Base.tail(models), v1, r, t, dt, p, rng1, ncoll + c1, state1
+        Base.tail(models), v1, r, t, dt, p, rng1, ncoll + c1, state1, recorder
     )
 end
 
 @inline function _apply_collision_step(
-        v::SVector{3, T}, r, t, dt, p, c::CompositeCollision, rng::_ParticleRNG, state::Int8
+        v::SVector{3, T}, r, t, dt, p, c::CompositeCollision, rng::_ParticleRNG, state::Int8,
+        recorder::AbstractCollisionRecorder,
     ) where {T}
-    return _apply_composite_step(c.models, v, r, t, dt, p, rng, Int32(0), state)
+    return _apply_composite_step(c.models, v, r, t, dt, p, rng, Int32(0), state, recorder)
 end
 
 """
@@ -1169,25 +1235,28 @@ function Adapt.adapt_structure(to, cs::ChargeStateCollision)
 end
 
 @inline function _apply_charge_state_step(
-        ::Tuple{}, ::Tuple{}, v::SVector{3, T}, r, t, dt, p, rng::_ParticleRNG, state::Int8
+        ::Tuple{}, ::Tuple{}, v::SVector{3, T}, r, t, dt, p, rng::_ParticleRNG, state::Int8,
+        ::AbstractCollisionRecorder,
     ) where {T}
     return v, rng, Int32(0), state, zero(T)
 end
 
 @inline function _apply_charge_state_step(
         states::Tuple{Int8, Vararg}, models::Tuple{M, Vararg},
-        v::SVector{3, T}, r, t, dt, p, rng::_ParticleRNG, state::Int8
+        v::SVector{3, T}, r, t, dt, p, rng::_ParticleRNG, state::Int8,
+        recorder::AbstractCollisionRecorder,
     ) where {M, T}
     if state == states[1]
-        return _apply_collision_step(v, r, t, dt, p, models[1], rng, state)
+        return _apply_collision_step(v, r, t, dt, p, models[1], rng, state, recorder)
     end
     return _apply_charge_state_step(
-        Base.tail(states), Base.tail(models), v, r, t, dt, p, rng, state
+        Base.tail(states), Base.tail(models), v, r, t, dt, p, rng, state, recorder
     )
 end
 
 @inline function _apply_collision_state(
-        v::SVector{3, T}, r, t, dt, p, cs::ChargeStateCollision, rng::_ParticleRNG, state::Int8
+        v::SVector{3, T}, r, t, dt, p, cs::ChargeStateCollision, rng::_ParticleRNG, state::Int8,
+        recorder::AbstractCollisionRecorder = NoRecorder(),
     ) where {T}
     v_cur = v
     state_cur = state
@@ -1195,13 +1264,95 @@ end
     dt_rem = T(dt)
     while dt_rem > zero(T)
         v_cur, rng, n_step, state_next, dt_next = _apply_charge_state_step(
-            cs.states, cs.models, v_cur, r, t, dt_rem, p, rng, state_cur
+            cs.states, cs.models, v_cur, r, t, dt_rem, p, rng, state_cur, recorder
         )
         n_tot += n_step
         state_cur = state_next
         dt_rem = dt_next
     end
     return v_cur, rng, n_tot, state_cur
+end
+
+# Allocation-free local collision rate estimator for adaptive OpticalDepthBoris stepping.
+@inline _estimate_collision_rate(
+    v::SVector{3, T}, r, t, p, ::NoCollision, ::Int8
+) where {T} = zero(T)
+
+@inline _estimate_collision_rate(
+    v::SVector{3, T}, r, t, p, c::LangevinCollision, ::Int8
+) where {T} = max(zero(T), T(_eval_scalar(c.ν, r, t)))
+
+@inline function _estimate_collision_rate(
+        v::SVector{3, T}, r, t, p, c::CoulombCollision, state::Int8
+    ) where {T}
+    state == Int8(0) && return zero(T)
+    bg = c.background
+    n_b = T(_eval_scalar(bg.n, r, t))
+    n_b <= zero(T) && return zero(T)
+    m = _particle_mass(p, T)
+    q2m = T(state) * T(p.q2m)
+    return _coulomb_local_state(v, r, t, m, q2m, bg, n_b).ν_est
+end
+
+@inline function _estimate_collision_rate(
+        v::SVector{3, T}, r, t, p, mcc::MCCCollision, ::Int8
+    ) where {T}
+    bg = mcc.background
+    n_n = T(_eval_scalar(bg.n, r, t))
+    n_n <= zero(T) && return zero(T)
+    m = _particle_mass(p, T)
+    m_n = T(bg.m)
+    μ = _reduced_mass(m, m_n)
+    T_n = max(zero(T), T(_eval_scalar(bg.T, r, t)))
+    u_n = SVector{3, T}(_eval_vec(bg.u, r, t))
+    vth_n = T_n > zero(T) ? sqrt(T(3) * (T(bg.kB) / m_n) * T_n) : zero(T)
+    w0 = v - u_n
+    g_eff = hypot(hypot(w0[1], w0[2], w0[3]), vth_n)
+    E_cm = T(0.5) * μ * (g_eff * g_eff)
+    return _mcc_total_rate(mcc.channels, n_n, g_eff, E_cm)
+end
+
+@inline _estimate_tuple_rate(
+    ::Tuple{}, v::SVector{3, T}, r, t, p, state::Int8
+) where {T} = zero(T)
+@inline function _estimate_tuple_rate(
+        models::Tuple{M, Vararg}, v::SVector{3, T}, r, t, p, state::Int8
+    ) where {M, T}
+    return _estimate_collision_rate(v, r, t, p, models[1], state) +
+        _estimate_tuple_rate(Base.tail(models), v, r, t, p, state)
+end
+
+@inline function _estimate_collision_rate(
+        v::SVector{3, T}, r, t, p, natm::NeutralAtmosphere, state::Int8
+    ) where {T}
+    return _estimate_tuple_rate(natm.species, v, r, t, p, state)
+end
+
+@inline function _estimate_collision_rate(
+        v::SVector{3, T}, r, t, p, c::CompositeCollision, state::Int8
+    ) where {T}
+    return _estimate_tuple_rate(c.models, v, r, t, p, state)
+end
+
+@inline _estimate_charge_state_rate(
+    ::Tuple{}, ::Tuple{}, v::SVector{3, T}, r, t, p, state::Int8
+) where {T} = zero(T)
+@inline function _estimate_charge_state_rate(
+        states::Tuple{Int8, Vararg}, models::Tuple{M, Vararg},
+        v::SVector{3, T}, r, t, p, state::Int8
+    ) where {M, T}
+    if state == states[1]
+        return _estimate_collision_rate(v, r, t, p, models[1], state)
+    end
+    return _estimate_charge_state_rate(
+        Base.tail(states), Base.tail(models), v, r, t, p, state
+    )
+end
+
+@inline function _estimate_collision_rate(
+        v::SVector{3, T}, r, t, p, cs::ChargeStateCollision, state::Int8
+    ) where {T}
+    return _estimate_charge_state_rate(cs.states, cs.models, v, r, t, p, state)
 end
 
 # Compile-time charge-state trait so fixed-charge models incur zero overhead.

@@ -8,6 +8,8 @@ import TestParticle: TraceProblem, FullOrbit, RelativisticOrbit, AdaptiveHybrid,
     AbstractField, Field, ZeroField, PerpField, FieldInterpolator, FieldInterpolator1D,
     FieldInterpolator2D, SphericalFieldInterpolator, GPUGridSlab,
     AbstractBoundary, OpenBoundary, AbsorbingShell, apply_boundary,
+    ExitFate, FATE_ACTIVE, FATE_OUTSIDE, FATE_THERMALIZED, FATE_MAX_SUBSTEPS,
+    _apply_boundary_fate,
     _to_gpu_grid, _project_perp, _eval_E_with_B,
     get_x, get_magnetic_properties, _promote_p, _promote_ad_type, _promote_ad_val,
     _gc_to_full, _gc_state_at_switch, _gc_switch_state_checked,
@@ -22,6 +24,11 @@ import TestParticle: TraceProblem, FullOrbit, RelativisticOrbit, AdaptiveHybrid,
     TabulatedCrossSection, ElasticCollision, ChargeExchangeCollision,
     ExcitationCollision, IonizationCollision, MCCCollision,
     NeutralAtmosphere, ChargeStateCollision,
+    AbstractCollisionRecorder, NoRecorder, CollisionEventRecorder,
+    RadialDepositionHistogram, ReactionKind,
+    REACTION_IONIZATION, REACTION_EXCITATION, REACTION_CAPTURE, REACTION_STRIPPING,
+    radial_bin, _make_local_recorder, _merge_recorder!, _record_event!,
+    OpticalDepthBoris, _estimate_collision_rate, index_chunks,
     _make_particle_rng, _apply_collision, _apply_collision_state,
     _has_charge_states, _rng_seed
 
@@ -34,6 +41,8 @@ import BorisPushers: AbstractBoris, Boris, AdaptiveBoris, MultistepBoris,
     SavingPlan, use_saveat, saveat_reached, saveat_interpolate, _span_direction
 
 using BorisPushers: Backend, CPU, KA, @kernel, @index, @Const
+
+TestParticle.default_boris_alg(::Val{:default}) = Boris()
 
 @static if isdefined(BorisPushers, :_particle_params)
     import BorisPushers: _particle_params, _wrap_props, _is_on_backend, _sync
@@ -57,7 +66,7 @@ using SciMLBase: AbstractEnsembleProblem, AbstractODEProblem, BasicEnsembleAlgor
     EnsembleProblem, EnsembleSolution, EnsembleContext,
     FullSpecialize, LinearInterpolation, ODEProblem, ReturnCode,
     build_solution, isadaptive, EnsembleSerial, EnsembleThreads, CallbackSet,
-    generate_sim_seeds, get_proposed_dt, value
+    DiscreteCallback, terminate!, generate_sim_seeds, get_proposed_dt, value
 import SciMLBase: solve, __solve
 
 using LinearAlgebra: norm, ⋅, ×
@@ -294,6 +303,19 @@ function _boris_check_limits(prob::BorisProblem, dt, alg, maxiters)
     return
 end
 
+@inline _isoutside_callback(isoutside::F, ::Nothing) where {F} = _isoutside_callback(isoutside)
+
+function _isoutside_callback(isoutside::F, fate::Base.RefValue{ExitFate}) where {F}
+    isoutside === ODE_DEFAULT_ISOUTOFDOMAIN && return nothing
+    condition = (u, t, integrator) -> isoutside(u, integrator.p, t)
+    affect! = function (integrator)
+        integrator.u = integrator.uprev
+        fate[] = FATE_OUTSIDE
+        return terminate!(integrator)
+    end
+    return DiscreteCallback(condition, affect!)
+end
+
 function solve(
         prob::TraceProblem, alg::AbstractBoris;
         saveat = (),
@@ -309,6 +331,9 @@ function solve(
         collisions::AbstractCollisionModel = NoCollision(),
         boundary::AbstractBoundary = OpenBoundary(),
         initial_state::Integer = Int8(1),
+        E_min::Union{Nothing, Real} = nothing,
+        recorder::AbstractCollisionRecorder = NoRecorder(),
+        fate::Union{Nothing, Base.RefValue{ExitFate}} = nothing,
         kwargs...
     ) where {F}
     _check_boris_problem(prob, alg)
@@ -321,18 +346,19 @@ function solve(
     _boris_check_limits(prob, step, alg, maxiters)
 
     init_state = Int8(initial_state)
-    if !(collisions isa NoCollision) || !(boundary isa OpenBoundary)
+    if !(collisions isa NoCollision) || !(boundary isa OpenBoundary) || !(E_min isa Nothing)
         return _solve_boris_collisional(
             prob, alg, step, saveat, isoutside, callback,
             save_start, save_end, save_everystep, maxiters,
-            rng, seed, collisions, boundary, init_state
+            rng, seed, collisions, boundary, init_state, E_min, recorder, fate
         )
     end
 
+    fate !== nothing && (fate[] = FATE_ACTIVE)
     T_sol = _promote_ad_type(typeof(step), typeof(prob.tspan[1]))
     T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[2]))
     ode_prob = _boris_problem(prob, T_sol, _is_mutable_boris_u0(callback, prob.u0), init_state)
-    cb_out = _isoutside_callback(isoutside)
+    cb_out = _isoutside_callback(isoutside, fate)
     cb = cb_out === nothing ? callback :
         callback === nothing ? cb_out : CallbackSet(cb_out, callback)
 
@@ -351,6 +377,7 @@ end
 
 @static if isdefined(SciMLBase, :supports_solve_rng)
     SciMLBase.supports_solve_rng(::TraceProblem, ::AbstractBoris) = true
+    SciMLBase.supports_solve_rng(::TraceProblem, ::OpticalDepthBoris) = true
 end
 
 # --- AdaptiveHybrid Solver Implementation ---
@@ -1702,7 +1729,8 @@ _adapt_collision(c::AbstractCollisionModel, ::CPU) = c
 _adapt_collision(c::AbstractCollisionModel, backend::Backend) = Adapt.adapt(backend, c)
 
 @inline function _check_collisional_args(
-        alg, p, collisions::AbstractCollisionModel, dt, has_props::Bool = false
+        alg, p, collisions::AbstractCollisionModel, dt, has_props::Bool = false,
+        needs_m::Bool = false,
     )
     if isadaptive(alg)
         throw(
@@ -1713,7 +1741,7 @@ _adapt_collision(c::AbstractCollisionModel, backend::Backend) = Adapt.adapt(back
         )
     end
     _check_boris_force(p)
-    if !(collisions isa NoCollision)
+    if !(collisions isa NoCollision) || needs_m
         if alg isa RelOnlyBoris
             throw(
                 ArgumentError(
@@ -1730,6 +1758,8 @@ _adapt_collision(c::AbstractCollisionModel, backend::Backend) = Adapt.adapt(back
                 "Collisional Boris stepping does not yet support relativistic particles (`c`)."
             )
         )
+    end
+    if !(collisions isa NoCollision)
         value(dt) > 0 || throw(
             ArgumentError(
                 "Time step `dt` must be positive when collisions are active; got $dt."
@@ -1739,6 +1769,22 @@ _adapt_collision(c::AbstractCollisionModel, backend::Backend) = Adapt.adapt(back
         !iszero(value(dt)) || throw(ArgumentError("dt must not be zero."))
     end
     return nothing
+end
+
+@inline function _check_collisional_args(
+        od::OpticalDepthBoris, p, collisions::AbstractCollisionModel, dt,
+        has_props::Bool = false, needs_m::Bool = false,
+    )
+    od.alg isa AbstractBoris || throw(
+        ArgumentError(
+            "OpticalDepthBoris inner `alg` must be an `AbstractBoris`; " *
+                "got $(typeof(od.alg))."
+        )
+    )
+    value(dt) > 0 || throw(
+        ArgumentError("OpticalDepthBoris requires positive time step `dt`; got $dt.")
+    )
+    return _check_collisional_args(od.alg, p, collisions, dt, has_props, needs_m)
 end
 
 @inline function _baoab_gamma(u::SVector{3, T}, p) where {T}
@@ -1759,10 +1805,88 @@ end
 @inline _step_fields(fields::CachedFields, state::Int8, ::Val{true}) =
     _scale_cached_q2m(fields, oftype(fields.q2m, state) * fields.q2m)
 
+@inline _thermal_v2_cutoff(::Type{T}, p, ::Nothing) where {T} = nothing
+@inline function _thermal_v2_cutoff(::Type{T}, p, E_min::Real) where {T}
+    E_T = T(E_min)
+    E_T <= zero(T) && return zero(T)
+    return T(2) * E_T / T(p.m)
+end
+
+@inline _supports_ka_atomic(::CPU) = false
+@inline _supports_ka_atomic(b::Backend) = nameof(typeof(b)) !== :JLBackend
+
+struct _AtomicRadialDepositionRecorder{H <: RadialDepositionHistogram} <:
+    AbstractCollisionRecorder
+    hist::H
+end
+
+Adapt.adapt_structure(to, rec::_AtomicRadialDepositionRecorder) =
+    _AtomicRadialDepositionRecorder(Adapt.adapt(to, rec.hist))
+
+@inline function TestParticle._record_event!(
+        rec::_AtomicRadialDepositionRecorder, t, r::SVector{3}, v_before::SVector{3},
+        v_after::SVector{3}, ΔE, E_sec, kind::ReactionKind,
+        ::Int16, ::Int16, ::Int8, ::Int8,
+    )
+    h = rec.hist
+    T = eltype(h.energy_loss)
+    CI = eltype(h.counts)
+    b = radial_bin(h, r)
+    b > Int32(0) || return nothing
+    @inbounds begin
+        KA.@atomic h.energy_loss[b] += T(ΔE)
+        KA.@atomic h.secondary_energy[b] += T(E_sec)
+        KA.@atomic h.counts[b] += one(CI)
+        if kind == REACTION_IONIZATION
+            KA.@atomic h.ionization_counts[b] += one(CI)
+        elseif kind == REACTION_EXCITATION
+            KA.@atomic h.excitation_counts[b] += one(CI)
+        elseif kind == REACTION_CAPTURE
+            KA.@atomic h.capture_counts[b] += one(CI)
+        elseif kind == REACTION_STRIPPING
+            KA.@atomic h.stripping_counts[b] += one(CI)
+        end
+    end
+    return nothing
+end
+
+@inline _adapt_recorder_for_backend(r::NoRecorder, ::Backend) = r
+@inline function _adapt_recorder_for_backend(
+        h::RadialDepositionHistogram, backend::Backend
+    )
+    h_dev = _is_on_backend(h.counts, backend) ? h : Adapt.adapt(backend, h)
+    return _supports_ka_atomic(backend) ? _AtomicRadialDepositionRecorder(h_dev) : h_dev
+end
+
+@inline _sync_recorder_from_backend!(::AbstractCollisionRecorder, ::Any) = nothing
+function _sync_recorder_from_backend!(
+        host_h::RadialDepositionHistogram, dev_rec::_AtomicRadialDepositionRecorder
+    )
+    return _sync_recorder_from_backend!(host_h, dev_rec.hist)
+end
+function _sync_recorder_from_backend!(
+        host_h::RadialDepositionHistogram, dev_h::RadialDepositionHistogram
+    )
+    host_h === dev_h && return nothing
+    copyto!(host_h.energy_loss, dev_h.energy_loss)
+    copyto!(host_h.secondary_energy, dev_h.secondary_energy)
+    copyto!(host_h.counts, dev_h.counts)
+    copyto!(host_h.ionization_counts, dev_h.ionization_counts)
+    copyto!(host_h.excitation_counts, dev_h.excitation_counts)
+    copyto!(host_h.capture_counts, dev_h.capture_counts)
+    copyto!(host_h.stripping_counts, dev_h.stripping_counts)
+    return nothing
+end
+
+@inline _encode_fate(::Type{ExitFate}, fate::ExitFate) = fate
+@inline _encode_fate(::Type{T}, fate::ExitFate) where {T <: Integer} = T(Int8(fate))
+
 @inline @muladd function _em_baoab_step(
         r::SVector{3, T}, v::SVector{3, T}, fields, p, dt, t, t_next,
         alg::AbstractBoris, collisions::AbstractCollisionModel,
-        boundary::AbstractBoundary, rng, state::Int8, has_states::Val{HasStates}
+        boundary::AbstractBoundary, rng, state::Int8, has_states::Val{HasStates},
+        recorder::AbstractCollisionRecorder = NoRecorder(),
+        v2_min::Union{Nothing, T} = nothing,
     ) where {T, HasStates}
     dt_T = T(dt)
     half_dt = T(0.5) * dt_T
@@ -1770,19 +1894,19 @@ end
     v1 = SVector{3, T}(update_velocity(v, r, half_dt, t, fields1, alg))
     γ1 = _baoab_gamma(v1, p)
     r_mid_raw = r + (v1 / γ1) * half_dt
-    r_mid, v1_b, absorbed_mid = apply_boundary(r_mid_raw, v1, boundary)
-    if absorbed_mid
-        return SVector{3, T}(r_mid), SVector{3, T}(v1_b), fields, rng, Int32(0), state, true
+    r_mid, v1_b, fate_mid = _apply_boundary_fate(r_mid_raw, v1, boundary)
+    if fate_mid != FATE_ACTIVE
+        return SVector{3, T}(r_mid), SVector{3, T}(v1_b), fields, rng, Int32(0), state, fate_mid
     end
     r_mid_T = SVector{3, T}(r_mid)
     v2, rng_next, ncoll, state_next = _apply_collision_state(
-        SVector{3, T}(v1_b), r_mid_T, t + half_dt, dt_T, p, collisions, rng, state
+        SVector{3, T}(v1_b), r_mid_T, t + half_dt, dt_T, p, collisions, rng, state, recorder
     )
     γ2 = _baoab_gamma(v2, p)
     r_raw = r_mid_T + (v2 / γ2) * half_dt
-    r_b, v_b, absorbed = apply_boundary(r_raw, v2, boundary)
-    if absorbed
-        return SVector{3, T}(r_b), SVector{3, T}(v_b), fields, rng_next, ncoll, state_next, true
+    r_b, v_b, fate_b = _apply_boundary_fate(r_raw, v2, boundary)
+    if fate_b != FATE_ACTIVE
+        return SVector{3, T}(r_b), SVector{3, T}(v_b), fields, rng_next, ncoll, state_next, fate_b
     end
     r_b_T = SVector{3, T}(r_b)
     fields_next = _node_fields(p, r_b_T, t_next)
@@ -1790,7 +1914,26 @@ end
     v_next = SVector{3, T}(
         update_velocity(SVector{3, T}(v_b), r_b_T, half_dt, t_next, fields2, alg)
     )
-    return r_b_T, v_next, fields_next, rng_next, ncoll, state_next, false
+    if v2_min !== nothing && sum(abs2, v_next) <= v2_min
+        return r_b_T, v_next, fields_next, rng_next, ncoll, state_next, FATE_THERMALIZED
+    end
+    return r_b_T, v_next, fields_next, rng_next, ncoll, state_next, FATE_ACTIVE
+end
+
+@inline function _optical_depth_dt(
+        r::SVector{3, T}, v::SVector{3, T}, fields, p, t::T,
+        collisions::AbstractCollisionModel, state::Int8, has_states::Val{HasStates},
+        od::OpticalDepthBoris, dt_cap::T,
+    ) where {T, HasStates}
+    q2m_eff = HasStates ? oftype(fields.q2m, state) * fields.q2m : fields.q2m
+    B_loc = fields.B(r, t)
+    Ω_c = abs(T(q2m_eff)) * hypot(T(B_loc[1]), T(B_loc[2]), T(B_loc[3]))
+    dt_gyro = Ω_c > zero(T) ? (T(2) * T(π) * T(od.safety)) / Ω_c : T(Inf)
+    ν_est = _estimate_collision_rate(v, r, t, p, collisions, state)
+    dt_coll = ν_est > zero(T) ? T(od.max_optical_depth) / ν_est : T(Inf)
+    dt_raw = min(dt_cap, T(od.dt_max), dt_gyro, dt_coll)
+    dt_lo = min(dt_cap, T(od.dt_min))
+    return clamp(dt_raw, dt_lo, dt_cap)
 end
 
 @inline function _coll_save!(
@@ -1811,6 +1954,28 @@ end
     return isave, t_out, y_out
 end
 
+@inline function _check_step_termination!(
+        traj, tsave, plan, isave::Int, t_prev::T_sol, y_cur::SVector{6, T_sol},
+        t_cur::T_sol, y_next::SVector{6, T_sol}, step_fate::ExitFate,
+        isoutside::F, p_sol, save_end::Bool, save_everystep::Bool,
+    ) where {T_sol, F}
+    if step_fate != FATE_ACTIVE
+        if step_fate == FATE_THERMALIZED
+            if isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN && isoutside(y_next, p_sol, t_cur)
+                return true, FATE_OUTSIDE, isave, t_prev, y_cur
+            end
+            isave, t_prev, y_cur = _coll_save!(
+                traj, tsave, plan, isave, t_prev, y_cur, t_cur, y_next,
+                save_everystep && save_end
+            )
+        end
+        return true, step_fate, isave, t_prev, y_cur
+    elseif isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN && isoutside(y_next, p_sol, t_cur)
+        return true, FATE_OUTSIDE, isave, t_prev, y_cur
+    end
+    return false, FATE_ACTIVE, isave, t_prev, y_cur
+end
+
 @inline function _solve_boris_collisional_loop!(
         traj, tsave, plan, isave::Int,
         r::SVector{3, T_sol}, v::SVector{3, T_sol}, fields, p_sol,
@@ -1818,19 +1983,28 @@ end
         n_full::Int, has_rem::Bool, t_prev::T_sol, y_cur::SVector{6, T_sol},
         alg::AbstractBoris, collisions::AbstractCollisionModel, boundary::AbstractBoundary,
         coll_rng, state::Int8, has_states::Val{HasStates},
-        isoutside::F, save_end::Bool, save_everystep::Bool
+        isoutside::F, save_end::Bool, save_everystep::Bool,
+        recorder::AbstractCollisionRecorder, v2_min,
     ) where {T_sol, HasStates, F}
+    if v2_min !== nothing && sum(abs2, v) <= v2_min
+        return ReturnCode.Terminated, t_prev, y_cur, FATE_THERMALIZED
+    end
     retcode = ReturnCode.Success
+    final_fate = FATE_ACTIVE
     for it in 1:n_full
         is_final = it == n_full && !has_rem
         t_cur = is_final ? t1 : (t0 + it * dt_T)
-        r_next, v_next, fields_next, coll_rng, _, state, absorbed = _em_baoab_step(
+        r_next, v_next, fields_next, coll_rng, _, state, step_fate = _em_baoab_step(
             r, v, fields, p_sol, dt_T, t_prev, t_cur,
-            alg, collisions, boundary, coll_rng, state, has_states
+            alg, collisions, boundary, coll_rng, state, has_states, recorder, v2_min
         )
         y_next = vcat(r_next, v_next)
-        if absorbed ||
-                (isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN && isoutside(y_next, p_sol, t_cur))
+        terminated, term_fate, isave, t_prev, y_cur = _check_step_termination!(
+            traj, tsave, plan, isave, t_prev, y_cur, t_cur, y_next, step_fate,
+            isoutside, p_sol, save_end, save_everystep
+        )
+        if terminated
+            final_fate = term_fate
             retcode = ReturnCode.Terminated
             break
         end
@@ -1844,13 +2018,17 @@ end
     end
 
     if retcode == ReturnCode.Success && has_rem
-        r_next, v_next, fields_next, coll_rng, _, state, absorbed = _em_baoab_step(
+        r_next, v_next, fields_next, coll_rng, _, state, step_fate = _em_baoab_step(
             r, v, fields, p_sol, T_sol(dt_rem), t_prev, t1,
-            alg, collisions, boundary, coll_rng, state, has_states
+            alg, collisions, boundary, coll_rng, state, has_states, recorder, v2_min
         )
         y_next = vcat(r_next, v_next)
-        if absorbed ||
-                (isoutside !== ODE_DEFAULT_ISOUTOFDOMAIN && isoutside(y_next, p_sol, t1))
+        terminated, term_fate, isave, t_prev, y_cur = _check_step_termination!(
+            traj, tsave, plan, isave, t_prev, y_cur, t1, y_next, step_fate,
+            isoutside, p_sol, save_end, save_everystep
+        )
+        if terminated
+            final_fate = term_fate
             retcode = ReturnCode.Terminated
         else
             isave, t_prev, y_cur = _coll_save!(
@@ -1860,68 +2038,100 @@ end
         end
     end
 
-    return retcode, t_prev, y_cur
+    return retcode, t_prev, y_cur, final_fate
 end
 
-function _solve_boris_collisional(
-        prob::TraceProblem, alg::AbstractBoris, step, saveat, isoutside::F, callback,
-        save_start::Bool, save_end::Bool, save_everystep::Bool, maxiters::Int,
-        rng_arg, seed_arg, collisions::AbstractCollisionModel, boundary::AbstractBoundary,
-        initial_state::Int8 = Int8(1)
-    ) where {F}
-    callback === nothing || throw(
-        ArgumentError(
-            "Discrete/continuous callbacks are not supported with collisional Boris; " *
-                "use `isoutside` or `boundary`."
-        )
-    )
-    _check_collisional_args(alg, prob.p, collisions, step)
-    if !(collisions isa NoCollision) && prob isa RelFOProblem
-        throw(
-            ArgumentError(
-                "Collisional Boris stepping does not yet support `RelativisticOrbit`."
-            )
-        )
+@inline function _solve_optical_depth_loop!(
+        traj, tsave, plan, isave::Int,
+        r::SVector{3, T_sol}, v::SVector{3, T_sol}, fields, p_sol,
+        t0::T_sol, t1::T_sol, dt_user, maxiters::Int,
+        t_prev::T_sol, y_cur::SVector{6, T_sol},
+        od::OpticalDepthBoris, collisions::AbstractCollisionModel, boundary::AbstractBoundary,
+        coll_rng, state::Int8, has_states::Val{HasStates},
+        isoutside::F, save_end::Bool, save_everystep::Bool,
+        recorder::AbstractCollisionRecorder, v2_min,
+    ) where {T_sol, HasStates, F}
+    if v2_min !== nothing && sum(abs2, v) <= v2_min
+        return ReturnCode.Terminated, t_prev, y_cur, FATE_THERMALIZED
     end
-    if !(collisions isa NoCollision) && value(prob.tspan[2] - prob.tspan[1]) < 0
-        throw(
-            ArgumentError(
-                "Collisional Boris stepping requires forward integration `tspan[2] >= tspan[1]`."
-            )
+    retcode = ReturnCode.Success
+    final_fate = FATE_ACTIVE
+    span = t1 - t0
+    elapsed = zero(T_sol)
+    tol = T_sol(100) * eps(T_sol) * abs(value(span))
+    dt_user_T = dt_user === nothing ? T_sol(Inf) : T_sol(dt_user)
+
+    for _ in 1:maxiters
+        dt_rem = span - elapsed
+        dt_rem > tol || break
+        dt_cap = min(dt_rem, dt_user_T)
+        t_node = t0 + elapsed
+        dt_step = _optical_depth_dt(
+            r, v, fields, p_sol, t_node, collisions, state, has_states, od, dt_cap
         )
+        elapsed_try = elapsed + dt_step
+        if elapsed_try <= elapsed
+            retcode = ReturnCode.DtLessThanMin
+            break
+        end
+        is_final = (span - elapsed_try) <= tol
+        elapsed_next = is_final ? span : elapsed_try
+        dt_actual = elapsed_next - elapsed
+        t_cur = is_final ? t1 : (t0 + elapsed_next)
+        r_next, v_next, fields_next, coll_rng, _, state, step_fate = _em_baoab_step(
+            r, v, fields, p_sol, dt_actual, t_node, t_cur,
+            od.alg, collisions, boundary, coll_rng, state, has_states, recorder, v2_min
+        )
+        y_next = vcat(r_next, v_next)
+        terminated, term_fate, isave, t_prev, y_cur = _check_step_termination!(
+            traj, tsave, plan, isave, t_prev, y_cur, t_cur, y_next, step_fate,
+            isoutside, p_sol, save_end, save_everystep
+        )
+        if terminated
+            final_fate = term_fate
+            retcode = ReturnCode.Terminated
+            break
+        end
+        isave, t_prev, y_cur = _coll_save!(
+            traj, tsave, plan, isave, t_prev, y_cur, t_cur, y_next,
+            save_everystep && (save_end || !is_final)
+        )
+        elapsed = elapsed_next
+        r = r_next
+        v = v_next
+        fields = fields_next
     end
 
-    T_sol = _promote_ad_type(float(eltype(prob.u0)), typeof(step))
+    if retcode == ReturnCode.Success && (span - elapsed) > tol
+        retcode = ReturnCode.MaxIters
+    end
+    return retcode, t_prev, y_cur, final_fate
+end
+
+@inline function _init_collisional_solve(
+        prob::TraceProblem, step, saveat, save_start::Bool, save_everystep::Bool,
+        rng_arg, seed_arg, E_min, cap_guess::Int,
+    )
+    if E_min !== nothing && E_min < 0
+        throw(ArgumentError("`E_min` must be non-negative; got $E_min."))
+    end
+    T_sol = if step === nothing
+        float(eltype(prob.u0))
+    else
+        _promote_ad_type(float(eltype(prob.u0)), typeof(step))
+    end
     T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[1]))
     T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[2]))
     p_sol = _boris_promote_p(prob, T_sol, prob.p)
     t0 = _promote_ad_val(T_sol, prob.tspan[1])
     t1 = _promote_ad_val(T_sol, prob.tspan[2])
-    step_T = T_sol(step)
-    dt_T = t1 == t0 ? abs(step_T) : copysign(step_T, t1 - t0)
 
     prob_sol = remake(
         prob; u0 = SVector{6, T_sol}(prob.u0), tspan = (t0, t1), p = p_sol
     )
     plan = SavingPlan(saveat, (t0, t1), T_sol)
-
-    t0_val = value(t0)
-    t1_val = value(t1)
-    step_val = value(dt_T)
-    span_val = abs(t1_val - t0_val)
-    abs_step = abs(step_val)
-    n_full = abs_step == 0 ? 0 : floor(Int, span_val / abs_step)
-    time_scale = max(abs(t0_val), abs(t1_val), span_val)
-    tol = 100 * eps(typeof(abs_step)) * time_scale
-    dt_rem = t1 - (t0 + n_full * dt_T)
-    has_rem = abs(value(dt_rem)) > tol
-    nt_total = n_full + (has_rem ? 1 : 0)
-    nt_total > maxiters && throw(
-        ArgumentError("number of iterations nt ($nt_total) exceeds maxiters ($maxiters)")
-    )
-
     cap = use_saveat(plan) ? length(plan.times) + 2 :
-        save_everystep ? min(nt_total + 2, 1024) : 2
+        save_everystep ? cap_guess : 2
     tsave = sizehint!(Vector{T_sol}(undef, 0), cap)
     traj = sizehint!(Vector{SVector{6, T_sol}}(undef, 0), cap)
 
@@ -1943,21 +2153,82 @@ function _solve_boris_collisional(
     end
     coll_rng = _make_particle_rng(seed_u64, 1)
     fields = _node_fields(p_sol, r, t0)
+    v2_min = _thermal_v2_cutoff(T_sol, p_sol, E_min)
+    return T_sol, p_sol, t0, t1, prob_sol, plan, tsave, traj, r, v, y_cur, t_prev, coll_rng, fields, v2_min
+end
+
+function _solve_boris_collisional(
+        prob::TraceProblem, alg::AbstractBoris, step, saveat, isoutside::F, callback,
+        save_start::Bool, save_end::Bool, save_everystep::Bool, maxiters::Int,
+        rng_arg, seed_arg, collisions::AbstractCollisionModel, boundary::AbstractBoundary,
+        initial_state::Int8 = Int8(1), E_min = nothing,
+        recorder::AbstractCollisionRecorder = NoRecorder(),
+        fate_ref::Union{Nothing, Base.RefValue{ExitFate}} = nothing,
+    ) where {F}
+    callback === nothing || throw(
+        ArgumentError(
+            "Discrete/continuous callbacks are not supported with collisional Boris; " *
+                "use `isoutside` or `boundary`."
+        )
+    )
+    _check_collisional_args(alg, prob.p, collisions, step, false, E_min !== nothing)
+    if !(collisions isa NoCollision) && prob isa RelFOProblem
+        throw(
+            ArgumentError(
+                "Collisional Boris stepping does not yet support `RelativisticOrbit`."
+            )
+        )
+    end
+    if !(collisions isa NoCollision) && value(prob.tspan[2] - prob.tspan[1]) < 0
+        throw(
+            ArgumentError(
+                "Collisional Boris stepping requires forward integration `tspan[2] >= tspan[1]`."
+            )
+        )
+    end
+
+    t0_val = value(prob.tspan[1])
+    t1_val = value(prob.tspan[2])
+    span_val = abs(t1_val - t0_val)
+    step_val = value(step)
+    abs_step = abs(step_val)
+    n_full = abs_step == 0 ? 0 : floor(Int, span_val / abs_step)
+
+    T_sol, p_sol, t0, t1, prob_sol, plan, tsave, traj, r, v, y_cur, t_prev, coll_rng,
+        fields, v2_min = _init_collisional_solve(
+        prob, step, saveat, save_start, save_everystep,
+        rng_arg, seed_arg, E_min, min(n_full + 3, 1024)
+    )
+    step_T = T_sol(step)
+    dt_T = t1 == t0 ? abs(step_T) : copysign(step_T, t1 - t0)
+    time_scale = max(abs(value(t0)), abs(value(t1)), abs(value(t1) - value(t0)))
+    tol = 100 * eps(typeof(abs_step)) * time_scale
+    dt_rem = t1 - (t0 + n_full * dt_T)
+    has_rem = abs(value(dt_rem)) > tol
+    nt_total = n_full + (has_rem ? 1 : 0)
+    nt_total > maxiters && throw(
+        ArgumentError("number of iterations nt ($nt_total) exceeds maxiters ($maxiters)")
+    )
+
     state = initial_state
     isave = 1
-    retcode, t_prev, y_cur = if _has_charge_states(typeof(collisions)) || state != Int8(1)
+    retcode, t_prev, y_cur, final_fate = if _has_charge_states(typeof(collisions)) ||
+            state != Int8(1)
         _solve_boris_collisional_loop!(
             traj, tsave, plan, isave, r, v, fields, p_sol, t0, t1, dt_T, dt_rem,
             n_full, has_rem, t_prev, y_cur, alg, collisions, boundary,
-            coll_rng, state, Val(true), isoutside, save_end, save_everystep
+            coll_rng, state, Val(true), isoutside, save_end, save_everystep,
+            recorder, v2_min
         )
     else
         _solve_boris_collisional_loop!(
             traj, tsave, plan, isave, r, v, fields, p_sol, t0, t1, dt_T, dt_rem,
             n_full, has_rem, t_prev, y_cur, alg, collisions, boundary,
-            coll_rng, state, Val(false), isoutside, save_end, save_everystep
+            coll_rng, state, Val(false), isoutside, save_end, save_everystep,
+            recorder, v2_min
         )
     end
+    fate_ref !== nothing && (fate_ref[] = final_fate)
 
     if save_end && (isempty(tsave) || tsave[end] != t_prev)
         push!(traj, y_cur)
@@ -1970,34 +2241,172 @@ function _solve_boris_collisional(
     )
 end
 
+function solve(
+        prob::TraceProblem, od::OpticalDepthBoris;
+        saveat = (),
+        dt::Union{Nothing, Real} = nothing,
+        isoutside::F = ODE_DEFAULT_ISOUTOFDOMAIN,
+        callback = nothing,
+        save_start::Bool = true,
+        save_end::Bool = true,
+        save_everystep::Bool = isempty(saveat),
+        maxiters::Int = 1_000_000,
+        rng = nothing,
+        seed = nothing,
+        collisions::AbstractCollisionModel = NoCollision(),
+        boundary::AbstractBoundary = OpenBoundary(),
+        initial_state::Integer = Int8(1),
+        E_min::Union{Nothing, Real} = nothing,
+        recorder::AbstractCollisionRecorder = NoRecorder(),
+        fate::Union{Nothing, Base.RefValue{ExitFate}} = nothing,
+        kwargs...
+    ) where {F}
+    callback === nothing || throw(
+        ArgumentError(
+            "Discrete/continuous callbacks are not supported with OpticalDepthBoris; " *
+                "use `isoutside` or `boundary`."
+        )
+    )
+    maxiters >= 1 || throw(ArgumentError("maxiters must be >= 1; got $maxiters."))
+    value(prob.tspan[2] - prob.tspan[1]) >= 0 || throw(
+        ArgumentError(
+            "OpticalDepthBoris requires forward integration `tspan[2] >= tspan[1]`."
+        )
+    )
+    od.alg isa AbstractBoris || throw(
+        ArgumentError(
+            "OpticalDepthBoris inner `alg` must be an `AbstractBoris`; " *
+                "got $(typeof(od.alg))."
+        )
+    )
+    _check_boris_problem(prob, od.alg)
+    prob isa RelFOProblem && throw(
+        ArgumentError(
+            "OpticalDepthBoris stepping does not yet support `RelativisticOrbit`."
+        )
+    )
+    dt_check = dt === nothing ? 1.0 : dt
+    _check_collisional_args(od, prob.p, collisions, dt_check, false, E_min !== nothing)
+
+    T_sol, p_sol, t0, t1, prob_sol, plan, tsave, traj, r, v, y_cur, t_prev, coll_rng,
+        fields, v2_min = _init_collisional_solve(
+        prob, dt, saveat, save_start, save_everystep,
+        rng, seed, E_min, min(maxiters + 2, 1024)
+    )
+
+    state = Int8(initial_state)
+    isave = 1
+    retcode, t_prev, y_cur, final_fate = if _has_charge_states(typeof(collisions)) ||
+            state != Int8(1)
+        _solve_optical_depth_loop!(
+            traj, tsave, plan, isave, r, v, fields, p_sol, t0, t1, dt, maxiters,
+            t_prev, y_cur, od, collisions, boundary, coll_rng, state, Val(true),
+            isoutside, save_end, save_everystep, recorder, v2_min
+        )
+    else
+        _solve_optical_depth_loop!(
+            traj, tsave, plan, isave, r, v, fields, p_sol, t0, t1, dt, maxiters,
+            t_prev, y_cur, od, collisions, boundary, coll_rng, state, Val(false),
+            isoutside, save_end, save_everystep, recorder, v2_min
+        )
+    end
+    fate !== nothing && (fate[] = final_fate)
+
+    if save_end && (isempty(tsave) || tsave[end] != t_prev)
+        push!(traj, y_cur)
+        push!(tsave, t_prev)
+    end
+
+    interp = LinearInterpolation(traj, tsave)
+    return SciMLBase.build_solution(
+        prob_sol, od, tsave, traj; dense = false, interp, retcode
+    )
+end
+
+@inline function _advance_collisional_interval(
+        r::SVector{3, T}, v::SVector{3, T}, fields, p_i, t_cur::T, t_next::T, dt::T,
+        collisions::AbstractCollisionModel, alg::AbstractBoris, boundary::AbstractBoundary,
+        rng, state::Int8, has_states::Val{HasStates},
+        recorder::AbstractCollisionRecorder, v2_min::Union{Nothing, T},
+    ) where {T, HasStates}
+    return _em_baoab_step(
+        r, v, fields, p_i, dt, t_cur, t_next,
+        alg, collisions, boundary, rng, state, has_states, recorder, v2_min
+    )
+end
+
+@inline function _advance_collisional_interval(
+        r::SVector{3, T}, v::SVector{3, T}, fields, p_i, t_cur::T, t_next::T, dt::T,
+        collisions::AbstractCollisionModel, od::OpticalDepthBoris, boundary::AbstractBoundary,
+        rng, state::Int8, has_states::Val{HasStates},
+        recorder::AbstractCollisionRecorder, v2_min::Union{Nothing, T},
+    ) where {T, HasStates}
+    elapsed = zero(T)
+    tol = T(100) * eps(T) * dt
+    ncoll_sub = Int32(0)
+    fate = FATE_ACTIVE
+    completed = false
+    for _ in 1:od.max_substeps
+        rem = dt - elapsed
+        t_sub = t_cur + elapsed
+        dt_sub = _optical_depth_dt(
+            r, v, fields, p_i, t_sub, collisions, state, has_states, od, rem
+        )
+        elapsed_try = elapsed + dt_sub
+        elapsed_try <= elapsed && break
+        hit_end = (dt - elapsed_try) <= tol
+        elapsed_next = hit_end ? dt : elapsed_try
+        dt_actual = elapsed_next - elapsed
+        t_sub_next = hit_end ? t_next : (t_cur + elapsed_next)
+        r, v, fields, rng, ncoll, state, fate = _em_baoab_step(
+            r, v, fields, p_i, dt_actual, t_sub, t_sub_next,
+            od.alg, collisions, boundary, rng, state, has_states, recorder, v2_min
+        )
+        ncoll_sub += ncoll
+        if fate != FATE_ACTIVE || hit_end
+            completed = true
+            break
+        end
+        elapsed = elapsed_next
+    end
+    if !completed && fate == FATE_ACTIVE
+        fate = FATE_MAX_SUBSTEPS
+    end
+    return r, v, fields, rng, ncoll_sub, state, fate
+end
+
 @inline function _advance_collisional_particle(
         r::SVector{3, T}, v::SVector{3, T}, p_i, dt::T, t0::T, nt::Integer,
-        collisions::AbstractCollisionModel, alg::AbstractBoris,
+        collisions::AbstractCollisionModel, alg::Union{AbstractBoris, OpticalDepthBoris},
         boundary::AbstractBoundary, seed_u64::UInt64, i::Integer,
-        state::Int8, has_states::Val{HasStates}
+        state::Int8, has_states::Val{HasStates},
+        recorder::AbstractCollisionRecorder = NoRecorder(),
+        v2_min::Union{Nothing, T} = nothing,
     ) where {T, HasStates}
+    if v2_min !== nothing && sum(abs2, v) <= v2_min
+        return r, v, Int32(0), state, FATE_THERMALIZED
+    end
     rng = _make_particle_rng(seed_u64, i)
     fields = _node_fields(p_i, r, t0)
     ncoll_tot = Int32(0)
+    fate = FATE_ACTIVE
     for it in 1:nt
         t_cur = t0 + T(it - 1) * dt
         t_next = t0 + T(it) * dt
-        r_next, v_next, fields, rng, ncoll, state, absorbed = _em_baoab_step(
-            r, v, fields, p_i, dt, t_cur, t_next,
-            alg, collisions, boundary, rng, state, has_states
+        r, v, fields, rng, ncoll, state, fate = _advance_collisional_interval(
+            r, v, fields, p_i, t_cur, t_next, dt,
+            collisions, alg, boundary, rng, state, has_states, recorder, v2_min
         )
         ncoll_tot += ncoll
-        r = r_next
-        v = v_next
-        absorbed && break
+        fate != FATE_ACTIVE && break
     end
-    return r, v, ncoll_tot, state
+    return r, v, ncoll_tot, state, fate
 end
 
 KA.@kernel function _trace_boris_collisional_kernel!(
         xv_out, @Const(xv_in), p, @Const(dt), @Const(t0), @Const(nt),
         collisions, alg, @Const(boundary), @Const(seed), collision_counts,
-        @Const(states_in), states_out, has_states
+        @Const(states_in), states_out, fates, recorder, has_states, @Const(E_min),
     )
     i = @index(Global)
     @inbounds begin
@@ -2006,15 +2415,20 @@ KA.@kernel function _trace_boris_collisional_kernel!(
         state0 = states_in === nothing ? Int8(1) : Int8(states_in[i])
     end
     T = eltype(r)
-    r_f, v_f, ncoll_tot, state_f = _advance_collisional_particle(
-        r, v, _particle_params(p, i), T(dt), T(t0), nt,
-        collisions, alg, boundary, seed, i, state0, has_states
+    p_i = _particle_params(p, i)
+    v2_min = _thermal_v2_cutoff(T, p_i, E_min)
+    r_f, v_f, ncoll_tot, state_f, fate_f = _advance_collisional_particle(
+        r, v, p_i, T(dt), T(t0), nt,
+        collisions, alg, boundary, seed, i, state0, has_states, recorder, v2_min
     )
     if collision_counts !== nothing
         @inbounds collision_counts[i] = ncoll_tot
     end
     if states_out !== nothing
         @inbounds states_out[i] = eltype(states_out)(state_f)
+    end
+    if fates !== nothing
+        @inbounds fates[i] = _encode_fate(eltype(fates), fate_f)
     end
     @inbounds begin
         xv_out[i, 1] = r_f[1]
@@ -2026,20 +2440,68 @@ KA.@kernel function _trace_boris_collisional_kernel!(
     end
 end
 
+@inline function _run_cpu_collisional_chunk!(
+        irange, xv_out::AbstractMatrix, xv_in::AbstractMatrix, p_eff,
+        dt::Real, t0::Real, nt::Integer, collisions::AbstractCollisionModel,
+        alg::Union{AbstractBoris, OpticalDepthBoris}, boundary::AbstractBoundary,
+        seed_u64::UInt64, collision_counts, states_in, states_out, fates,
+        recorder::AbstractCollisionRecorder, has_states::Val{HasStates}, E_min,
+    ) where {HasStates}
+    for i in irange
+        @inbounds begin
+            r = SVector(xv_in[i, 1], xv_in[i, 2], xv_in[i, 3])
+            v = SVector(xv_in[i, 4], xv_in[i, 5], xv_in[i, 6])
+            state0 = states_in === nothing ? Int8(1) : Int8(states_in[i])
+        end
+        T = eltype(r)
+        p_i = _particle_params(p_eff, i)
+        v2_min = _thermal_v2_cutoff(T, p_i, E_min)
+        r_f, v_f, ncoll_tot, state_f, fate_f = _advance_collisional_particle(
+            r, v, p_i, T(dt), T(t0), nt,
+            collisions, alg, boundary, seed_u64, i, state0, has_states, recorder, v2_min
+        )
+        if collision_counts !== nothing
+            @inbounds collision_counts[i] = ncoll_tot
+        end
+        if states_out !== nothing
+            @inbounds states_out[i] = eltype(states_out)(state_f)
+        end
+        if fates !== nothing
+            @inbounds fates[i] = _encode_fate(eltype(fates), fate_f)
+        end
+        @inbounds begin
+            xv_out[i, 1] = r_f[1]
+            xv_out[i, 2] = r_f[2]
+            xv_out[i, 3] = r_f[3]
+            xv_out[i, 4] = v_f[1]
+            xv_out[i, 5] = v_f[2]
+            xv_out[i, 6] = v_f[3]
+        end
+    end
+    return nothing
+end
+
 function TestParticle.trace_boris_collisional!(
         xv_out::AbstractMatrix, xv_in::AbstractMatrix, p, dt::Real, t0::Real,
-        nt::Integer, collisions::AbstractCollisionModel, alg::AbstractBoris = Boris();
+        nt::Integer, collisions::AbstractCollisionModel,
+        alg::Union{AbstractBoris, OpticalDepthBoris} = Boris();
         boundary::AbstractBoundary = OpenBoundary(),
         seed::Integer = 0,
         props = nothing,
         collision_counts::Union{Nothing, AbstractVector{<:Integer}} = nothing,
         states_in::Union{Nothing, AbstractVector{<:Integer}} = nothing,
         states_out::Union{Nothing, AbstractVector{<:Integer}} = nothing,
+        fates::Union{Nothing, AbstractVector{<:Union{ExitFate, Integer}}} = nothing,
+        E_min::Union{Nothing, Real} = nothing,
+        recorder::AbstractCollisionRecorder = NoRecorder(),
         backend::Backend = KA.get_backend(xv_in),
-        workgroup_size::Int = 256
+        workgroup_size::Int = 256,
     )
     nt >= 0 || throw(ArgumentError("nt must be non-negative; got $nt."))
-    _check_collisional_args(alg, p, collisions, dt, props !== nothing)
+    if E_min !== nothing && E_min < 0
+        throw(ArgumentError("`E_min` must be non-negative; got $E_min."))
+    end
+    _check_collisional_args(alg, p, collisions, dt, props !== nothing, E_min !== nothing)
     size(xv_in, 2) == 6 ||
         throw(DimensionMismatch("xv_in must have 6 columns; got size $(size(xv_in))."))
     size(xv_out) == size(xv_in) ||
@@ -2078,38 +2540,50 @@ function TestParticle.trace_boris_collisional!(
             )
         )
     end
+    if fates !== nothing && length(fates) != n
+        throw(
+            DimensionMismatch(
+                "fates length $(length(fates)) must match particle count $n."
+            )
+        )
+    end
+    if !(backend isa CPU) && recorder isa CollisionEventRecorder
+        throw(
+            ArgumentError(
+                "CollisionEventRecorder is only supported on CPU backends; " *
+                    "use RadialDepositionHistogram on GPU backends."
+            )
+        )
+    end
     collision_counts !== nothing && fill!(collision_counts, zero(eltype(collision_counts)))
     n == 0 && return xv_out
 
     seed_u64 = UInt64(mod(Int128(seed), Int128(typemax(UInt64)) + 1))
     has_states = Val(_has_charge_states(typeof(collisions)) || states_in !== nothing)
+    E_min_arg = E_min === nothing ? nothing : float(E_min)
 
     if backend isa CPU
         p_eff = _wrap_props(p, props)
-        Threads.@threads for i in 1:n
-            @inbounds begin
-                r = SVector(xv_in[i, 1], xv_in[i, 2], xv_in[i, 3])
-                v = SVector(xv_in[i, 4], xv_in[i, 5], xv_in[i, 6])
-                state0 = states_in === nothing ? Int8(1) : Int8(states_in[i])
+        if recorder isa NoRecorder
+            Threads.@threads for i in 1:n
+                _run_cpu_collisional_chunk!(
+                    i:i, xv_out, xv_in, p_eff, dt, t0, nt, collisions, alg, boundary,
+                    seed_u64, collision_counts, states_in, states_out, fates,
+                    recorder, has_states, E_min_arg
+                )
             end
-            T = eltype(r)
-            r_f, v_f, ncoll_tot, state_f = _advance_collisional_particle(
-                r, v, _particle_params(p_eff, i), T(dt), T(t0), nt,
-                collisions, alg, boundary, seed_u64, i, state0, has_states
-            )
-            if collision_counts !== nothing
-                @inbounds collision_counts[i] = ncoll_tot
+        else
+            chunks = collect(index_chunks(1:n; n = min(n, Threads.nthreads())))
+            local_recs = [_make_local_recorder(recorder) for _ in 1:length(chunks)]
+            Threads.@threads for cidx in eachindex(chunks)
+                _run_cpu_collisional_chunk!(
+                    chunks[cidx], xv_out, xv_in, p_eff, dt, t0, nt, collisions, alg,
+                    boundary, seed_u64, collision_counts, states_in, states_out, fates,
+                    local_recs[cidx], has_states, E_min_arg
+                )
             end
-            if states_out !== nothing
-                @inbounds states_out[i] = eltype(states_out)(state_f)
-            end
-            @inbounds begin
-                xv_out[i, 1] = r_f[1]
-                xv_out[i, 2] = r_f[2]
-                xv_out[i, 3] = r_f[3]
-                xv_out[i, 4] = v_f[1]
-                xv_out[i, 5] = v_f[2]
-                xv_out[i, 6] = v_f[3]
+            for loc in local_recs
+                _merge_recorder!(recorder, loc)
             end
         end
     else
@@ -2131,12 +2605,15 @@ function TestParticle.trace_boris_collisional!(
         end
         coll_dev = _adapt_collision(collisions, backend)
         b_dev = Adapt.adapt(backend, boundary)
+        rec_dev = _adapt_recorder_for_backend(recorder, backend)
         kernel! = _trace_boris_collisional_kernel!(backend, workgroup_size)
         kernel!(
             xv_out, xv_in, p_dev, dt, t0, nt, coll_dev, alg, b_dev, seed_u64,
-            collision_counts, states_in_dev, states_out, has_states; ndrange = n
+            collision_counts, states_in_dev, states_out, fates, rec_dev, has_states,
+            E_min_arg; ndrange = n
         )
         _sync(backend)
+        _sync_recorder_from_backend!(recorder, rec_dev)
     end
     return xv_out
 end

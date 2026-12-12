@@ -39,7 +39,7 @@ export trace!, trace_relativistic!, trace, trace_relativistic,
     trace_canonical_relativistic!, trace_canonical_relativistic,
     trace_gc!, trace_gc, trace_gc_relativistic!, trace_gc_relativistic,
     trace_gc_drifts!, trace_gc_flr!, trace_gc_exb!
-export AdaptiveHybrid
+export AdaptiveHybrid, OpticalDepthBoris
 export vdf_backward_trace, vdf_forward_trace
 export orbit, monitor, save_trajectory
 export get_fields, get_work_rates
@@ -67,6 +67,8 @@ public ReturnCode, Field, ErasedField, ZeroField, PerpField, PotentialField,
     CombinedAdiabaticity, JacobianAdiabaticity,
     AbstractBoundary, OpenBoundary, PeriodicBox, ReflectingBox, AbsorbingBox,
     AbsorbingSphere, AbsorbingShell, is_outside, apply_boundary,
+    ExitFate, FATE_ACTIVE, FATE_INNER_BOUNDARY, FATE_OUTER_BOUNDARY,
+    FATE_THERMALIZED, FATE_OUTSIDE, FATE_MAX_SUBSTEPS, boundary_fate,
     AbstractDetector, PlaneDetector, DiskDetector, SphereDetector,
     trace_first_crossing, trace_first_crossing!,
     EnergyHistogram, VDFHistogram, energy_bin, vdf_bin,
@@ -75,6 +77,10 @@ public ReturnCode, Field, ErasedField, ZeroField, PerpField, PotentialField,
     AbstractCollisionModel, NoCollision, CompositeCollision,
     BackgroundPlasma, BackgroundNeutral,
     LangevinCollision, CoulombCollision, coulomb_rates,
+    ReactionKind, REACTION_OTHER, REACTION_ELASTIC, REACTION_EXCITATION,
+    REACTION_IONIZATION, REACTION_CHARGE_EXCHANGE, REACTION_CAPTURE, REACTION_STRIPPING,
+    CollisionEvent, AbstractCollisionRecorder, NoRecorder, CollisionEventRecorder,
+    RadialDepositionHistogram, radial_bin, radial_edges, radial_centers,
     AbstractScatteringLaw, IsotropicScattering, ForwardScattering,
     ScreenedRutherfordScattering, TabulatedAngularScattering,
     AbstractSecondaryEnergyModel, FixedEnergyShare, FixedSecondaryEnergy,
@@ -100,7 +106,9 @@ include("prepare.jl")
 include("collisions/prng.jl")
 include("collisions/backgrounds.jl")
 include("collisions/scattering.jl")
+include("collisions/recorders.jl")
 include("collisions/models.jl")
+include("collisions/optical_depth.jl")
 include("gc/gc.jl")
 include("gc/equations.jl")
 include("equations.jl")
@@ -168,15 +176,22 @@ function trace_boris_subcycled! end
         xv_out, xv_in, param, dt, t0, nt, collisions::AbstractCollisionModel, alg = Boris();
         boundary = OpenBoundary(), seed = 0, props = nothing,
         collision_counts = nothing, states_in = nothing, states_out = nothing,
+        fates = nothing, E_min = nothing, recorder = NoRecorder(),
         backend, workgroup_size
     )
 
 Advance `N` particles in `(N, 6)` matrix `xv_in` over `nt` steps `dt` from `t0` using
 symmetric EM-BAOAB splitting (`E/B/F` Boris push interleaved with continuous plasma or
-neutral-gas Monte Carlo collisions `collisions`) and `isbits` `boundary` handling. Seeds
-each trajectory deterministically from `(seed, i)` for bit-identical CPU and GPU runs,
-and optionally reads/writes integer per-particle charge-state multipliers via `states_in`
-and `states_out` (defaulting to `Int8(1)`). Requires `BorisPushers` to be loaded.
+neutral-gas Monte Carlo collisions `collisions`) and `isbits` `boundary` handling. Passing
+`alg = OpticalDepthBoris(...)` enables adaptive per-step gyroperiod and optical-depth
+subcycling inside each interval `dt`.
+
+Seeds each trajectory deterministically from `(seed, i)` for bit-identical CPU and GPU
+runs, optionally reads/writes integer per-particle charge-state multipliers via `states_in`
+and `states_out` (defaulting to `Int8(1)`), records termination [`ExitFate`](@ref) codes in
+`fates` with optional thermalization cutoff `E_min` [J], and accumulates events or radial
+deposition profiles into `recorder` ([`CollisionEventRecorder`](@ref) on CPU,
+[`RadialDepositionHistogram`](@ref) on CPU or GPU). Requires `BorisPushers` to be loaded.
 """
 function trace_boris_collisional! end
 
