@@ -90,6 +90,7 @@ features_order = [
     "demo_flux.jl",
     "demo_gc.jl",
     "demo_hybrid.jl",
+    "demo_neutral_collisions.jl",
     "demo_gpu.md",
     "demo_array.md",
     "demo_diskarray.jl",
