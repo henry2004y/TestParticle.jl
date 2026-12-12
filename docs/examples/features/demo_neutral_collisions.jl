@@ -1,7 +1,7 @@
 # # [Charged-Neutral Collisions](@id neutral-collisions)
 #
 # `TestParticle.jl` models collisions between traced particles and prescribed background
-# media via symmetric EM-BAOAB operator splitting inside [`Boris`](@ref) and
+# media via symmetric EM-BAOAB operator splitting inside [`Boris`](@ref Boris-Pusher) and
 # [`OpticalDepthBoris`](@ref): each electromagnetic push is interleaved with a stochastic
 # collision update at the step midpoint.
 #
@@ -10,15 +10,21 @@
 #
 # 1. **Single-particle ion-neutral MCC** in a uniform magnetic field: elastic scattering,
 #    threshold excitation, ionization with secondary-electron sampling, and resonant charge
-#    exchange, logged with [`CollisionEventRecorder`](@ref).
+#    exchange, logged with
+#    [`CollisionEventRecorder`](@ref TestParticle.CollisionEventRecorder).
 # 2. **Dynamic charge-state cycling** (``\mathrm{H}^+ \leftrightarrow \mathrm{H}^0``):
-#    electron capture and stripping with [`ChargeStateCollision`](@ref),
-#    [`TabulatedCrossSection`](@ref), and adaptive gyroperiod / optical-depth stepping via
-#    [`OpticalDepthBoris`](@ref), verified against the analytical two-state equilibrium.
+#    electron capture and stripping with
+#    [`ChargeStateCollision`](@ref TestParticle.ChargeStateCollision),
+#    [`TabulatedCrossSection`](@ref TestParticle.TabulatedCrossSection), and adaptive
+#    gyroperiod / optical-depth stepping via [`OpticalDepthBoris`](@ref), verified against
+#    the analytical two-state equilibrium.
 # 3. **Stratified planetary neutral-shell ensemble**: energetic proton precipitation into a
-#    multi-species Mars-like thermosphere ([`NeutralAtmosphere`](@ref),
-#    [`AbsorbingShell`](@ref)) using [`trace_boris_collisional!`](@ref),
-#    [`RadialDepositionHistogram`](@ref), and [`ExitFate`](@ref) diagnostics.
+#    multi-species Mars-like thermosphere
+#    ([`NeutralAtmosphere`](@ref TestParticle.NeutralAtmosphere),
+#    [`AbsorbingShell`](@ref TestParticle.AbsorbingShell)) using
+#    [`trace_boris_collisional!`](@ref TestParticle.trace_boris_collisional!),
+#    [`RadialDepositionHistogram`](@ref TestParticle.RadialDepositionHistogram), and
+#    [`ExitFate`](@ref TestParticle.ExitFate) diagnostics.
 
 import DisplayAs #hide
 using TestParticle, StaticArrays
@@ -36,17 +42,23 @@ CairoMakie.activate!(; type = "png") #hide
 # We launch a ``400\,\mathrm{eV}`` proton at ``60^\circ`` pitch angle into a uniform
 # ``B = 1\,\mathrm{mT}`` magnetic field filled with atomic hydrogen gas
 # (``n_n = 1.0\times 10^{18}\,\mathrm{m}^{-3}``, ``T_n = 1000\,\mathrm{K}``).
-# Four reaction channels compete under a [`MCCCollision`](@ref) operator with
+# Four reaction channels compete under an
+# [`MCCCollision`](@ref TestParticle.MCCCollision) operator with
 # Skullerud/Vahedi–Surendra null-collision thinning (`ν_max`):
 #
-# - **Elastic scattering** ([`ElasticCollision`](@ref)) with a constant cross section and
-#   forward-peaked [`ScreenedRutherfordScattering`](@ref).
-# - **Excitation** ([`ExcitationCollision`](@ref)) with a [`PowerLawCrossSection`](@ref)
-#   above ``10.2\,\mathrm{eV}`` and [`IsotropicScattering`](@ref).
-# - **Ionization** ([`IonizationCollision`](@ref)) above ``13.6\,\mathrm{eV}`` with
-#   secondary electron energy sampled from [`OpalSecondaryEnergy`](@ref).
-# - **Resonant charge exchange** ([`ChargeExchangeCollision`](@ref)), replacing the fast
-#   ion velocity with a cold thermal neutral velocity.
+# - **Elastic scattering** ([`ElasticCollision`](@ref TestParticle.ElasticCollision)) with a
+#   constant cross section and forward-peaked
+#   [`ScreenedRutherfordScattering`](@ref TestParticle.ScreenedRutherfordScattering).
+# - **Excitation** ([`ExcitationCollision`](@ref TestParticle.ExcitationCollision)) with a
+#   [`PowerLawCrossSection`](@ref TestParticle.PowerLawCrossSection) above
+#   ``10.2\,\mathrm{eV}`` and
+#   [`IsotropicScattering`](@ref TestParticle.IsotropicScattering).
+# - **Ionization** ([`IonizationCollision`](@ref TestParticle.IonizationCollision)) above
+#   ``13.6\,\mathrm{eV}`` with secondary electron energy sampled from
+#   [`OpalSecondaryEnergy`](@ref TestParticle.OpalSecondaryEnergy).
+# - **Resonant charge exchange**
+#   ([`ChargeExchangeCollision`](@ref TestParticle.ChargeExchangeCollision)), replacing the
+#   fast ion velocity with a cold thermal neutral velocity.
 
 const B0_MAG = 1.0e-3
 uniform_B(r, t) = SA[0.0, 0.0, B0_MAG]
@@ -89,9 +101,10 @@ rec1 = TP.CollisionEventRecorder(Float64)
 prob1 = TraceProblem(u0_1, (0.0, 20.0 * T_g), param1)
 sol1 = solve(prob1, Boris(); dt = T_g / 40, collisions = mcc1, seed = 9, recorder = rec1);
 
-# Each discrete collision is stored in `rec1.events` as a [`CollisionEvent`](@ref)
-# carrying the timestamp, position, pre-/post-collision velocities, lab-frame energy loss
-# `ΔE`, secondary-electron energy `E_sec`, and [`ReactionKind`](@ref).
+# Each discrete collision is stored in `rec1.events` as a
+# [`CollisionEvent`](@ref TestParticle.CollisionEvent) carrying the timestamp, position,
+# pre-/post-collision velocities, lab-frame energy loss `ΔE`, secondary-electron energy
+# `E_sec`, and [`ReactionKind`](@ref TestParticle.ReactionKind).
 
 function summarize_events(events::AbstractVector{<:TP.CollisionEvent})
     kinds = (
@@ -201,15 +214,17 @@ f1 = DisplayAs.PNG(f1) #hide
 # ## Stage 2: Dynamic Charge-State Cycling (`H⁺ ↔ H⁰`) and `OpticalDepthBoris`
 #
 # Energetic ions precipitating through a magnetized neutral gas frequently capture an
-# electron ([`ElectronCaptureCollision`](@ref)) to become energetic neutral atoms
-# (ENAs, `q_state == 0`), travel along straight ballistic chords across magnetic field
-# lines, and later strip an electron ([`ElectronStrippingCollision`](@ref)) back into ions
-# (`q_state == 1`).
+# electron ([`ElectronCaptureCollision`](@ref TestParticle.ElectronCaptureCollision)) to
+# become energetic neutral atoms (ENAs, `q_state == 0`), travel along straight ballistic
+# chords across magnetic field lines, and later strip an electron
+# ([`ElectronStrippingCollision`](@ref TestParticle.ElectronStrippingCollision)) back into
+# ions (`q_state == 1`).
 #
-# [`ChargeStateCollision`](@ref) dispatches between per-state collision models using the
-# tracked integer charge-state multiplier, while [`OpticalDepthBoris`](@ref) automatically
-# bounds each substep by both the local gyroperiod fraction (`safety`) and the local
-# collisional optical depth (`max_optical_depth`):
+# [`ChargeStateCollision`](@ref TestParticle.ChargeStateCollision) dispatches between
+# per-state collision models using the tracked integer charge-state multiplier, while
+# [`OpticalDepthBoris`](@ref) automatically bounds each substep by both the local
+# gyroperiod fraction (`safety`) and the local collisional optical depth
+# (`max_optical_depth`):
 #
 # ```math
 # \Delta t = \min\!\left(
@@ -272,8 +287,9 @@ sol2 = solve(prob2, od2; collisions = csc2, seed = 19, recorder = rec2);
 # ensemble of ``N = 2000`` monoenergetic particles with constant capture and stripping
 # cross sections (``\sigma_{\mathrm{cap}} = 6\times 10^{-20}\,\mathrm{m}^2``,
 # ``\sigma_{\mathrm{str}} = 4\times 10^{-20}\,\mathrm{m}^2``) via
-# [`trace_boris_collisional!`](@ref) and compare the simulated neutral fraction
-# ``f_{\mathrm{H}^0}(t)`` against the analytical two-state solution:
+# [`trace_boris_collisional!`](@ref TestParticle.trace_boris_collisional!) and compare the
+# simulated neutral fraction ``f_{\mathrm{H}^0}(t)`` against the analytical two-state
+# solution:
 #
 # ```math
 # f_{\mathrm{H}^0}(t) =
@@ -471,17 +487,18 @@ f2 = DisplayAs.PNG(f2) #hide
 #
 # Finally, we model ``1\,\mathrm{keV}`` solar-wind protons precipitating downward into a
 # Mars-like spherical neutral shell spanning altitudes ``80\text{–}350\,\mathrm{km}``
-# (`R_P = 3390 km`, [`AbsorbingShell`](@ref)) permeated by a uniform draped horizontal
-# magnetic field ``B_y = 40\,\mathrm{nT}``.
+# (`R_P = 3390 km`, [`AbsorbingShell`](@ref TestParticle.AbsorbingShell)) permeated by a
+# uniform draped horizontal magnetic field ``B_y = 40\,\mathrm{nT}``.
 #
 # A collisionless ``1\,\mathrm{keV}`` proton has gyroradius
 # ``r_L \approx 114\,\mathrm{km}``, so launching vertically downward from
 # ``350\,\mathrm{km}`` reflects it magnetically near
 # ``h_{\mathrm{turn}} \approx 236\,\mathrm{km}`` back out the outer boundary. With
-# collisions active against a stratified two-species [`NeutralAtmosphere`](@ref)
-# (``\mathrm{CO}_2`` and ``\mathrm{O}``), charge-exchange/capture converts ions into
-# unmagnetized ``\mathrm{H}^0`` atoms that bypass the magnetic barrier and deposit energy
-# deep in the lower thermosphere before thermalizing (`E_min = 20 eV`) or escaping.
+# collisions active against a stratified two-species
+# [`NeutralAtmosphere`](@ref TestParticle.NeutralAtmosphere) (``\mathrm{CO}_2`` and
+# ``\mathrm{O}``), charge-exchange/capture converts ions into unmagnetized
+# ``\mathrm{H}^0`` atoms that bypass the magnetic barrier and deposit energy deep in the
+# lower thermosphere before thermalizing (`E_min = 20 eV`) or escaping.
 
 const R_P = 3390.0e3
 const R_IN = R_P + 80.0e3
