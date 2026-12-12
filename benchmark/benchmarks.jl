@@ -562,19 +562,19 @@ let
     xv_out = similar(xv_in)
     counts = zeros(Int32, n_batch)
 
-    SUITE["collisions"]["batch Langevin (CPU, N=256)"] = @benchmarkable TP.trace_boris_collisional!(
+    SUITE["collisions"]["batch Langevin (N=256)"] = @benchmarkable TP.trace_boris_collisional!(
         $xv_out, $xv_in, $p_coll, $dt_coll, 0.0, 50, $coll_lang, Boris();
         seed = 1, backend = CPU()
     )
-    SUITE["collisions"]["batch Coulomb (CPU, N=256)"] = @benchmarkable TP.trace_boris_collisional!(
+    SUITE["collisions"]["batch Coulomb (N=256)"] = @benchmarkable TP.trace_boris_collisional!(
         $xv_out, $xv_in, $p_coll, $dt_coll, 0.0, 50, $coll_coul, Boris();
         seed = 1, backend = CPU()
     )
-    SUITE["collisions"]["batch MCC null-collision (CPU, N=256)"] = @benchmarkable TP.trace_boris_collisional!(
+    SUITE["collisions"]["batch MCC null-collision (N=256)"] = @benchmarkable TP.trace_boris_collisional!(
         $xv_out, $xv_in, $p_coll, $dt_coll, 0.0, 50, $coll_mcc, Boris();
         seed = 1, collision_counts = $counts, backend = CPU()
     )
-    SUITE["collisions"]["batch Composite Coulomb+MCC (CPU, N=256)"] = @benchmarkable TP.trace_boris_collisional!(
+    SUITE["collisions"]["batch Composite Coulomb+MCC (N=256)"] = @benchmarkable TP.trace_boris_collisional!(
         $xv_out, $xv_in, $p_coll, $dt_coll, 0.0, 50, $coll_comp, Boris();
         boundary = $pb_coll, seed = 1, collision_counts = $counts, backend = CPU()
     )
