@@ -16,6 +16,7 @@ The table below summarizes the key features and tracing capabilities in `TestPar
 | | Fieldline Tracing | Traces magnetic field lines in 3D fields | [Tracing Magnetic Field Lines](@ref) |
 | | Relativistic Dynamics | Relativistic equations of motion for high-energy particles | [Relativistic vs Non-relativistic Tracing](@ref) |
 | | Backward Tracing | Reverse-time integration for source identification | [Backwards in Time](#tracing-backwards-in-time) |
+| **Collisions** | Charged-Neutral MCC | Monte Carlo collisions, charge-state cycling (`H⁺ ↔ H⁰`), and `OpticalDepthBoris` | [Charged-Neutral Collisions](@ref neutral-collisions) |
 | **Callbacks & Boundary** | `isoutside` Predicate | Domain boundary check with step rollback (CPU & GPU) | [Boundary Checks](#callbacks-and-boundary-checks) |
 | | `TerminateOutside` | SciML discrete callback wrapper for boundary termination | [Boundary Checks](#callbacks-and-boundary-checks) |
 | | SciML Callbacks | Continuous/discrete event handling and step size limiters | [Numerical Methods](@ref) |
