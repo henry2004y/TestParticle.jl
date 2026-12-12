@@ -13,9 +13,11 @@ is_time_dependent(::Union{LazyTimeInterpolator, _LazyFieldComponent}) = true
 
 """
     Field(f; time_dependent=is_time_dependent(f))
+    Field{itd}(f)
 
 Wrap `f(x)` or `f(x, t)` as a field. Automatic detection prefers the two-argument
-signature; set `time_dependent` explicitly for ambiguous or input-type-specific callables.
+signature; set `time_dependent` or `itd` explicitly for ambiguous,
+input-type-specific, or statically compiled callables.
 """
 struct Field{itd, F} <: AbstractField{itd}
     field_function::F
@@ -24,8 +26,13 @@ struct Field{itd, F} <: AbstractField{itd}
     end
 end
 
-Field(f; time_dependent::Bool = is_time_dependent(f)) =
-    Field{time_dependent, typeof(f)}(f)
+@inline Field{itd}(f::F) where {itd, F} = Field{itd, F}(f)
+
+Base.@constprop :aggressive function Field(
+        f; time_dependent::Bool = is_time_dependent(f)
+    )
+    return time_dependent ? Field{true, typeof(f)}(f) : Field{false, typeof(f)}(f)
+end
 
 @inline (f::Field{true})(xu, t) = getfield(f, :field_function)(xu, t)
 @inline function (f::Field{true})(xu)
@@ -98,10 +105,13 @@ end
 
 include("erased.jl")
 
-prepare_field(f; erased = false) = erased ? ErasedField(f) : Field(f)
-prepare_field(f::AbstractField; erased = false) = erased ? ErasedField(f) : f
-prepare_field(f::ZeroField; erased = false) = f
-prepare_field(::Nothing; erased = false) = ZeroField()
+Base.@constprop :aggressive prepare_field(f; erased::Bool = false) =
+    erased ? ErasedField(f) : Field(f)
+Base.@constprop :aggressive prepare_field(
+    f::AbstractField; erased::Bool = false
+) = erased ? ErasedField(f) : f
+@inline prepare_field(f::ZeroField; erased::Bool = false) = f
+@inline prepare_field(::Nothing; erased::Bool = false) = ZeroField()
 
 @muladd @inline function _project_perp(E, B)
     B² = B ⋅ B
@@ -151,13 +161,14 @@ struct PerpField{itd, FE <: AbstractField, FB <: AbstractField} <: AbstractField
 end
 
 function PerpField(E, B)
-    any(f -> f isa AbstractArray, (E, B)) && throw(
+    (E isa AbstractArray || B isa AbstractArray) && throw(
         ArgumentError("Array fields require build_interpolator(A, grids; bc).")
     )
     fE = prepare_field(E)
     fB = prepare_field(B)
-    itd = is_time_dependent(fE) || is_time_dependent(fB)
-    return PerpField{itd, typeof(fE), typeof(fB)}(fE, fB)
+    return (is_time_dependent(fE) || is_time_dependent(fB)) ?
+        PerpField{true, typeof(fE), typeof(fB)}(fE, fB) :
+        PerpField{false, typeof(fE), typeof(fB)}(fE, fB)
 end
 
 @inline (f::PerpField{true})(xu, t) = _project_perp(f.E(xu, t), f.B(xu, t))
@@ -241,19 +252,21 @@ julia> isapprox(sol2.u[end], u0; atol = 1.0e-4)
 true
 ```
 """
-function prepare(;
+Base.@constprop :aggressive function prepare(;
         E = nothing, B = nothing, F = nothing, species = Proton,
         q = nothing, m = nothing, c = nothing, erased::Bool = false
     )
-    any(f -> f isa AbstractArray, (E, B, F)) && throw(
+    (E isa AbstractArray || B isa AbstractArray || F isa AbstractArray) && throw(
         ArgumentError(
             "Array fields require build_interpolator(A, grids; bc)."
         )
     )
     q = @something q species.q
     m = @something m species.m
-    E, B, F = map(f -> prepare_field(f; erased), (E, B, F))
-    p = (; q, q2m = q / m, m, E, B, F)
+    E_f = prepare_field(E; erased)
+    B_f = prepare_field(B; erased)
+    F_f = prepare_field(F; erased)
+    p = (; q, q2m = q / m, m, E = E_f, B = B_f, F = F_f)
     isnothing(c) && return p
     return (; p..., c)
 end

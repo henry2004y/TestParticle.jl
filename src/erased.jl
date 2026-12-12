@@ -140,7 +140,8 @@ const ErasedField{itd} = Field{itd, ErasedFunction}
 
 function ErasedField(f)
     itd = is_time_dependent(f)
-    return Field{itd, ErasedFunction}(ErasedFunction(f, itd))
+    return itd ? Field{true, ErasedFunction}(ErasedFunction(f, true)) :
+        Field{false, ErasedFunction}(ErasedFunction(f, false))
 end
 
 ErasedField(f::Field{itd}) where {itd} =

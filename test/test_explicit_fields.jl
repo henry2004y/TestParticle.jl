@@ -1,11 +1,16 @@
 module test_explicit_fields
 using Test, TestParticle, StaticArrays
-using TestParticle: Field, PeriodicBC, FillExtrap, ClampExtrap, jacobian
+using TestParticle:
+    Field, PerpField, PeriodicBC, FillExtrap, ClampExtrap, jacobian
 struct StaticCallable end
 (::StaticCallable)(x) = SVector(x[1]^2, x[2], 0.0)
 struct BothCallable end
 (::BothCallable)(x) = SVector(x[1], 0.0, 0.0)
 (::BothCallable)(x, t) = SVector(x[1] + t, 0.0, 0.0)
+struct ParamStaticCallable
+    scale::Float64
+end
+(f::ParamStaticCallable)(x) = SVector(0.0, 0.0, f.scale * x[1])
 @testset "Explicit fields" begin
     x = 0.0:1.0:3.0
     y = 0.0:1.0:2.0
@@ -61,5 +66,55 @@ struct BothCallable end
     @test build_interpolator(
         TestParticle.StructuredGrid, mismatched, r, theta, seam
     ) isa Function
+end
+
+@testset "Field, PerpField, and prepare type stability" begin
+    let r = SVector(2.0, 1.0, 0.0)
+        f_false = @inferred Field{false}(BothCallable())
+        @test f_false isa Field{false, BothCallable}
+        @test f_false(r, 3.0)[1] == 2.0
+
+        f_true = @inferred Field{true}(BothCallable())
+        @test f_true isa Field{true, BothCallable}
+        @test f_true(r, 3.0)[1] == 5.0
+
+        pc = ParamStaticCallable(2.0)
+        f_param = @inferred Field{false}(pc)
+        @test f_param isa Field{false, ParamStaticCallable}
+        @test f_param(r, 3.0) == SVector(0.0, 0.0, 4.0)
+
+        @test_throws ArgumentError Field{:bad}(StaticCallable())
+
+        field_kw_false(f) = Field(f; time_dependent = false)
+        field_kw_true(f) = Field(f; time_dependent = true)
+        @test @inferred(field_kw_false(BothCallable())) === f_false
+        @test @inferred(field_kw_true(BothCallable())) === f_true
+        @test @inferred(field_kw_false(pc)) === f_param
+
+        prep_het(scale::Float64) = prepare(;
+            E = Field{false}(StaticCallable()),
+            B = Field{false}(ParamStaticCallable(scale)),
+            F = Field{true}(BothCallable()),
+            species = Proton,
+        )
+        p_het = @inferred prep_het(3.0)
+        @test p_het.E isa Field{false, StaticCallable}
+        @test p_het.B isa Field{false, ParamStaticCallable}
+        @test p_het.F isa Field{true, BothCallable}
+
+        prep_rel(scale::Float64) = prepare(;
+            B = Field{false}(ParamStaticCallable(scale)), q = 1.0, m = 1.0, c = 1.0,
+        )
+        p_rel = @inferred prep_rel(3.0)
+        @test p_rel.B isa Field{false, ParamStaticCallable}
+        @test p_rel.E isa TestParticle.ZeroField
+        @test p_rel.F isa TestParticle.ZeroField
+        @test p_rel.c == 1.0
+
+        ef = @inferred PerpField(Field{false}(StaticCallable()), Field{false}(pc))
+        ET = Field{false, StaticCallable}
+        BT = Field{false, ParamStaticCallable}
+        @test ef isa PerpField{false, ET, BT}
+    end
 end
 end
