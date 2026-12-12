@@ -4,7 +4,6 @@
 # the 1D Harris current sheet defined by a reference strength and width.
 # A Wiki reference can be found [here](https://en.wikipedia.org/wiki/Current_sheet).
 
-import DisplayAs #hide
 using TestParticle, OrdinaryDiffEq, StaticArrays
 import TestParticle as TP
 import Magnetostatics as MS
@@ -79,4 +78,10 @@ end
 
 plot_B!(ax)
 
-f = DisplayAs.PNG(f) #hide
+nothing #hide
+
+# Interactive 3D browser demo powered by `TestParticle.jl` (`BorisPushers`) and `Magnetostatics.HarrisSheet` compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Adjust `B_n`, sheet thickness `L`, energy `E_k`, and launch angle to explore Speiser meandering vs. adiabatic orbits:
+#
+# ```@raw html
+# <WasmMakieDemo name="current_sheet" />
+# ```

@@ -36,6 +36,8 @@ StructArrays = "09ab397b-f2b6-538f-b94a-2f83cf4a842a"
 Tensors = "48a634ad-e948-5137-8d70-aa71f2a747f4"
 TestParticle = "953b605b-f162-4481-8f7f-a191c2bb40e3"
 Unitful = "1986cc42-f94f-5a68-af5c-568840ba703d"
+WasmMakie = "782397d3-b2e0-4093-86f4-3070b4a5c6bd"
+WasmTarget = "9f3a1415-1112-405b-ae89-c61daf9872bd"
 
 [sources]
 BorisPushers = {path = "../lib/BorisPushers"}

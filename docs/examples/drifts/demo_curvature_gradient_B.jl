@@ -27,7 +27,6 @@
 # [Curvature/Grad-B Drift](https://henry2004y.github.io/KeyNotes/contents/single.html#b-b-grad-b-drift),
 # and *Fundamentals of Plasma Physics* by Paul Bellan.
 
-import DisplayAs #hide
 using TestParticle, OrdinaryDiffEq, StaticArrays
 using TestParticle: get_gc
 using LinearAlgebra: ×, ⋅, normalize, norm
@@ -119,7 +118,13 @@ sol_gc_curv = solve(prob_gc_curv, Vern7(); save_idxs = [1, 2, 3]);
 # higher-order (FLR) terms that the orbit-derived GC carries.
 
 fig_curv = plot_drift_case(sol_curv, sol_gc_curv, "Curvature Drift Case")
-fig_curv = DisplayAs.PNG(fig_curv) #hide
+nothing #hide
+
+# Interactive 3D browser demo (`BorisPushers` full orbit, orbit-derived `get_gc`, and `trace_gc` analytic GC) compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`):
+#
+# ```@raw html
+# <WasmMakieDemo name="curvature_gradb" preset="curvature" />
+# ```
 
 # ## Grad-B field
 #
@@ -153,4 +158,10 @@ sol_gc_grad = solve(prob_gc_grad, Vern7(); save_idxs = [1, 2, 3]);
 # formula.
 
 fig_grad = plot_drift_case(sol_grad, sol_gc_grad, "Grad-B Drift Case")
-fig_grad = DisplayAs.PNG(fig_grad) #hide
+nothing #hide
+
+# Interactive Grad-B + ExB regime:
+#
+# ```@raw html
+# <WasmMakieDemo name="curvature_gradb" preset="gradb" />
+# ```

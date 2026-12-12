@@ -108,7 +108,13 @@ lines!(ax1, x, y, z, color = :red)
 z = fill(-distance / 2, size(x))
 lines!(ax1, x, y, z, color = :red)
 
-f = DisplayAs.PNG(f) #hide
+nothing #hide
+
+# Interactive 3D browser demo powered by `TestParticle.jl` (`BorisPushers` + `trace_gc`) and `Magnetostatics.getB_mirror` compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Slide pitch angle $\alpha_0$ across the loss cone or switch presets to compare trapped and escaping trajectories:
+#
+# ```@raw html
+# <WasmMakieDemo name="magnetic_mirror" />
+# ```
 
 # ### Loss Cone Distribution
 #

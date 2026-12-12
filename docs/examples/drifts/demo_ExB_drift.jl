@@ -5,7 +5,6 @@
 # On top of that, particles also exhibit an ExB drift in the direction perpendicular to both E and B field.
 # More theoretical details can be found in [ExB Drift](https://henry2004y.github.io/KeyNotes/contents/single.html#finite-e).
 
-import DisplayAs #hide
 using TestParticle, OrdinaryDiffEq, StaticArrays
 using TestParticle: get_gc
 using CairoMakie
@@ -109,7 +108,13 @@ fig_small = plot_exb_case(
     sol_small, sol_gc_small, "Small Drift Velocity Case";
     layout = :three_columns
 )
-fig_small = DisplayAs.PNG(fig_small) #hide
+nothing #hide
+
+# Interactive browser demo powered by `TestParticle.jl` (`BorisPushers` + `get_gc`) compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Drag the 3D panel to orbit, scroll to zoom, or tune `E_x`, `B_z`, and initial `v_y`:
+#
+# ```@raw html
+# <WasmMakieDemo name="exb_drift" preset="small" />
+# ```
 
 # ## Large Drift Velocity
 #
@@ -131,4 +136,10 @@ fig_large = plot_exb_case(
     sol_large, sol_gc_large, "Large Drift Velocity Case";
     layout = :two_columns
 )
-fig_large = DisplayAs.PNG(fig_large) #hide
+nothing #hide
+
+# Interactive cycloid regime (you can also switch presets live):
+#
+# ```@raw html
+# <WasmMakieDemo name="exb_drift" preset="large" />
+# ```

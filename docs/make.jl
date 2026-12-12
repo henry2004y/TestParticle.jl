@@ -101,6 +101,14 @@ features_order = [
 
 const FORCE_REBUILD = get(ENV, "DOCS_FORCE_REBUILD", "false") == "true"
 
+if !DOCTEST_ONLY
+    include(joinpath(@__DIR__, "wasm", "build_all.jl"))
+    WasmDemos.build_all_wasm(
+        joinpath(OUTPUT_DIR, "wasm_dist");
+        force = FORCE_REBUILD,
+    )
+end
+
 function process_examples(
         subdir::String, order::Vector{String};
         force_rebuild::Bool = FORCE_REBUILD

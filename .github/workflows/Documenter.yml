@@ -78,7 +78,8 @@ jobs:
             docs/src/analytic
             docs/src/applications
             docs/src/features
-          key: ${{ runner.os }}-doc-examples-${{ hashFiles('docs/examples/**', 'docs/Project.toml') }}
+            docs/src/wasm_dist
+          key: ${{ runner.os }}-doc-examples-${{ hashFiles('docs/examples/**', 'docs/wasm/**', 'docs/Project.toml') }}
           restore-keys: |
             ${{ runner.os }}-doc-examples-
       - name: Build and deploy docs
