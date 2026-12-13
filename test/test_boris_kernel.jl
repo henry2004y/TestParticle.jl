@@ -319,11 +319,10 @@ prob_func_gpu(prob, ctx) = remake(
             sol_kernel = solve(prob, Boris(), backend; dt, isoutside = past_half_x).u[1]
             sol_native = solve(prob, Boris(); dt, isoutside = past_half_x)
 
-            # Both stop at the last state inside the domain. The native loop also
-            # saves the step that left it before rolling that step back, so it
-            # reports two more states, the last of them the same one.
+            # Both stop at the last state inside the domain without saving the
+            # rejected step that crossed the boundary.
             @test sol_kernel.u[end] ≈ sol_native.u[end]
-            @test length(sol_native.t) == length(sol_kernel.t) + 2
+            @test length(sol_native.t) == length(sol_kernel.t)
             @test sol_native.retcode == ReturnCode.Terminated
         end
 
