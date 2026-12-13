@@ -4,7 +4,6 @@
 # The magnetic field is modeled as a Harris current sheet with a superposed
 # X-type perturbation.
 
-import DisplayAs #hide
 using TestParticle, BorisPushers, StaticArrays
 import TestParticle as TP
 using TestParticle: Rₑ
@@ -107,4 +106,10 @@ end
 plot_B!(ax1)
 plot_B!(ax2)
 
-f = DisplayAs.PNG(f) #hide
+nothing #hide
+
+# Interactive 3D browser demo powered by `TestParticle.jl` (`BorisPushers`) compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Switch between the proton and electron presets or vary $E_y$, $B_n$, and current sheet thickness $L$:
+#
+# ```@raw html
+# <WasmMakieDemo name="x_line" preset="proton" />
+# ```

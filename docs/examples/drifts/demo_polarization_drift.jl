@@ -3,7 +3,6 @@
 # This example demonstrates a single proton motion under time-varying E field.
 # More theoretical details can be found in [Time-Varying E Drift](https://henry2004y.github.io/KeyNotes/contents/single.html#sec-time-varying_E), and Fundamentals of Plasma Physics by Paul Bellan.
 
-import DisplayAs #hide
 using TestParticle, BorisPushers, StaticArrays
 using TestParticle: get_gc
 using CairoMakie
@@ -84,4 +83,10 @@ prob = TraceProblem(stateinit, tspan, param)
 sol = solve(prob, MultistepBoris6(; n = 4); dt = 0.1)
 
 fig = plot_drift_case(sol, "Polarization Drift Case")
-fig = DisplayAs.PNG(fig) #hide
+nothing #hide
+
+# Interactive browser demo powered by `TestParticle.jl` (`BorisPushers` + `get_gc(..., use_vE = true)`) compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Adjust the electric-field ramp rate $dE/dt$, $B_z$, and initial $v_y$:
+#
+# ```@raw html
+# <WasmMakieDemo name="polarization_drift" />
+# ```

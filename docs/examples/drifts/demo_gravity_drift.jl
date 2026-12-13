@@ -2,7 +2,6 @@
 #
 # This example demonstrates a single proton motion under uniform B and gravity fields.
 
-import DisplayAs #hide
 using TestParticle, BorisPushers, StaticArrays
 using TestParticle: get_gc
 using CairoMakie
@@ -77,4 +76,10 @@ prob = TraceProblem(stateinit, tspan, param)
 sol = solve(prob, MultistepBoris6(; n = 4); dt = 0.02)
 
 fig = plot_drift_case(sol, "Gravity Drift Case")
-fig = DisplayAs.PNG(fig) #hide
+nothing #hide
+
+# Interactive browser demo powered by `TestParticle.jl` (`BorisPushers` + `get_gc`) compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Vary gravitational acceleration $g$, magnetic field $B_y$, and initial $v_x$:
+#
+# ```@raw html
+# <WasmMakieDemo name="gravity_drift" />
+# ```

@@ -4,7 +4,6 @@
 # The Z-pinch consists of a current flowing along the z-axis, creating an azimuthal magnetic field.
 # Reference: [Z-pinch](https://en.wikipedia.org/wiki/Z-pinch)
 
-import DisplayAs #hide
 using TestParticle, BorisPushers, StaticArrays
 import TestParticle as TP
 import Magnetostatics as MS
@@ -83,4 +82,10 @@ end
 
 axislegend(ax, backgroundcolor = :transparent)
 
-f = DisplayAs.PNG(f) #hide
+nothing #hide
+
+# Interactive 3D browser demo powered by `TestParticle.jl` (`BorisPushers`) and `Magnetostatics.getB_zpinch` compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Vary pinch current $I$, wire radius $a$, and launch velocities:
+#
+# ```@raw html
+# <WasmMakieDemo name="zpinch" />
+# ```

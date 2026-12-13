@@ -6,6 +6,11 @@ include("exb_drift.jl")
 include("curvature_gradb.jl")
 include("magnetic_mirror.jl")
 include("current_sheet.jl")
+include("x_line.jl")
+include("tokamak_profile.jl")
+include("zpinch.jl")
+include("polarization_drift.jl")
+include("gravity_drift.jl")
 
 const DEMO_MODULES = (
     DipoleDemo,
@@ -13,6 +18,11 @@ const DEMO_MODULES = (
     CurvatureGradBDemo,
     MagneticMirrorDemo,
     CurrentSheetDemo,
+    XLineDemo,
+    TokamakProfileDemo,
+    ZPinchDemo,
+    PolarizationDriftDemo,
+    GravityDriftDemo,
 )
 
 function build_all_wasm(

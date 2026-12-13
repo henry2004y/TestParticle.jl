@@ -9,7 +9,7 @@ import WasmMakie
 
 export CameraSpec, ControlSpec, PresetSpec, DemoSpec
 export slider_spec, toggle_spec, spec_to_json
-export boris_trace_samples, rk4_gc_trace_samples, static_field
+export boris_trace_samples, rk4_gc_trace_samples, static_field, dynamic_field
 export write_shared_assets, build_demo!
 
 struct CameraSpec
@@ -174,6 +174,7 @@ function spec_to_json(spec::DemoSpec)::String
 end
 
 @inline static_field(f::F) where {F} = TestParticle.Field{false, F}(f)
+@inline dynamic_field(f::F) where {F} = TestParticle.Field{true, F}(f)
 
 @inline _never_stop(::SVector{3, Float64})::Bool = false
 
