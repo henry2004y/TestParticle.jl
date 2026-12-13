@@ -34,6 +34,13 @@ function setup_controller_cache(
     )
 end
 
+@inline function _gyroperiod_dt(B, v, q2m, c, safety)
+    ω = abs(q2m) * norm(B)
+    iszero(ω) && return nothing
+    γ = _lorentz_factor(v, c)
+    return (2 * (π * safety) * γ) / ω
+end
+
 """
     gyroperiod_dt(integrator, safety)
 
@@ -42,14 +49,11 @@ step landed on, or `nothing` when the magnetic field vanishes there.
 """
 function gyroperiod_dt(integrator, safety)
     p = integrator.p
-    q2m = p.q2m
-    Bfunc = p.B
     u = integrator.u
-    Bmag = norm(Bfunc(SVector(u[1], u[2], u[3]), integrator.t + integrator.dt))
-    iszero(Bmag) && return nothing
-    γ = _lorentz_factor(SVector(u[4], u[5], u[6]), _speed_of_light(p))
-
-    return integrator.tdir * (2π * safety * γ) / (abs(q2m) * Bmag)
+    B = p.B(SVector(u[1], u[2], u[3]), integrator.t + integrator.dt)
+    dt_mag = _gyroperiod_dt(B, SVector(u[4], u[5], u[6]), p.q2m, _speed_of_light(p), safety)
+    dt_mag === nothing && return nothing
+    return integrator.tdir * dt_mag
 end
 
 function stepsize_controller!(integrator, cache::BorisControllerCache{QT}, alg) where {QT}

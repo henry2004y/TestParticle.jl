@@ -95,6 +95,7 @@ _equations_model(::typeof(_boris_rel_rhs!)) = RelativisticOrbit
 # Boris solvers build their own update from `p.q2m`, `p.E`, `p.B`, and optional `p.F`
 # (plus `c` for relativistic orbits); `AdaptiveHybrid` only supports `FullOrbit` without `F`.
 const _BORIS_HAS_FORCE = isdefined(BorisPushers, :_is_zero_force)
+const _BORIS_HAS_DIRECT_SOLVE = isdefined(BorisPushers, :_solve_boris_direct)
 
 @static if _BORIS_HAS_FORCE
     BorisPushers._is_zero_force(::ZeroField) = true
@@ -368,9 +369,8 @@ Base.@constprop :aggressive function solve(
     fate !== nothing && (fate[] = FATE_ACTIVE)
     init_state = Int8(initial_state)
 
-    if callback === nothing && !dense && isempty(kwargs)
+    if _BORIS_HAS_DIRECT_SOLVE && callback === nothing && !dense && isempty(kwargs)
         step_dir = dt === nothing ? nothing : _promote_ad_val(T, dt)
-        step_dir !== nothing && _boris_check_limits(prob, step_dir, adaptive, maxiters)
         T_sol = step_dir === nothing ? T : _promote_ad_type(T, typeof(step_dir))
         T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[1]))
         T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[2]))

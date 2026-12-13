@@ -270,12 +270,12 @@ What TestParticle.jl still owns is the extension layer in
 `ODEProblem`, choosing the gyroperiod-based initial step for adaptive methods,
 and hooking up the `isoutside` callback.
 
-To maximize performance, fixed-step Boris solves on standard domains automatically take
-a specialized fast path inside `solve!`. This eliminates generic SciML integrator loop
-bookkeeping and preallocates trajectory arrays, achieving raw native performance.
-Whenever adaptive stepping (`AdaptiveBoris`), boundary checking (`isoutside`),
-intermediate save targets (`saveat`), or custom SciML callbacks are present,
-`solve!` routes transparently through the full SciML integrator loop.
+To maximize performance, Boris solves without dense output or custom callbacks
+automatically take a direct fast path inside `SciMLBase.__solve`, covering both fixed
+and adaptive stepping, `saveat`, and `isoutside` termination. This eliminates generic SciML
+integrator construction and dynamic dispatch overhead. Whenever custom SciML callbacks or
+`dense = true` are present, `__solve` routes transparently through the full SciML
+integrator loop.
 
 ## 7. GPU Portability with KernelAbstractions
 

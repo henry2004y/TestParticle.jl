@@ -1,103 +1,3 @@
-# Fast-path solve! for fixed-step AbstractBoris on ODEIntegrator.
-
-@inline function _can_fastpath_boris(integrator::ODEIntegrator{<:AbstractBoris})
-    opts = integrator.opts
-    t0, t1 = integrator.sol.prob.tspan
-    dt = integrator.dt
-    (dt isa AbstractFloat && t0 isa AbstractFloat && t1 isa AbstractFloat) || return false
-    iszero(dt) && return false
-
-    !opts.adaptive || return false
-    isempty(opts.callback.continuous_callbacks) || return false
-    isempty(opts.callback.discrete_callbacks) || return false
-    opts.isoutofdomain === ODE_DEFAULT_ISOUTOFDOMAIN || return false
-    opts.save_idxs === nothing || return false
-    isempty(opts.saveat) || return false
-    length(opts.tstops) <= 1 || return false
-    if !isempty(opts.tstops)
-        first(opts.tstops) == integrator.tdir * t1 || return false
-    end
-
-    nt = round(Int, (t1 - t0) / dt)
-    nt > 0 || return false
-    isapprox(t0 + nt * dt, t1; atol = 100 * eps(typeof(dt))) || return false
-
-    return true
-end
-
-function SciMLBase.solve!(integrator::ODEIntegrator{<:AbstractBoris})
-    if !_can_fastpath_boris(integrator)
-        return invoke(SciMLBase.solve!, Tuple{ODEIntegrator}, integrator)
-    end
-
-    dt = integrator.dt
-    t0, t1 = integrator.sol.prob.tspan
-    p = integrator.p
-    alg = integrator.alg
-    u = integrator.u
-    opts = integrator.opts
-    r = SVector(u[1], u[2], u[3])
-
-    nt = round(Int, (t1 - t0) / dt)
-
-    cache = integrator.cache
-    v_half = cache.v_half
-    fields = cache.fields
-
-    save_everystep = opts.save_everystep && opts.save_on
-
-    if !save_everystep
-        t = t0
-        r, v_half = advance_boris(v_half, r, dt, t, fields, alg)
-        t = (nt == 1) ? t1 : (t0 + dt)
-        for i in 2:nt
-            r, v_half = advance_boris(v_half, r, dt, t, p, alg)
-            t = (i == nt) ? t1 : (t0 + i * dt)
-        end
-        v_node = update_velocity_node(v_half, r, dt, t1, p, alg)
-        u_final = u isa SVector ? vcat(r, v_node) :
-            typeof(u)([r[1], r[2], r[3], v_node[1], v_node[2], v_node[3]])
-        integrator.u = u_final
-        integrator.t = t1
-        if opts.save_end
-            push!(integrator.sol.u, u_final)
-            push!(integrator.sol.t, t1)
-        end
-    else
-        sol_u = integrator.sol.u
-        sol_t = integrator.sol.t
-        idx = length(sol_u)
-        n_save = opts.save_end ? nt : (nt - 1)
-        nout = idx + n_save
-        resize!(sol_u, nout)
-        resize!(sol_t, nout)
-        t = t0
-        v_node = cache.v_half
-        for i in 1:nt
-            r, v_half = advance_boris(v_half, r, dt, t, fields, alg)
-            t = (i == nt) ? t1 : (t0 + i * dt)
-            fields = _node_fields(p, r, t)
-            v_node = update_velocity_node(v_half, r, dt, t, fields, alg)
-            if i < nt || opts.save_end
-                u_node = u isa SVector ? vcat(r, v_node) :
-                    typeof(u)([r[1], r[2], r[3], v_node[1], v_node[2], v_node[3]])
-                idx += 1
-                sol_u[idx] = u_node
-                sol_t[idx] = t
-            end
-        end
-        u_final = u isa SVector ? vcat(r, v_node) :
-            typeof(u)([r[1], r[2], r[3], v_node[1], v_node[2], v_node[3]])
-        integrator.u = u_final
-        integrator.t = t1
-        cache.fields = fields
-    end
-
-    integrator.sol.stats.naccept = nt
-    integrator.sol = SciMLBase.solution_new_retcode(integrator.sol, ReturnCode.Success)
-    return integrator.sol
-end
-
 # Direct SciMLBase.__solve fast path bypassing OrdinaryDiffEqCore for simple solves.
 
 @inline _saveat_has(::Tuple{}, t) = false
@@ -185,13 +85,23 @@ end
     return isave
 end
 
-function _solve_boris_direct_fixed(
-        prob::AbstractODEProblem, alg::AbstractBoris,
-        ::Type{T_t}, ::Type{S}, r::SVector{3, T_u}, v::SVector{3, T_u},
-        t0::T_t, t1::T_t, fields0::CachedFields, dt,
-        saveat, save_everystep::Bool, save_start::Bool, save_end::Bool, save_on::Bool,
-        maxiters::Int, isoutside::F
-    ) where {T_t, T_u, S, F}
+@inline function _check_boris_dt(t0_val, t1_val, dt_val, alg)
+    iszero(dt_val) && throw(ArgumentError("Time step `dt` must not be zero."))
+    sign(dt_val) == sign(t1_val - t0_val) || throw(
+        ArgumentError(
+            "dt must have the same sign as tspan[2] - tspan[1] for " *
+                "$(nameof(typeof(alg)))."
+        )
+    )
+    timescale = max(abs(t0_val), abs(t1_val), abs(t1_val - t0_val))
+    min_dt = 10 * eps(typeof(dt_val)) * timescale
+    abs(dt_val) < min_dt && throw(
+        ArgumentError("time step dt is too small, violating min_dt = 10 * eps(typeof(dt))")
+    )
+    return nothing
+end
+
+function _fixed_step_plan(t0::T_t, t1::T_t, dt, maxiters::Int, alg) where {T_t}
     dt === nothing && throw(
         ArgumentError("$(nameof(typeof(alg))) needs a time step `dt`.")
     )
@@ -199,36 +109,22 @@ function _solve_boris_direct_fixed(
     ttotal = t1 - t0
     dt_val = SciMLBase.value(dt_T)
     ttotal_val = SciMLBase.value(ttotal)
-    iszero(dt_val) && throw(ArgumentError("Time step `dt` must not be zero."))
-    sign(dt_val) == sign(ttotal_val) || throw(
-        ArgumentError(
-            "dt must have the same sign as tspan[2] - tspan[1] for " *
-                "$(nameof(typeof(alg)))."
-        )
-    )
-
-    p = prob.p
     t0_val = SciMLBase.value(t0)
     t1_val = SciMLBase.value(t1)
-    timescale = max(abs(t0_val), abs(t1_val), abs(ttotal_val))
-    min_dt = 10 * eps(typeof(dt_val)) * timescale
-    abs(dt_val) < min_dt && throw(
-        ArgumentError("time step dt is too small, violating min_dt = 10 * eps(typeof(dt))")
-    )
+    _check_boris_dt(t0_val, t1_val, dt_val, alg)
+
     n_raw = ttotal_val / dt_val
     n_round = round(Int, n_raw)
     scale = max(abs(t0_val), abs(t1_val), abs(dt_val))
     exact_tol = 100 * eps(typeof(t0_val)) * scale
-    exact_steps = n_round > 0 &&
-        abs(t0_val + n_round * dt_val - t1_val) <= exact_tol
+    exact_steps = n_round > 0 && abs(t0_val + n_round * dt_val - t1_val) <= exact_tol
     if exact_steps
         n_full = n_round
         has_tail = false
         dt_last = dt_T
     else
         n_full = floor(Int, abs(n_raw))
-        t_before_tail = t0 + n_full * dt_T
-        dt_last = t1 - t_before_tail
+        dt_last = t1 - (t0 + n_full * dt_T)
         has_tail = !iszero(SciMLBase.value(dt_last))
         if !has_tail && n_full == 0
             n_full = 1
@@ -239,7 +135,77 @@ function _solve_boris_direct_fixed(
     nt_total > maxiters && throw(
         ArgumentError("number of iterations nt ($nt_total) exceeds maxiters ($maxiters).")
     )
+    return dt_T, has_tail, dt_last, nt_total
+end
 
+@inline function _propose_boris_dt(
+        ::Type{T_t}, B, v_node, q2m, c, safety, tdir::T_t,
+        dtmin_val::T_t, dtmax_val::T_t, fallback_dt::T_t
+    ) where {T_t}
+    B_val = map(SciMLBase.value, B)
+    v_val = map(SciMLBase.value, v_node)
+    c_val = c === nothing ? nothing : SciMLBase.value(c)
+    raw = _gyroperiod_dt(
+        B_val, v_val, SciMLBase.value(q2m), c_val, T_t(SciMLBase.value(safety))
+    )
+    dt_mag = if raw === nothing
+        isfinite(dtmax_val) ? dtmax_val : abs(fallback_dt)
+    else
+        clamp(T_t(raw), dtmin_val, dtmax_val)
+    end
+    return tdir * dt_mag
+end
+
+function _adaptive_initial_dt(
+        t0::T_t, t1::T_t, dt, fields0::CachedFields, v, alg,
+        dtmin_val::T_t, dtmax_val::T_t
+    ) where {T_t}
+    tdir = t1 > t0 ? one(T_t) : -one(T_t)
+    dt_cur = if dt !== nothing
+        d = T_t(SciMLBase.value(dt))
+        _check_boris_dt(t0, t1, d, alg)
+        d
+    else
+        d = _propose_boris_dt(
+            T_t, fields0.B.value, v, fields0.q2m, fields0.c,
+            alg.safety, tdir, dtmin_val, dtmax_val, zero(T_t)
+        )
+        iszero(d) && throw(
+            ArgumentError("Magnetic field vanishes at tspan[1]; pass `dt` or `dtmax`.")
+        )
+        d
+    end
+    rem_init = t1 - t0
+    return tdir * dt_cur >= tdir * rem_init ? rem_init : dt_cur
+end
+
+function _solve_boris_loop(
+        ::Val{Adaptive}, prob::AbstractODEProblem, alg::AbstractBoris,
+        ::Type{T_t}, ::Type{S}, r::SVector{3, T_u}, v::SVector{3, T_u},
+        t0::T_t, t1::T_t, fields0::CachedFields, dt,
+        saveat, save_everystep::Bool, save_start::Bool, save_end::Bool, save_on::Bool,
+        dtmin, dtmax, maxiters::Int, isoutside::F
+    ) where {Adaptive, T_t, T_u, S, F}
+    if Adaptive
+        tdir = t1 > t0 ? one(T_t) : -one(T_t)
+        dtmin_val = dtmin === nothing ? zero(T_t) : abs(T_t(SciMLBase.value(dtmin)))
+        dtmax_val = dtmax === nothing ? T_t(Inf) : abs(T_t(SciMLBase.value(dtmax)))
+        dt_T = zero(T_t)
+        has_tail = false
+        dt_last = zero(T_t)
+        n_iters = maxiters
+        dt_cur = _adaptive_initial_dt(t0, t1, dt, fields0, v, alg, dtmin_val, dtmax_val)
+        dt_prev = dt_cur
+    else
+        tdir = zero(T_t)
+        dtmin_val = zero(T_t)
+        dtmax_val = zero(T_t)
+        dt_T, has_tail, dt_last, n_iters = _fixed_step_plan(t0, t1, dt, maxiters, alg)
+        dt_cur = dt_T
+        dt_prev = (has_tail && n_iters == 1) ? dt_last : dt_T
+    end
+
+    p = prob.p
     plan = SavingPlan(saveat, (t0, t1), T_t)
     use_save = save_on && use_saveat(plan)
     eff_everystep = save_on && save_everystep && !use_save
@@ -249,13 +215,24 @@ function _solve_boris_direct_fixed(
 
     ts = T_t[]
     us = S[]
+    if !Adaptive && !check_out
+        n_out = Int(save_start) +
+            (use_save ? nsave : (eff_everystep ? max(n_iters - 1, 0) : 0)) +
+            Int(save_end)
+        sizehint!(ts, n_out)
+        sizehint!(us, n_out)
+    elseif use_save
+        n_out = Int(save_start) + nsave + Int(save_end)
+        sizehint!(ts, n_out)
+        sizehint!(us, n_out)
+    end
+
     u_cur = _pack_boris_state(S, r, v)
     if save_start
         push!(ts, t0)
         push!(us, u_cur)
     end
 
-    dt_prev = n_full > 0 ? dt_T : dt_last
     v_half = update_velocity_half(v, r, dt_prev, t0, fields0, alg)
     fields = fields0
     has_cached = true
@@ -263,19 +240,29 @@ function _solve_boris_direct_fixed(
     t_cur = t0
     retcode = ReturnCode.Success
     naccept = 0
+    reached_end = false
 
-    for it in 1:nt_total
-        is_last = it == nt_total
-        dt_step = (is_last && has_tail) ? dt_last : dt_T
-        t_next = is_last ? t1 : t0 + it * dt_T
+    for it in 1:n_iters
+        if Adaptive
+            rem_t = t1 - t_cur
+            scale = max(abs(t0), abs(t1), abs(dt_cur))
+            is_last = (tdir * dt_cur >= tdir * rem_t) ||
+                abs(rem_t - dt_cur) <= 10 * eps(T_t) * scale
+            dt_step = is_last ? rem_t : dt_cur
+            t_next = is_last ? t1 : t_cur + dt_step
+        else
+            is_last = it == n_iters
+            dt_step = (is_last && has_tail) ? dt_last : dt_T
+            t_next = is_last ? t1 : t0 + it * dt_T
+        end
 
         need_interp = use_save && isave <= nsave && saveat_reached(
             SciMLBase.value(plan.times[isave]), SciMLBase.value(t_next), plan.dir
         )
-        need_next_node = (eff_everystep && !is_last) || check_out ||
-            need_interp || (is_last && save_end)
+        need_next_node = Adaptive || (eff_everystep && !is_last) ||
+            check_out || need_interp || (is_last && save_end)
 
-        if need_interp && !have_node_cur
+        if !Adaptive && need_interp && !have_node_cur
             if !has_cached
                 fields = _node_fields(p, r, t_cur)
                 has_cached = true
@@ -286,7 +273,7 @@ function _solve_boris_direct_fixed(
         end
 
         if dt_step != dt_prev
-            if !has_cached
+            if !Adaptive && !has_cached
                 fields = _node_fields(p, r, t_cur)
                 has_cached = true
             end
@@ -296,7 +283,7 @@ function _solve_boris_direct_fixed(
             dt_prev = dt_step
         end
 
-        r_new, v_half_new = if has_cached
+        r_new, v_half_new = if Adaptive || has_cached
             advance_boris(v_half, r, dt_step, t_cur, fields, alg)
         else
             advance_boris(v_half, r, dt_step, t_cur, p, alg)
@@ -333,6 +320,16 @@ function _solve_boris_direct_fixed(
             fields = fields_next
             has_cached = true
             have_node_cur = true
+            if Adaptive
+                if is_last
+                    reached_end = true
+                    break
+                end
+                dt_cur = _propose_boris_dt(
+                    T_t, fields.B.value, v_node, fields.q2m, fields.c,
+                    alg.safety, tdir, dtmin_val, dtmax_val, dt_prev
+                )
+            end
         else
             naccept += 1
             r = r_new
@@ -343,143 +340,7 @@ function _solve_boris_direct_fixed(
         end
     end
 
-    return _build_boris_solution(prob, alg, ts, us, naccept, retcode)
-end
-
-@inline function _propose_boris_dt(
-        ::Type{T_t}, B, v_node, q2m, c, safety, tdir::T_t,
-        dtmin_val::T_t, dtmax_val::T_t, fallback_dt::T_t
-    ) where {T_t}
-    Bmag = SciMLBase.value(norm(B))
-    ω = abs(SciMLBase.value(q2m)) * Bmag
-    dt_mag = if iszero(ω)
-        isfinite(dtmax_val) ? dtmax_val : abs(fallback_dt)
-    else
-        γ = SciMLBase.value(_lorentz_factor(v_node, c))
-        clamp((T_t(2π) * T_t(SciMLBase.value(safety)) * γ) / ω, dtmin_val, dtmax_val)
-    end
-    return tdir * dt_mag
-end
-
-function _solve_boris_direct_adaptive(
-        prob::AbstractODEProblem, alg::AbstractBoris,
-        ::Type{T_t}, ::Type{S}, r::SVector{3, T_u}, v::SVector{3, T_u},
-        t0::T_t, t1::T_t, fields0::CachedFields, dt,
-        saveat, save_everystep::Bool, save_start::Bool, save_end::Bool, save_on::Bool,
-        dtmin, dtmax, maxiters::Int, isoutside::F
-    ) where {T_t, T_u, S, F}
-    tdir = t1 > t0 ? one(T_t) : -one(T_t)
-    dtmin_val = dtmin === nothing ? zero(T_t) : abs(T_t(SciMLBase.value(dtmin)))
-    dtmax_val = dtmax === nothing ? T_t(Inf) : abs(T_t(SciMLBase.value(dtmax)))
-
-    dt_cur = if dt !== nothing
-        d = T_t(SciMLBase.value(dt))
-        iszero(d) && throw(ArgumentError("Time step `dt` must not be zero."))
-        sign(d) == tdir || throw(
-            ArgumentError(
-                "dt must have the same sign as tspan[2] - tspan[1] for " *
-                    "$(nameof(typeof(alg)))."
-            )
-        )
-        d
-    else
-        d = _propose_boris_dt(
-            T_t, fields0.B.value, v, fields0.q2m, fields0.c,
-            alg.safety, tdir, dtmin_val, dtmax_val, zero(T_t)
-        )
-        iszero(d) && throw(
-            ArgumentError("Magnetic field vanishes at tspan[1]; pass `dt` or `dtmax`.")
-        )
-        d
-    end
-
-    rem_init = t1 - t0
-    if tdir * dt_cur >= tdir * rem_init
-        dt_cur = rem_init
-    end
-
-    p = prob.p
-    plan = SavingPlan(saveat, (t0, t1), T_t)
-    use_save = save_on && use_saveat(plan)
-    eff_everystep = save_on && save_everystep && !use_save
-    nsave = length(plan.times)
-    isave = 1
-    check_out = _boris_has_isoutside(isoutside)
-
-    ts = T_t[]
-    us = S[]
-    u_cur = _pack_boris_state(S, r, v)
-    if save_start
-        push!(ts, t0)
-        push!(us, u_cur)
-    end
-
-    dt_prev = dt_cur
-    v_half = update_velocity_half(v, r, dt_prev, t0, fields0, alg)
-    fields = fields0
-    t_cur = t0
-    retcode = ReturnCode.Success
-    naccept = 0
-    reached_end = false
-
-    for _ in 1:maxiters
-        rem_t = t1 - t_cur
-        scale = max(abs(t0), abs(t1), abs(dt_cur))
-        is_last = (tdir * dt_cur >= tdir * rem_t) ||
-            abs(rem_t - dt_cur) <= 10 * eps(T_t) * scale
-        dt_step = is_last ? rem_t : dt_cur
-
-        if dt_step != dt_prev
-            v_half = update_velocity_resync(
-                v_half, r, dt_prev, dt_step, t_cur, fields, alg
-            )
-            dt_prev = dt_step
-        end
-
-        r_new, v_half_new = advance_boris(v_half, r, dt_step, t_cur, fields, alg)
-        t_next = is_last ? t1 : t_cur + dt_step
-        fields_next = _node_fields(p, r_new, t_next)
-        v_node = update_velocity_node(
-            v_half_new, r_new, dt_step, t_next, fields_next, alg
-        )
-        u_next = _pack_boris_state(S, r_new, v_node)
-
-        if check_out && isoutside(u_next, p, t_next)
-            if save_end && (isempty(ts) || ts[end] != t_cur)
-                push!(ts, t_cur)
-                push!(us, u_cur)
-            end
-            retcode = ReturnCode.Terminated
-            break
-        end
-
-        naccept += 1
-        if use_save && isave <= nsave
-            isave = _emit_saveat!(ts, us, plan, isave, t_cur, u_cur, t_next, u_next)
-        end
-        if (eff_everystep && !is_last) || (is_last && save_end)
-            push!(ts, t_next)
-            push!(us, u_next)
-        end
-
-        r = r_new
-        v_half = v_half_new
-        t_cur = t_next
-        u_cur = u_next
-        fields = fields_next
-
-        if is_last
-            reached_end = true
-            break
-        end
-
-        dt_cur = _propose_boris_dt(
-            T_t, fields.B.value, v_node, fields.q2m, fields.c,
-            alg.safety, tdir, dtmin_val, dtmax_val, dt_prev
-        )
-    end
-
-    if retcode == ReturnCode.Success && !reached_end
+    if Adaptive && retcode == ReturnCode.Success && !reached_end
         retcode = ReturnCode.MaxIters
         if save_end && (isempty(ts) || ts[end] != t_cur)
             push!(ts, t_cur)
@@ -490,7 +351,7 @@ function _solve_boris_direct_adaptive(
     return _build_boris_solution(prob, alg, ts, us, naccept, retcode)
 end
 
-function _solve_boris_direct(
+Base.@constprop :aggressive function _solve_boris_direct(
         prob::AbstractODEProblem, alg::AbstractBoris,
         dt, adaptive::Bool, saveat,
         save_everystep::Bool, save_start::Bool, save_end::Bool, save_on::Bool,
@@ -540,16 +401,16 @@ function _solve_boris_direct(
     end
 
     if adaptive
-        return _solve_boris_direct_adaptive(
-            prob, alg, T_t, S, r, v, t0, t1, fields0, dt,
+        return _solve_boris_loop(
+            Val(true), prob, alg, T_t, S, r, v, t0, t1, fields0, dt,
             saveat, save_everystep, save_start, save_end, save_on,
             dtmin, dtmax, maxiters, isoutside
         )
     else
-        return _solve_boris_direct_fixed(
-            prob, alg, T_t, S, r, v, t0, t1, fields0, dt,
+        return _solve_boris_loop(
+            Val(false), prob, alg, T_t, S, r, v, t0, t1, fields0, dt,
             saveat, save_everystep, save_start, save_end, save_on,
-            maxiters, isoutside
+            dtmin, dtmax, maxiters, isoutside
         )
     end
 end
