@@ -86,12 +86,12 @@ end
 function _add_torus_wireframe!(ax::WasmMakie.Axis3)
     nseg = Int64(48)
     nring = Int64(8)
-    px = Vector{Float64}(undef, nseg)
-    py = Vector{Float64}(undef, nseg)
-    pz = Vector{Float64}(undef, nseg)
     for ir in 1:nring
         zeta = 2.0 * Float64(pi) * Float64(ir - 1) / Float64(nring)
         sz, cz = sincos(zeta)
+        px = Vector{Float64}(undef, nseg)
+        py = Vector{Float64}(undef, nseg)
+        pz = Vector{Float64}(undef, nseg)
         for k in 1:nseg
             th = 2.0 * Float64(pi) * Float64(k - 1) / Float64(nseg - 1)
             st, ct = sincos(th)
@@ -106,6 +106,9 @@ function _add_torus_wireframe!(ax::WasmMakie.Axis3)
         st, ct = sincos(th)
         rad = R0_MAJOR + A_MINOR * ct
         z = A_MINOR * st
+        px = Vector{Float64}(undef, nseg)
+        py = Vector{Float64}(undef, nseg)
+        pz = Vector{Float64}(undef, nseg)
         for k in 1:nseg
             zeta = 2.0 * Float64(pi) * Float64(k - 1) / Float64(nseg - 1)
             sz, cz = sincos(zeta)
