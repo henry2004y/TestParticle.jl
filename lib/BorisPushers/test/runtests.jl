@@ -12,6 +12,7 @@ struct CustomParam{E, B}
 end
 
 @testset "step API" include("test_step_api.jl")
+@testset "direct solve" include("test_direct_solve.jl")
 @testset "callbacks" include("test_callbacks.jl")
 
 @testset "BorisPushers.jl" begin

@@ -262,7 +262,7 @@ function _boris_problem(
     end
 end
 
-function _boris_initial_dt(prob::BorisProblem, alg)
+function _boris_initial_dt(prob::BorisProblem, alg; dtmax = nothing)
     hasproperty(alg, :safety) ||
         throw(ArgumentError("$(nameof(typeof(alg))) needs a time step `dt`."))
     q2m = prob.p.q2m
@@ -270,13 +270,19 @@ function _boris_initial_dt(prob::BorisProblem, alg)
     r0 = SVector{3}(u0[1], u0[2], u0[3])
     v0 = SVector{3}(u0[4], u0[5], u0[6])
     Bmag = norm(prob.p.B(r0, prob.tspan[1]))
+    ω = abs(q2m) * Bmag
     tdir = sign(prob.tspan[2] - prob.tspan[1])
+    if iszero(ω)
+        dtmax !== nothing && return tdir * abs(dtmax)
+        throw(ArgumentError("Magnetic field vanishes at tspan[1]; pass `dt` or `dtmax`."))
+    end
     γ = _lorentz_factor(v0, _model(prob), prob.p)
-
-    return tdir * (2π * alg.safety * γ) / (abs(q2m) * Bmag)
+    dt_val = (2π * alg.safety * γ) / ω
+    dtmax !== nothing && (dt_val = min(dt_val, abs(dtmax)))
+    return tdir * dt_val
 end
 
-function _boris_check_limits(prob::BorisProblem, dt, alg, maxiters)
+function _boris_check_limits(prob::BorisProblem, dt, adaptive::Bool, maxiters)
     dt_val = value(dt)
     t0_val = value(prob.tspan[1])
     t1_val = value(prob.tspan[2])
@@ -290,7 +296,7 @@ function _boris_check_limits(prob::BorisProblem, dt, alg, maxiters)
         )
     end
 
-    if !isadaptive(alg)
+    if !adaptive
         ttotal_val = t1_val - t0_val
         nt = abs(round(Int, ttotal_val / dt_val))
         if nt > maxiters
@@ -316,15 +322,20 @@ function _isoutside_callback(isoutside::F, fate::Base.RefValue{ExitFate}) where 
     return DiscreteCallback(condition, affect!)
 end
 
-function solve(
+Base.@constprop :aggressive function solve(
         prob::TraceProblem, alg::AbstractBoris;
         saveat = (),
         dt::Union{Nothing, Real} = nothing,
+        adaptive::Bool = isadaptive(alg),
         isoutside::F = ODE_DEFAULT_ISOUTOFDOMAIN,
         callback = nothing,
         save_start::Bool = true,
         save_end::Bool = true,
         save_everystep::Bool = isempty(saveat),
+        save_on::Bool = true,
+        dense::Bool = false,
+        dtmin::Union{Nothing, Real} = nothing,
+        dtmax::Union{Nothing, Real} = nothing,
         maxiters::Int = 1_000_000,
         rng = nothing,
         seed = nothing,
@@ -338,15 +349,15 @@ function solve(
     ) where {F}
     _check_boris_problem(prob, alg)
     T = eltype(prob.u0)
-    step = if dt === nothing
-        _promote_ad_val(T, _boris_initial_dt(prob, alg))
-    else
-        _promote_ad_val(T, dt)
-    end
-    _boris_check_limits(prob, step, alg, maxiters)
 
-    init_state = Int8(initial_state)
     if !(collisions isa NoCollision) || !(boundary isa OpenBoundary) || !(E_min isa Nothing)
+        step = if dt === nothing
+            _promote_ad_val(T, _boris_initial_dt(prob, alg; dtmax))
+        else
+            _promote_ad_val(T, dt)
+        end
+        _boris_check_limits(prob, step, adaptive, maxiters)
+        init_state = Int8(initial_state)
         return _solve_boris_collisional(
             prob, alg, step, saveat, isoutside, callback,
             save_start, save_end, save_everystep, maxiters,
@@ -355,24 +366,49 @@ function solve(
     end
 
     fate !== nothing && (fate[] = FATE_ACTIVE)
+    init_state = Int8(initial_state)
+
+    if callback === nothing && !dense && isempty(kwargs)
+        step_dir = dt === nothing ? nothing : _promote_ad_val(T, dt)
+        step_dir !== nothing && _boris_check_limits(prob, step_dir, adaptive, maxiters)
+        T_sol = step_dir === nothing ? T : _promote_ad_type(T, typeof(step_dir))
+        T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[1]))
+        T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[2]))
+        ode_prob = _boris_problem(prob, T_sol, Val(false), init_state)
+        sol = __solve(
+            ode_prob, alg;
+            dt = step_dir, adaptive, saveat, save_start, save_end, save_everystep,
+            save_on, dense = false, dtmin, dtmax, maxiters, isoutside
+        )
+        if fate !== nothing && sol.retcode == ReturnCode.Terminated
+            fate[] = FATE_OUTSIDE
+        end
+        return sol
+    end
+
+    step = if dt === nothing
+        _promote_ad_val(T, _boris_initial_dt(prob, alg; dtmax))
+    else
+        _promote_ad_val(T, dt)
+    end
+    _boris_check_limits(prob, step, adaptive, maxiters)
+
     T_sol = _promote_ad_type(typeof(step), typeof(prob.tspan[1]))
     T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[2]))
-    ode_prob = _boris_problem(prob, T_sol, _is_mutable_boris_u0(callback, prob.u0), init_state)
+    mut_u0 = _is_mutable_boris_u0(callback, prob.u0)
+    ode_prob = _boris_problem(prob, T_sol, mut_u0, init_state)
     cb_out = _isoutside_callback(isoutside, fate)
     cb = cb_out === nothing ? callback :
         callback === nothing ? cb_out : CallbackSet(cb_out, callback)
 
-    return if isempty(saveat)
-        solve(
-            ode_prob, alg; dt = step, save_start, save_end, save_everystep,
-            maxiters, callback = cb, dense = false, kwargs...
-        )
-    else
-        solve(
-            ode_prob, alg; dt = step, saveat, save_start, save_end,
-            maxiters, callback = cb, dense = false, kwargs...
-        )
-    end
+    kw_fb = (
+        ; dt = step, adaptive, saveat, save_start, save_end,
+        save_everystep = isempty(saveat) && save_everystep,
+        save_on, maxiters, callback = cb, dense, kwargs...,
+    )
+    dtmin !== nothing && (kw_fb = (; kw_fb..., dtmin))
+    dtmax !== nothing && (kw_fb = (; kw_fb..., dtmax))
+    return __solve(ode_prob, alg; kw_fb...)
 end
 
 @static if isdefined(SciMLBase, :supports_solve_rng)
