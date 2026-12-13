@@ -114,8 +114,14 @@ end
                 prob_cnt, MultistepBoris6(; n = 4);
                 dt, saveat = 0.01, save_everystep = true
             )
-            @test sol_sa_both.t ≈ sol_sa_only.t atol = 1.0e-13
-            @test sol_sa_both.u ≈ sol_sa_only.u rtol = 1.0e-12
+            @test length(sol_sa_both.t) == nsteps + 1
+            @test allunique(sol_sa_both.t)
+            @test all(
+                k -> isapprox(
+                    sol_sa_both(sol_sa_only.t[k]), sol_sa_only.u[k]; rtol = 1.0e-12
+                ),
+                eachindex(sol_sa_only.t),
+            )
 
             _DIRECT_EVALS[] = 0
             sol_iso_false = SciMLBase.__solve(
@@ -201,6 +207,61 @@ end
                 prob_inf, alg6;
                 dtmax = 0.1, saveat = 0.2, isoutside = (u, p, t) -> u[1] > 10.0
             )
+        end
+    end
+
+    @testset "Review edge cases (saveat+everystep, mixed Float32, bounds, big t)" begin
+        let u0 = SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                p = (; q2m = 1.0, E = _zero_E, B = _const_Bz),
+                prob = ODEProblem(_dummy_f, u0, (0.0, 1.0), p),
+                sa = [0.1, 0.25, 0.6]
+            sol_fx = solve(prob, Boris(); dt = 0.25, saveat = sa, save_everystep = true)
+            ref_fx = _ref_solve(
+                prob, Boris(); dt = 0.25, saveat = sa, save_everystep = true
+            )
+            @test sol_fx.t ≈ ref_fx.t atol = 1.0e-14
+            @test sol_fx.u ≈ ref_fx.u rtol = 1.0e-13
+            @test allunique(sol_fx.t)
+
+            alg_ad = AdaptiveBoris(; safety = 0.05)
+            sol_ad = solve(prob, alg_ad; dt = 0.25, saveat = sa, save_everystep = true)
+            ref_ad = _ref_solve(
+                prob, alg_ad; dt = 0.25, saveat = sa, save_everystep = true
+            )
+            @test sol_ad.t ≈ ref_ad.t atol = 1.0e-14
+            @test sol_ad.u ≈ ref_ad.u rtol = 1.0e-12
+            @test allunique(sol_ad.t)
+
+            # Mixed-precision Float32 times/state with Float64 q2m + saveat
+            u0_32 = SA[0.0f0, 0.0f0, 0.0f0, 1.0f0, 0.0f0, 0.0f0]
+            p_mix = (; q2m = 1.0, E = _zero_E, B = _grad_Bz)
+            prob_mix = ODEProblem(_dummy_f, u0_32, (0.0f0, 1.0f0), p_mix)
+            sol_mix = solve(prob_mix, AdaptiveBoris(; safety = 0.1); saveat = 0.25f0)
+            @test eltype(sol_mix.t) === Float32
+            @test sol_mix.retcode == ReturnCode.Success
+            @test sol_mix.t ≈ [0.0f0, 0.25f0, 0.5f0, 0.75f0, 1.0f0]
+
+            # Explicit initial dt clamped to [dtmin, dtmax]
+            sol_max = solve(prob, AdaptiveBoris(); dt = 0.5, dtmax = 0.1)
+            @test diff(sol_max.t)[1] ≈ 0.1
+            sol_min = solve(prob, AdaptiveBoris(); dt = 0.01, dtmin = 0.05)
+            @test diff(sol_min.t)[1] ≈ 0.05
+
+            # Unrepresentable adaptive increment stops cleanly at t_cur
+            prob_big = ODEProblem(_dummy_f, u0, (1.0e16, 1.0e16 + 100.0), p)
+            sol_big = solve(prob_big, AdaptiveBoris(; safety = 0.1); maxiters = 100)
+            @test sol_big.retcode == ReturnCode.DtLessThanMin
+            @test sol_big.stats.naccept == 0
+            @test sol_big.t == [1.0e16]
+            @test sol_big.u == [u0]
+
+            sol_big_end = solve(
+                prob_big, AdaptiveBoris(; safety = 0.1);
+                maxiters = 100, save_start = false, save_end = true,
+            )
+            @test sol_big_end.retcode == ReturnCode.DtLessThanMin
+            @test sol_big_end.t == [1.0e16]
+            @test sol_big_end.u == [u0]
         end
     end
 end

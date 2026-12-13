@@ -9,6 +9,7 @@ end
 using Test
 using TestParticle
 using TestParticle: ZeroField
+import TestParticle.ForwardDiff
 import TestParticle as TP
 using BorisPushers
 using StaticArrays
@@ -708,6 +709,33 @@ end
             sol_null = solve(prob_null, alg_adp; dtmax = 0.1)
             @test sol_null.retcode == TP.ReturnCode.Success
             @test maximum(diff(sol_null.t)) <= 0.1 + 1.0e-12
+
+            # Adaptive algorithm run with adaptive = false uses gyroperiod initial dt
+            sol_fixed_adp = solve(prob, alg_adp; adaptive = false)
+            dts_fixed = diff(sol_fixed_adp.t)
+            @test sol_fixed_adp.retcode == TP.ReturnCode.Success
+            @test all(
+                d -> isapprox(d, dts_fixed[1]; rtol = 1.0e-10), dts_fixed[1:(end - 1)]
+            )
+            @test sol_fixed_adp.u[end] ≈ sol_cb.u[end] rtol = 1.0e-4
+
+            # ForwardDiff wrt tspan endpoints preserves derivatives in adaptive mode
+            let p_par = prepare(; B = TP.Field{false}(x -> SA[0.0, 0.0, 1.0e-8])),
+                    vz = 2.5,
+                    u0_par = SA[0.0, 0.0, 0.0, 0.0, 0.0, vz],
+                    alg_fd = AdaptiveBoris(; safety = 0.1)
+                end_z(t1) = solve(
+                    TraceProblem(u0_par, (0.0, t1), p_par), alg_fd
+                ).u[end][3]
+                @test ForwardDiff.derivative(end_z, 2.0) ≈ vz rtol = 1.0e-12
+                dt_step0 = 0.2π / (abs(p_par.q2m) * 1.0e-8)
+                @test ForwardDiff.derivative(end_z, 3 * dt_step0) ≈ vz rtol = 1.0e-12
+
+                start_z(t0) = solve(
+                    TraceProblem(u0_par, (t0, 2.0), p_par), alg_fd
+                ).u[end][3]
+                @test ForwardDiff.derivative(start_z, 0.0) ≈ -vz rtol = 1.0e-12
+            end
 
             # Direct fast path must dead-code-eliminate fallback OrdinaryDiffEqCore calls
             call_direct(h) = solve(prob, alg_fx; dt = h)

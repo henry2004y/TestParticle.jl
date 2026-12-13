@@ -370,14 +370,21 @@ Base.@constprop :aggressive function solve(
     init_state = Int8(initial_state)
 
     if _BORIS_HAS_DIRECT_SOLVE && callback === nothing && !dense && isempty(kwargs)
-        step_dir = dt === nothing ? nothing : _promote_ad_val(T, dt)
+        step_dir = if dt !== nothing
+            _promote_ad_val(T, dt)
+        elseif !adaptive && isadaptive(alg)
+            _promote_ad_val(T, _boris_initial_dt(prob, alg; dtmax))
+        else
+            nothing
+        end
         T_sol = step_dir === nothing ? T : _promote_ad_type(T, typeof(step_dir))
         T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[1]))
         T_sol = _promote_ad_type(T_sol, typeof(prob.tspan[2]))
         ode_prob = _boris_problem(prob, T_sol, Val(false), init_state)
         sol = __solve(
             ode_prob, alg;
-            dt = step_dir, adaptive, saveat, save_start, save_end, save_everystep,
+            dt = step_dir, adaptive, saveat, save_start, save_end,
+            save_everystep = isempty(saveat) && save_everystep,
             save_on, dense = false, dtmin, dtmax, maxiters, isoutside
         )
         if fate !== nothing && sol.retcode == ReturnCode.Terminated

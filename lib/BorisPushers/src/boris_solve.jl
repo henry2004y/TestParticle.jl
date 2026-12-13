@@ -43,10 +43,17 @@ end
 
 @inline function _direct_boris_time_type(t0_raw, t1_raw, dt, dtmin, dtmax, adaptive::Bool)
     T_t = float(promote_type(typeof(t0_raw), typeof(t1_raw)))
-    dt !== nothing && (T_t = promote_type(T_t, float(typeof(dt))))
-    dtmin !== nothing && (T_t = promote_type(T_t, float(typeof(dtmin))))
-    dtmax !== nothing && (T_t = promote_type(T_t, float(typeof(dtmax))))
-    return adaptive ? typeof(SciMLBase.value(zero(T_t))) : T_t
+    if dt !== nothing
+        T_dt = adaptive ? typeof(SciMLBase.value(float(dt))) : float(typeof(dt))
+        T_t = promote_type(T_t, T_dt)
+    end
+    if dtmin !== nothing
+        T_t = promote_type(T_t, typeof(SciMLBase.value(float(dtmin))))
+    end
+    if dtmax !== nothing
+        T_t = promote_type(T_t, typeof(SciMLBase.value(float(dtmax))))
+    end
+    return T_t
 end
 
 @inline function _direct_boris_state_type(
@@ -69,6 +76,16 @@ function _build_boris_solution(
     return build_solution(prob, alg, ts, us; interp, retcode, stats)
 end
 
+@inline function _push_end_if_needed!(
+        ts::Vector{T_t}, us::Vector{S}, save_end::Bool, t::T_t, u::S
+    ) where {T_t, S}
+    if save_end && (isempty(ts) || SciMLBase.value(ts[end]) != SciMLBase.value(t))
+        push!(ts, t)
+        push!(us, u)
+    end
+    return nothing
+end
+
 @inline function _emit_saveat!(
         ts::Vector{T_t}, us::Vector{S}, plan::SavingPlan{T_t}, isave::Int,
         t_cur::T_t, u_cur::S, t_next::T_t, u_next::S
@@ -79,7 +96,9 @@ end
             saveat_reached(SciMLBase.value(plan.times[isave]), t_next_v, plan.dir)
         t_target = plan.times[isave]
         push!(ts, t_target)
-        push!(us, saveat_interpolate(t_cur, u_cur, t_next, u_next, t_target))
+        u_save = SciMLBase.value(t_target) == t_next_v ? u_next :
+            saveat_interpolate(t_cur, u_cur, t_next, u_next, t_target)
+        push!(us, u_save)
         isave += 1
     end
     return isave
@@ -158,17 +177,19 @@ end
 
 function _adaptive_initial_dt(
         t0::T_t, t1::T_t, dt, fields0::CachedFields, v, alg,
-        dtmin_val::T_t, dtmax_val::T_t
-    ) where {T_t}
-    tdir = t1 > t0 ? one(T_t) : -one(T_t)
-    dt_cur = if dt !== nothing
-        d = T_t(SciMLBase.value(dt))
-        _check_boris_dt(t0, t1, d, alg)
-        d
+        dtmin_val::T_p, dtmax_val::T_p
+    ) where {T_t, T_p}
+    t0_v = SciMLBase.value(t0)
+    t1_v = SciMLBase.value(t1)
+    tdir = t1_v > t0_v ? one(T_p) : -one(T_p)
+    dt_prop = if dt !== nothing
+        d = T_p(SciMLBase.value(dt))
+        _check_boris_dt(t0_v, t1_v, d, alg)
+        tdir * clamp(abs(d), dtmin_val, dtmax_val)
     else
         d = _propose_boris_dt(
-            T_t, fields0.B.value, v, fields0.q2m, fields0.c,
-            alg.safety, tdir, dtmin_val, dtmax_val, zero(T_t)
+            T_p, fields0.B.value, v, fields0.q2m, fields0.c,
+            alg.safety, tdir, dtmin_val, dtmax_val, zero(T_p)
         )
         iszero(d) && throw(
             ArgumentError("Magnetic field vanishes at tspan[1]; pass `dt` or `dtmax`.")
@@ -176,7 +197,7 @@ function _adaptive_initial_dt(
         d
     end
     rem_init = t1 - t0
-    return tdir * dt_cur >= tdir * rem_init ? rem_init : dt_cur
+    return tdir * dt_prop >= tdir * SciMLBase.value(rem_init) ? rem_init : T_t(dt_prop)
 end
 
 function _solve_boris_loop(
@@ -186,10 +207,13 @@ function _solve_boris_loop(
         saveat, save_everystep::Bool, save_start::Bool, save_end::Bool, save_on::Bool,
         dtmin, dtmax, maxiters::Int, isoutside::F
     ) where {Adaptive, T_t, T_u, S, F}
+    T_p = typeof(SciMLBase.value(zero(T_t)))
     if Adaptive
-        tdir = t1 > t0 ? one(T_t) : -one(T_t)
-        dtmin_val = dtmin === nothing ? zero(T_t) : abs(T_t(SciMLBase.value(dtmin)))
-        dtmax_val = dtmax === nothing ? T_t(Inf) : abs(T_t(SciMLBase.value(dtmax)))
+        t0_v = SciMLBase.value(t0)
+        t1_v = SciMLBase.value(t1)
+        tdir = t1_v > t0_v ? one(T_p) : -one(T_p)
+        dtmin_val = dtmin === nothing ? zero(T_p) : abs(T_p(SciMLBase.value(dtmin)))
+        dtmax_val = dtmax === nothing ? T_p(Inf) : abs(T_p(SciMLBase.value(dtmax)))
         dt_T = zero(T_t)
         has_tail = false
         dt_last = zero(T_t)
@@ -197,9 +221,9 @@ function _solve_boris_loop(
         dt_cur = _adaptive_initial_dt(t0, t1, dt, fields0, v, alg, dtmin_val, dtmax_val)
         dt_prev = dt_cur
     else
-        tdir = zero(T_t)
-        dtmin_val = zero(T_t)
-        dtmax_val = zero(T_t)
+        tdir = zero(T_p)
+        dtmin_val = zero(T_p)
+        dtmax_val = zero(T_p)
         dt_T, has_tail, dt_last, n_iters = _fixed_step_plan(t0, t1, dt, maxiters, alg)
         dt_cur = dt_T
         dt_prev = (has_tail && n_iters == 1) ? dt_last : dt_T
@@ -208,7 +232,7 @@ function _solve_boris_loop(
     p = prob.p
     plan = SavingPlan(saveat, (t0, t1), T_t)
     use_save = save_on && use_saveat(plan)
-    eff_everystep = save_on && save_everystep && !use_save
+    eff_everystep = save_on && save_everystep
     nsave = length(plan.times)
     isave = 1
     check_out = _boris_has_isoutside(isoutside)
@@ -217,7 +241,8 @@ function _solve_boris_loop(
     us = S[]
     if !Adaptive && !check_out
         n_out = Int(save_start) +
-            (use_save ? nsave : (eff_everystep ? max(n_iters - 1, 0) : 0)) +
+            (use_save ? nsave : 0) +
+            (eff_everystep ? max(n_iters - 1, 0) : 0) +
             Int(save_end)
         sizehint!(ts, n_out)
         sizehint!(us, n_out)
@@ -245,9 +270,17 @@ function _solve_boris_loop(
     for it in 1:n_iters
         if Adaptive
             rem_t = t1 - t_cur
-            scale = max(abs(t0), abs(t1), abs(dt_cur))
-            is_last = (tdir * dt_cur >= tdir * rem_t) ||
-                abs(rem_t - dt_cur) <= 10 * eps(T_t) * scale
+            rem_v = SciMLBase.value(rem_t)
+            dt_v = SciMLBase.value(dt_cur)
+            if tdir * dt_v < tdir * rem_v &&
+                    SciMLBase.value(t_cur + dt_cur) == SciMLBase.value(t_cur)
+                _push_end_if_needed!(ts, us, save_end, t_cur, u_cur)
+                retcode = ReturnCode.DtLessThanMin
+                break
+            end
+            scale = max(abs(SciMLBase.value(t0)), abs(SciMLBase.value(t1)), abs(dt_v))
+            is_last = (tdir * dt_v >= tdir * rem_v) ||
+                abs(rem_v - dt_v) <= min(10 * eps(T_p) * scale, T_p(0.5) * abs(dt_v))
             dt_step = is_last ? rem_t : dt_cur
             t_next = is_last ? t1 : t_cur + dt_step
         else
@@ -272,7 +305,7 @@ function _solve_boris_loop(
             have_node_cur = true
         end
 
-        if dt_step != dt_prev
+        if dt_step !== dt_prev
             if !Adaptive && !has_cached
                 fields = _node_fields(p, r, t_cur)
                 has_cached = true
@@ -296,10 +329,7 @@ function _solve_boris_loop(
             )
             u_next = _pack_boris_state(S, r_new, v_node)
             if check_out && isoutside(u_next, p, t_next)
-                if save_end && (isempty(ts) || ts[end] != t_cur)
-                    push!(ts, t_cur)
-                    push!(us, u_cur)
-                end
+                _push_end_if_needed!(ts, us, save_end, t_cur, u_cur)
                 retcode = ReturnCode.Terminated
                 break
             end
@@ -309,10 +339,10 @@ function _solve_boris_loop(
                     ts, us, plan, isave, t_cur, u_cur, t_next, u_next
                 )
             end
-            if (eff_everystep && !is_last) || (is_last && save_end)
-                push!(ts, t_next)
-                push!(us, u_next)
-            end
+            _push_end_if_needed!(
+                ts, us, (eff_everystep && !is_last) || (is_last && save_end),
+                t_next, u_next
+            )
             r = r_new
             v_half = v_half_new
             t_cur = t_next
@@ -325,9 +355,11 @@ function _solve_boris_loop(
                     reached_end = true
                     break
                 end
-                dt_cur = _propose_boris_dt(
-                    T_t, fields.B.value, v_node, fields.q2m, fields.c,
-                    alg.safety, tdir, dtmin_val, dtmax_val, dt_prev
+                dt_cur = T_t(
+                    _propose_boris_dt(
+                        T_p, fields.B.value, v_node, fields.q2m, fields.c,
+                        alg.safety, tdir, dtmin_val, dtmax_val, SciMLBase.value(dt_prev)
+                    )
                 )
             end
         else
@@ -342,10 +374,7 @@ function _solve_boris_loop(
 
     if Adaptive && retcode == ReturnCode.Success && !reached_end
         retcode = ReturnCode.MaxIters
-        if save_end && (isempty(ts) || ts[end] != t_cur)
-            push!(ts, t_cur)
-            push!(us, u_cur)
-        end
+        _push_end_if_needed!(ts, us, save_end, t_cur, u_cur)
     end
 
     return _build_boris_solution(prob, alg, ts, us, naccept, retcode)
@@ -381,8 +410,8 @@ Base.@constprop :aggressive function _solve_boris_direct(
     t0_raw, t1_raw = prob.tspan[1], prob.tspan[2]
 
     T_t = _direct_boris_time_type(t0_raw, t1_raw, dt, dtmin, dtmax, adaptive)
-    t0 = adaptive ? T_t(SciMLBase.value(t0_raw)) : T_t(t0_raw)
-    t1 = adaptive ? T_t(SciMLBase.value(t1_raw)) : T_t(t1_raw)
+    t0 = T_t(t0_raw)
+    t1 = T_t(t1_raw)
 
     fields0 = _node_fields(p, r_raw, t0)
     T_u = _direct_boris_state_type(u0, v_raw, T_t, fields0)
