@@ -4,8 +4,7 @@
 # The magnetic field is modeled as a Harris current sheet with a superposed
 # X-type perturbation.
 
-import DisplayAs #hide
-using TestParticle, OrdinaryDiffEq, StaticArrays
+using TestParticle, BorisPushers, StaticArrays
 import TestParticle as TP
 using TestParticle: Rₑ
 using LinearAlgebra: norm
@@ -39,8 +38,8 @@ stateinit_p = [x0_p..., v0_p...]
 param_p = prepare(; E = getE, B = getB, species = TP.Proton)
 tspan_p = (0.0, 100.0) # seconds
 
-prob_p = ODEProblem(TP.trace!, stateinit_p, tspan_p, param_p)
-sol_p = solve(prob_p, Vern9())
+prob_p = TraceProblem(stateinit_p, tspan_p, param_p)
+sol_p = solve(prob_p, AdaptiveMultistepBoris{6}(; n = 4, safety = 0.05); dtmax = 0.5)
 
 ## Initialize electron
 x0_e = [-1.0Rₑ, 0.0, 0.1Rₑ]
@@ -52,8 +51,11 @@ stateinit_e = [x0_e..., v0_e...]
 param_e = prepare(; E = getE, B = getB, species = TP.Electron)
 tspan_e = (0.0, 15.0) # seconds, electron is much faster
 
-prob_e = ODEProblem(TP.trace!, stateinit_e, tspan_e, param_e)
-sol_e = solve(prob_e, Vern9())
+prob_e = TraceProblem(stateinit_e, tspan_e, param_e)
+sol_e = solve(
+    prob_e, AdaptiveMultistepBoris{6}(; n = 4, safety = 0.05);
+    dtmax = 0.01, saveat = 1.5e-3
+)
 
 ### Visualization
 
@@ -104,4 +106,10 @@ end
 plot_B!(ax1)
 plot_B!(ax2)
 
-f = DisplayAs.PNG(f) #hide
+nothing #hide
+
+# Interactive 3D browser demo powered by `TestParticle.jl` (`BorisPushers`) compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Switch between the proton and electron presets or vary $E_y$, $B_n$, and current sheet thickness $L$:
+#
+# ```@raw html
+# <WasmMakieDemo name="x_line" preset="proton" />
+# ```

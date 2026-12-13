@@ -4,8 +4,7 @@
 # The Z-pinch consists of a current flowing along the z-axis, creating an azimuthal magnetic field.
 # Reference: [Z-pinch](https://en.wikipedia.org/wiki/Z-pinch)
 
-import DisplayAs #hide
-using TestParticle, OrdinaryDiffEq, StaticArrays
+using TestParticle, BorisPushers, StaticArrays
 import TestParticle as TP
 import Magnetostatics as MS
 using CairoMakie
@@ -41,11 +40,12 @@ stateinit_out = [r0_out..., v0_out...]
 param = prepare(; B = getB, species = Proton)
 tspan = (0.0, 1.0e-5)
 
-prob_in = ODEProblem(trace!, stateinit_in, tspan, param)
-prob_out = ODEProblem(trace!, stateinit_out, tspan, param)
+prob_in = TraceProblem(stateinit_in, tspan, param)
+prob_out = TraceProblem(stateinit_out, tspan, param)
 
-sol_in = solve(prob_in, Vern7(), dt = 1.0e-6)
-sol_out = solve(prob_out, Vern7(), dt = 1.0e-6);
+alg = AdaptiveMultistepBoris{6}(; n = 4, safety = 0.05)
+sol_in = solve(prob_in, alg; saveat = 1.0e-8)
+sol_out = solve(prob_out, alg; saveat = 1.0e-8);
 
 # Visualization
 
@@ -82,4 +82,10 @@ end
 
 axislegend(ax, backgroundcolor = :transparent)
 
-f = DisplayAs.PNG(f) #hide
+nothing #hide
+
+# Interactive 3D browser demo powered by `TestParticle.jl` (`BorisPushers`) and `Magnetostatics.getB_zpinch` compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Vary pinch current $I$, wire radius $a$, and launch velocities:
+#
+# ```@raw html
+# <WasmMakieDemo name="zpinch" />
+# ```

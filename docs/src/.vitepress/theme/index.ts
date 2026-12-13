@@ -1,5 +1,5 @@
 // .vitepress/theme/index.ts
-import { h } from 'vue'
+import { defineAsyncComponent, h } from 'vue'
 import DefaultTheme from 'vitepress/theme'
 import type { Theme as ThemeConfig } from 'vitepress'
 
@@ -11,6 +11,8 @@ import {
 import VersionPicker from "@/VersionPicker.vue"
 import AuthorBadge from '@/AuthorBadge.vue'
 import Authors from '@/Authors.vue'
+
+const WasmMakieDemo = defineAsyncComponent(() => import('@/WasmMakieDemo.vue'))
 
 import { enhanceAppWithTabs } from 'vitepress-plugin-tabs/client'
 
@@ -34,6 +36,7 @@ export const Theme: ThemeConfig = {
     app.component('VersionPicker', VersionPicker);
     app.component('AuthorBadge', AuthorBadge)
     app.component('Authors', Authors)
+    app.component('WasmMakieDemo', WasmMakieDemo)
   }
 }
 export default Theme

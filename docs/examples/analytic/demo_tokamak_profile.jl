@@ -3,8 +3,7 @@
 # This example shows how to trace protons in a stationary magnetic field that
 # corresponds to an ITER-like Tokamak.
 
-import DisplayAs #hide
-using TestParticle, OrdinaryDiffEq, StaticArrays
+using TestParticle, BorisPushers, StaticArrays
 import TestParticle as TP
 import Magnetostatics as MS
 using GeometryBasics
@@ -48,8 +47,8 @@ stateinit = [r₀..., v₀...]
 param = prepare(; E, B, species = Proton)
 tspan = (0.0, 4.0e-5) # [s]
 
-prob = ODEProblem(trace!, stateinit, tspan, param)
-sol = solve(prob, Vern7(); dt = 2.0e-11);
+prob = TraceProblem(stateinit, tspan, param)
+sol = solve(prob, AdaptiveMultistepBoris{6}(; n = 4, safety = 0.05); saveat = 2.0e-9);
 
 tor_mesh = get_tokamak_topology()
 
@@ -67,7 +66,13 @@ lines!(ax, sol; idxs = (1, 2, 3))
 ## Plot the surface of Tokamak
 wireframe!(fig1[1, 1], tor_mesh, color = (:blue, 0.1), linewidth = 0.5, transparency = true)
 
-fig1 = DisplayAs.PNG(fig1) #hide
+nothing #hide
+
+# Interactive 3D & poloidal cross-section demo for the passing proton (`MultistepBoris6` compiled to WebAssembly via `WasmTarget.jl` + `WasmMakie.jl`):
+#
+# ```@raw html
+# <WasmMakieDemo name="tokamak_profile" preset="passing" />
+# ```
 
 # Trapped proton in a Tokamak that shows the banana orbit
 
@@ -80,8 +85,8 @@ stateinit = [r₀..., v₀...]
 param = prepare(; E, B, species = Proton)
 tspan = (0.0, 4.0e-5)
 
-prob = ODEProblem(trace!, stateinit, tspan, param)
-sol = solve(prob, Vern7(); dt = 1.0e-11)
+prob = TraceProblem(stateinit, tspan, param)
+sol = solve(prob, AdaptiveMultistepBoris{6}(; n = 4, safety = 0.05); saveat = 2.0e-9)
 
 fig2 = Figure(fontsize = 18)
 ax = Axis3(
@@ -96,6 +101,12 @@ ax = Axis3(
 lines!(ax, sol; idxs = (1, 2, 3))
 wireframe!(fig2[1, 1], tor_mesh, color = (:blue, 0.1), linewidth = 0.5, transparency = true)
 
-fig2 = DisplayAs.PNG(fig2) #hide
+nothing #hide
+
+# Trapped banana-orbit regime (switch presets or tune launch velocity and radius live):
+#
+# ```@raw html
+# <WasmMakieDemo name="tokamak_profile" preset="banana" />
+# ```
 
 # The trajectory of the trapped particle is sometimes called the "banana orbit".

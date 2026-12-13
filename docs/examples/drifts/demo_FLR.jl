@@ -4,7 +4,7 @@
 # More theoretical details can be found in [Non-uniform E Field](https://henry2004y.github.io/KeyNotes/contents/single.html#sec-nonuniform_E).
 
 import DisplayAs #hide
-using TestParticle, OrdinaryDiffEq, StaticArrays
+using TestParticle, BorisPushers, OrdinaryDiffEq, StaticArrays
 using TestParticle: get_gc
 using LinearAlgebra: ×, ⋅, norm, normalize
 using Tensors: laplace
@@ -25,13 +25,13 @@ tspan = (0, 20)
 
 ## Proton
 param_p = prepare(; E, B, species = Proton)
-prob_p = ODEProblem(trace!, stateinit, tspan, param_p)
-sol_p = solve(prob_p, Vern9())
+prob_p = TraceProblem(stateinit, tspan, param_p)
+sol_p = solve(prob_p, MultistepBoris6(; n = 4); dt = 0.05)
 
 ## Electron
 param_e = prepare(; E, B, species = Electron)
-prob_e = ODEProblem(trace!, stateinit, tspan, param_e)
-sol_e = solve(prob_e, Vern9())
+prob_e = TraceProblem(stateinit, tspan, param_e)
+sol_e = solve(prob_e, MultistepBoris6(; n = 4); dt = 1.0e-4, saveat = 0.01)
 
 ## Analytic Drift (ExB + v_par)
 ## We use sol_p to provide v_par, but since B is uniform, ExB drift is independent of species/velocity.

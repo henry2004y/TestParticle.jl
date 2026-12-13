@@ -26,7 +26,7 @@
 # grad-B straight field for the fluid-level current identity.
 
 import DisplayAs #hide
-using TestParticle, OrdinaryDiffEq, StaticArrays
+using TestParticle, BorisPushers, StaticArrays
 using TestParticle: get_gc
 using LinearAlgebra: norm, ×, ⋅, normalize
 using Statistics: mean
@@ -137,11 +137,10 @@ function ensemble_drift(vs)
     gc = xu -> get_gc(xu, param)
     ts = range(0.0, 30.0; length = 250)
     A = hcat(ones(length(ts)), ts)
+    alg = MultistepBoris6(; n = 4)
+    dt = 0.01
     for v in vs
-        sol = solve(
-            ODEProblem(trace!, [x0..., v...], (0.0, 30.0), param), Vern9();
-            abstol = 1.0e-9, reltol = 1.0e-9
-        )
+        sol = solve(TraceProblem([x0..., v...], (0.0, 30.0), param), alg; dt)
         gcz = [gc(sol(t))[3] for t in ts]
         push!(drifts, (A \ gcz)[2])
     end
@@ -198,8 +197,8 @@ vs_an = sample_ensemble(2.0, 1.0, 1; seed = 2)
 for (lab, v) in [("isotropic", vs_iso[1]), ("bi-Max (T∥>T⊥)", vs_an[1])]
     param = prepare(; B = curve_B, species = Proton)
     sol = solve(
-        ODEProblem(trace!, [x0..., v...], (0.0, 30.0), param), Vern9();
-        abstol = 1.0e-9, reltol = 1.0e-9
+        TraceProblem([x0..., v...], (0.0, 30.0), param), MultistepBoris6(; n = 4);
+        dt = 0.01,
     )
     lines!(ax3, sol; idxs = (1, 2, 3), label = lab)
 end

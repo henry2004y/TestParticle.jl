@@ -7,3 +7,4 @@ src/drifts/
 src/analytic/
 src/applications/
 src/features/
+src/wasm_dist/

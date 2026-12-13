@@ -2,7 +2,6 @@
 #
 # This example shows how to trace protons of a certain energy in a analytic Earth-like magnetic dipole field. There is a combination of grad-B drift, curvature drift, and the bounce motion between mirror points. It demonstrates the motions corresponding to the three adiabatic invariants.
 
-import DisplayAs #hide
 using TestParticle, OrdinaryDiffEq, OrdinaryDiffEqSDIRK
 using BorisPushers
 using TestParticle: get_adiabaticity
@@ -93,7 +92,13 @@ l_gc = lines!(
 )
 Colorbar(f[1, 2], l_gc, label = "Curvature Radius / Gyroradius")
 
-f = DisplayAs.PNG(f) #hide
+nothing #hide
+
+# Interactive 3D browser demo powered by `TestParticle.jl` (`BorisPushers` full orbit + `trace_gc` guiding center + `get_adiabaticity`) compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Drag to orbit, scroll to zoom, and adjust parameters to explore gyromotion, mirroring, drift, and adiabaticity breakdown live:
+#
+# ```@raw html
+# <WasmMakieDemo name="dipole" />
+# ```
 
 # Solver algorithm matters in terms of energy conservation.
 # In the above we used Verner's “Most Efficient” 7/6 Runge-Kutta method. Let's check other algorithms.

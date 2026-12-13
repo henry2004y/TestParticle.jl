@@ -5,7 +5,7 @@
 # Reference [wiki](https://en.wikipedia.org/wiki/Magnetic_mirror#Magnetic_bottles)
 
 import DisplayAs #hide
-using TestParticle, OrdinaryDiffEqAdamsBashforthMoulton, StaticArrays
+using TestParticle, BorisPushers, StaticArrays
 import TestParticle as TP
 import Magnetostatics as MS
 using Printf
@@ -55,9 +55,10 @@ e_str = @sprintf "E = %6.4f MeV" E
 println(v_str)
 println(e_str)
 
-## Default Tsit5() and many solvers does not work in this case!
-sol_rel = solve(prob_rel, AB4(); dt = 3.0e-9)
-sol_non = solve(prob_non, AB4(); dt = 3.0e-9)
+## Default Runge-Kutta solvers such as Tsit5() struggle with long-time gyration energy conservation;
+## relativistic Higuera-Cary and high-order MultistepBoris6 keep the orbit bounded.
+sol_rel = solve(prob_rel, HigueraCary(); dt = 3.0e-9)
+sol_non = solve(prob_non, MultistepBoris6(; n = 4); dt = 3.0e-9)
 
 ### Visualization
 

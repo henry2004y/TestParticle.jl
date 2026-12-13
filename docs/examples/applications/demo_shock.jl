@@ -3,7 +3,7 @@
 # This example shows how to trace protons of a certain energy in MHD plane shocks.
 
 import DisplayAs #hide
-using TestParticle, OrdinaryDiffEq
+using TestParticle, BorisPushers
 using TestParticle: ClampExtrap
 import TestParticle as TP
 using PlasmaPopulations: BiMaxwellian, Oriented, vth_perp_para
@@ -81,11 +81,11 @@ prob = let
     )
     stateinit = zeros(6) # particle position and velocity to be modified
     tspan = (0.0, 30.0)
-    ODEProblem(trace!, stateinit, tspan, param)
+    TraceProblem(stateinit, tspan, param; prob_func)
 end
-ensemble_prob = EnsembleProblem(prob; prob_func, safetycopy = false)
 
-sols = solve(ensemble_prob, Vern6(), EnsembleSerial(); trajectories, seed);
+alg = AdaptiveMultistepBoris{6}(; n = 4, safety = 0.05)
+sols = solve(prob, alg, EnsembleSerial(); trajectories, seed);
 
 # Sample particle trajectories
 
@@ -380,11 +380,10 @@ prob = let
     )
     stateinit = zeros(6) # particle position and velocity to be modified
     tspan = (0.0, 14.0)
-    ODEProblem(trace!, stateinit, tspan, param)
+    TraceProblem(stateinit, tspan, param; prob_func = prob_func_para)
 end
-ensemble_prob = EnsembleProblem(prob; prob_func = prob_func_para, safetycopy = false)
 
-sols = solve(ensemble_prob, Vern9(), EnsembleSerial(); trajectories, seed);
+sols = solve(prob, alg, EnsembleSerial(); trajectories, seed);
 
 f = plot_traj(sols; azimuth = 1.08π, elevation = pi / 16)
 f = DisplayAs.PNG(f) #hide
