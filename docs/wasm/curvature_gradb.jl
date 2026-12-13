@@ -122,14 +122,7 @@ function _run_gradb(
 
     efield = static_field(_ -> SA[1.0e-9, 0.0, 0.0])
     bfield = static_field(GradBField(b0_t, grad_rel))
-    p = (;
-        q = TestParticle.Proton.q,
-        q2m = TestParticle.Proton.q / TestParticle.Proton.m,
-        m = TestParticle.Proton.m,
-        E = efield,
-        B = bfield,
-        F = TestParticle.ZeroField(),
-    )
+    p = TestParticle.prepare(; E = efield, B = bfield, species = TestParticle.Proton)
     b_mag = norm(bfield(r0))
     t_gyro = 2.0 * Float64(pi) / (abs(p.q2m) * b_mag)
     orb = boris_trace_samples(

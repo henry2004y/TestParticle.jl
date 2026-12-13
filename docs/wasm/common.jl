@@ -189,12 +189,27 @@ struct BorisSamples
     min_r::Float64
 end
 
+@inline function _solve_boris_wasm(
+    prob, alg, dt::Float64, stride::Int64, stop_fn::F,
+) where {F}
+    if stop_fn === _never_stop
+        return stride > Int64(1) ?
+            solve(prob, alg; dt, saveat = Float64(stride) * abs(dt)) :
+            solve(prob, alg; dt)
+    end
+    iso = (u, _, _) -> stop_fn(SA[u[1], u[2], u[3]])
+    return stride > Int64(1) ?
+        solve(prob, alg; dt, saveat = Float64(stride) * abs(dt), isoutside = iso) :
+        solve(prob, alg; dt, isoutside = iso)
+end
+
 function boris_trace_samples(
     r0::SVector{3, Float64},
     v0::SVector{3, Float64},
     p,
     t_end::Float64,
     dt_raw::Float64;
+    alg::BorisPushers.AbstractBoris = BorisPushers.MultistepBoris6(; n = 4),
     min_nt::Int64 = Int64(200),
     max_nt::Int64 = Int64(25_000),
     max_pts::Int64 = Int64(1500),
@@ -203,65 +218,38 @@ function boris_trace_samples(
     nt = clamp(round(Int64, abs(t_end) / dt_raw), min_nt, max_nt)
     dt = t_end / Float64(nt)
     stride = max(Int64(1), cld(nt, max_pts - Int64(1)))
-    nsample_est = fld(nt, stride) + Int64(2)
 
-    ts = Float64[]
-    xs = Float64[]
-    ys = Float64[]
-    zs = Float64[]
-    vxs = Float64[]
-    vys = Float64[]
-    vzs = Float64[]
-    sizehint!(ts, nsample_est)
-    sizehint!(xs, nsample_est)
-    sizehint!(ys, nsample_est)
-    sizehint!(zs, nsample_est)
-    sizehint!(vxs, nsample_est)
-    sizehint!(vys, nsample_est)
-    sizehint!(vzs, nsample_est)
+    u0 = SA[r0[1], r0[2], r0[3], v0[1], v0[2], v0[3]]
+    prob = TraceProblem(u0, (0.0, t_end), p)
+    sol = _solve_boris_wasm(prob, alg, dt, stride, stop_fn)
 
-    push!(ts, 0.0)
-    push!(xs, r0[1])
-    push!(ys, r0[2])
-    push!(zs, r0[3])
-    push!(vxs, v0[1])
-    push!(vys, v0[2])
-    push!(vzs, v0[3])
+    ts = sol.t
+    us = sol.u
+    n = length(ts)
+    xs = Vector{Float64}(undef, n)
+    ys = Vector{Float64}(undef, n)
+    zs = Vector{Float64}(undef, n)
+    vxs = Vector{Float64}(undef, n)
+    vys = Vector{Float64}(undef, n)
+    vzs = Vector{Float64}(undef, n)
 
-    alg = BorisPushers.Boris()
-    r = r0
-    v_half = BorisPushers.update_velocity_half(v0, r0, dt, 0.0, p, alg)
     min_r2 = r0[1]^2 + r0[2]^2 + r0[3]^2
-    t_last = t_end
-
-    it = Int64(1)
-    while it <= nt
-        t = Float64(it - Int64(1)) * dt
-        r, v_half = BorisPushers.advance_boris(v_half, r, dt, t, p, alg)
-        r2 = muladd(r[1], r[1], muladd(r[2], r[2], r[3] * r[3]))
+    for i in 1:n
+        ui = us[i]
+        x, y, z = ui[1], ui[2], ui[3]
+        xs[i] = x
+        ys[i] = y
+        zs[i] = z
+        vxs[i] = ui[4]
+        vys[i] = ui[5]
+        vzs[i] = ui[6]
+        r2 = muladd(x, x, muladd(y, y, z * z))
         r2 < min_r2 && (min_r2 = r2)
-        t_cur = Float64(it) * dt
-        stopped = stop_fn(r)
-        if stopped || rem(it, stride) == Int64(0) || it == nt
-            v_node = BorisPushers.update_velocity_node(v_half, r, dt, t_cur, p, alg)
-            push!(ts, t_cur)
-            push!(xs, r[1])
-            push!(ys, r[2])
-            push!(zs, r[3])
-            push!(vxs, v_node[1])
-            push!(vys, v_node[2])
-            push!(vzs, v_node[3])
-        end
-        if stopped
-            t_last = t_cur
-            break
-        end
-        it += Int64(1)
     end
 
-    v_end = BorisPushers.update_velocity_node(v_half, r, dt, t_last, p, alg)
+    u_end = us[n]
     v0_2 = v0[1]^2 + v0[2]^2 + v0[3]^2
-    v_end2 = v_end[1]^2 + v_end[2]^2 + v_end[3]^2
+    v_end2 = u_end[4]^2 + u_end[5]^2 + u_end[6]^2
     rel_energy_err = v0_2 > 0.0 ? abs(v_end2 - v0_2) / v0_2 : 0.0
 
     return BorisSamples(ts, xs, ys, zs, vxs, vys, vzs, rel_energy_err, sqrt(min_r2))
