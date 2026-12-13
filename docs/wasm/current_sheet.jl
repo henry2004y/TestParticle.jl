@@ -39,11 +39,11 @@ function _add_harris_fieldlines!(ax::WasmMakie.Axis3, bn_nt::Float64, l_re::Floa
     ratio = 20.0 / bn_nt
     nz = Int64(48)
     z_max = 2.0
+    xs = Vector{Float64}(undef, nz)
+    ys = Vector{Float64}(undef, nz)
+    zs = Vector{Float64}(undef, nz)
     for x0 in (-4.0, -2.0, 0.0)
         for y0 in (-1.0, 0.0, 1.0)
-            xs = Vector{Float64}(undef, nz)
-            ys = Vector{Float64}(undef, nz)
-            zs = Vector{Float64}(undef, nz)
             for k in 1:nz
                 z = -z_max + 2.0 * z_max * Float64(k - 1) / Float64(nz - 1)
                 xs[k] = x0 + ratio * l_re * log(cosh(z / l_re))

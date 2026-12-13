@@ -26,6 +26,8 @@
       <div class="wm-demo-canvas-wrap">
         <canvas
           ref="canvasRef"
+          :width="canvasWidth"
+          :height="canvasHeight"
           :class="{ draggable: hasCamera }"
         ></canvas>
         <span v-if="hasCamera" class="wm-demo-hint">Drag to orbit · Scroll to zoom</span>
@@ -132,6 +134,8 @@ const canvasRef = ref<HTMLCanvasElement | null>(null)
 const statusText = ref('Loading WasmGC module...')
 const errorText = ref('')
 const title = ref('Interactive WasmGC Demo')
+const canvasWidth = ref(860)
+const canvasHeight = ref(520)
 const hasCamera = ref(false)
 const controls = ref<ControlSpec[]>([])
 const presets = ref<PresetSpec[]>([])
@@ -160,20 +164,8 @@ function formatVal(ctl: ControlSpec): string {
   return ctl.unit ? `${num} ${ctl.unit}` : num
 }
 
-function ensureHiDpi(canvas: HTMLCanvasElement, width: number, height: number): void {
-  const currentDpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1
-  const expectedW = Math.max(1, Math.round(width * currentDpr))
-  const expectedH = Math.max(1, Math.round(height * currentDpr))
-  if (dpr !== currentDpr || canvas.width !== expectedW || canvas.height !== expectedH) {
-    dpr = canvas2d_setup_hidpi(canvas, width, height, currentDpr)
-  }
-}
-
 function syncBackBuffer(): HTMLCanvasElement | OffscreenCanvas | null {
   if (!presenter || !meta) return null
-  if (canvasRef.value) {
-    ensureHiDpi(canvasRef.value, meta.width, meta.height)
-  }
   const target = presenter.target as HTMLCanvasElement | OffscreenCanvas
   const ctx = target.getContext('2d') as
     | CanvasRenderingContext2D
@@ -301,14 +293,6 @@ function onWheel(e: WheelEvent) {
   scheduleDraw()
 }
 
-function onResize() {
-  if (!meta || !canvasRef.value) return
-  const currentDpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1
-  if (currentDpr !== dpr) {
-    scheduleDraw()
-  }
-}
-
 onMounted(async () => {
   const canvas = canvasRef.value
   if (!canvas) return
@@ -318,7 +302,6 @@ onMounted(async () => {
   canvas.addEventListener('pointerup', onPointerUp)
   canvas.addEventListener('pointercancel', onPointerUp)
   canvas.addEventListener('wheel', onWheel, { passive: false })
-  window.addEventListener('resize', onResize)
 
   try {
     const metaLoader = metaModules[`../wasm_dist/${props.name}.meta.json`]
@@ -332,6 +315,8 @@ onMounted(async () => {
 
     meta = loadedMeta
     title.value = loadedMeta.title
+    canvasWidth.value = loadedMeta.width
+    canvasHeight.value = loadedMeta.height
     hasCamera.value = loadedMeta.camera !== null
     controls.value = loadedMeta.controls
     presets.value = loadedMeta.presets
@@ -417,7 +402,6 @@ onBeforeUnmount(() => {
     cancelAnimationFrame(rafId)
     rafId = null
   }
-  window.removeEventListener('resize', onResize)
   const canvas = canvasRef.value
   if (canvas) {
     canvas.removeEventListener('pointerdown', onPointerDown)
