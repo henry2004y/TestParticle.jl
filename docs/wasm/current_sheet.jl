@@ -65,12 +65,12 @@ struct CurrentSheetResult
 end
 
 function _trace_current_sheet(
-    ek_kev::Float64,
-    bn_nt::Float64,
-    l_re::Float64,
-    theta_deg::Float64,
-    t_dur::Float64,
-)::CurrentSheetResult
+        ek_kev::Float64,
+        bn_nt::Float64,
+        l_re::Float64,
+        theta_deg::Float64,
+        t_dur::Float64,
+    )::CurrentSheetResult
     hfield = HarrisPlusBn(MS.HarrisSheet(B0_TESLA, l_re * TestParticle.Rₑ), bn_nt * 1.0e-9)
     bfield = static_field(hfield)
     p = TestParticle.prepare(; B = bfield, species = TestParticle.Proton)
@@ -108,15 +108,15 @@ function _trace_current_sheet(
 end
 
 function build_figure(
-    ek_kev::Float64,
-    bn_nt::Float64,
-    l_re::Float64,
-    theta_deg::Float64,
-    t_dur::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::WasmMakie.Figure
+        ek_kev::Float64,
+        bn_nt::Float64,
+        l_re::Float64,
+        theta_deg::Float64,
+        t_dur::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::WasmMakie.Figure
     res = _trace_current_sheet(ek_kev, bn_nt, l_re, theta_deg, t_dur)
     xs_re = res.xs_re
     ys_re = res.ys_re
@@ -159,15 +159,15 @@ function build_figure(
 end
 
 function render_current_sheet(
-    ek_kev::Float64,
-    bn_nt::Float64,
-    l_re::Float64,
-    theta_deg::Float64,
-    t_dur::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::Nothing
+        ek_kev::Float64,
+        bn_nt::Float64,
+        l_re::Float64,
+        theta_deg::Float64,
+        t_dur::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::Nothing
     fig = build_figure(ek_kev, bn_nt, l_re, theta_deg, t_dur, az_deg, el_deg, zoom_pct)
     WasmMakie.render!(fig, WasmMakie.WasmCtx())
     return nothing

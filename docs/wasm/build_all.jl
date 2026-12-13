@@ -26,10 +26,10 @@ const DEMO_MODULES = (
 )
 
 function build_all_wasm(
-    out_dir::AbstractString;
-    only::Union{Nothing, Vector{String}} = nothing,
-    force::Bool = false,
-)::Vector{String}
+        out_dir::AbstractString;
+        only::Union{Nothing, Vector{String}} = nothing,
+        force::Bool = false,
+    )::Vector{String}
     WasmDemoCommon.write_shared_assets(out_dir; force)
     built = String[]
     for mod in DEMO_MODULES

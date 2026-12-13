@@ -19,7 +19,7 @@ const SPEC = DemoSpec(
     CameraSpec(225.0, 25.0, 100.0),
     ControlSpec[
         slider_spec("vy_m6", "Initial vy", 0.5, 4.0, 0.05, 2.15; unit = "10⁶ m/s", decimals = 2),
-        slider_spec("vz_m6", "Initial vz", 1.0, 7.0, 0.10, 3.10; unit = "10⁶ m/s", decimals = 2),
+        slider_spec("vz_m6", "Initial vz", 1.0, 7.0, 0.1, 3.1; unit = "10⁶ m/s", decimals = 2),
         slider_spec("r0_m", "Launch Radius R₀", 6.3, 7.8, 0.05, 7.36; unit = "m", decimals = 2),
         slider_spec("b_t", "On-axis Bζ0", 3.0, 8.0, 0.1, 5.3; unit = "T", decimals = 1),
         slider_spec("t_us", "Trace Time", 10.0, 60.0, 5.0, 40.0; unit = "μs"),
@@ -28,12 +28,12 @@ const SPEC = DemoSpec(
         PresetSpec(
             "passing",
             "Passing Particle",
-            ["vy_m6" => 2.15, "vz_m6" => 3.10, "r0_m" => 7.36, "b_t" => 5.3, "t_us" => 40.0],
+            ["vy_m6" => 2.15, "vz_m6" => 3.1, "r0_m" => 7.36, "b_t" => 5.3, "t_us" => 40.0],
         ),
         PresetSpec(
             "banana",
             "Trapped Banana Orbit",
-            ["vy_m6" => 1.15, "vz_m6" => 5.10, "r0_m" => 6.65, "b_t" => 5.3, "t_us" => 40.0],
+            ["vy_m6" => 1.15, "vz_m6" => 5.1, "r0_m" => 6.65, "b_t" => 5.3, "t_us" => 40.0],
         ),
     ],
 )
@@ -54,12 +54,12 @@ struct TokamakResult
 end
 
 function _trace_tokamak(
-    vy_m6::Float64,
-    vz_m6::Float64,
-    r0_m::Float64,
-    b_t::Float64,
-    t_us::Float64,
-)::TokamakResult
+        vy_m6::Float64,
+        vz_m6::Float64,
+        r0_m::Float64,
+        b_t::Float64,
+        t_us::Float64,
+    )::TokamakResult
     bfunc = TokamakProfileB(b_t)
     bfield = static_field(bfunc)
     p = TestParticle.prepare(; B = bfield, species = TestParticle.Proton)
@@ -113,7 +113,7 @@ function _add_torus_wireframe!(ax::WasmMakie.Axis3)
             py[k] = rad * sz
             pz[k] = z
         end
-        WasmMakie.lines!(ax, px, py, pz; color = (:steelblue, 0.20), linewidth = 0.8)
+        WasmMakie.lines!(ax, px, py, pz; color = (:steelblue, 0.2), linewidth = 0.8)
     end
     return nothing
 end
@@ -133,15 +133,15 @@ function _add_poloidal_boundary!(ax::WasmMakie.Axis)
 end
 
 function build_figure(
-    vy_m6::Float64,
-    vz_m6::Float64,
-    r0_m::Float64,
-    b_t::Float64,
-    t_us::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::WasmMakie.Figure
+        vy_m6::Float64,
+        vz_m6::Float64,
+        r0_m::Float64,
+        b_t::Float64,
+        t_us::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::WasmMakie.Figure
     res = _trace_tokamak(vy_m6, vz_m6, r0_m, b_t, t_us)
     orb = res.orb
 
@@ -174,22 +174,22 @@ function build_figure(
 end
 
 function render_tokamak_profile(
-    vy_m6::Float64,
-    vz_m6::Float64,
-    r0_m::Float64,
-    b_t::Float64,
-    t_us::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::Nothing
+        vy_m6::Float64,
+        vz_m6::Float64,
+        r0_m::Float64,
+        b_t::Float64,
+        t_us::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::Nothing
     fig = build_figure(vy_m6, vz_m6, r0_m, b_t, t_us, az_deg, el_deg, zoom_pct)
     WasmMakie.render!(fig, WasmMakie.WasmCtx())
     return nothing
 end
 
 function verify_native()
-    for (vy, vz, r0) in ((2.15, 3.10, 7.36), (1.15, 5.10, 6.65))
+    for (vy, vz, r0) in ((2.15, 3.1, 7.36), (1.15, 5.1, 6.65))
         res = _trace_tokamak(vy, vz, r0, 5.3, 40.0)
         @assert res.orb.rel_energy_err < 1.0e-9 "Tokamak energy err $(res.orb.rel_energy_err)"
         @assert all(isfinite, res.rmaj) && all(isfinite, res.orb.zs)

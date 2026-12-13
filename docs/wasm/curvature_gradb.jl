@@ -16,7 +16,7 @@ const SPEC = DemoSpec(
     ControlSpec[
         toggle_spec("mode", "Grad-B + E Mode (off = Curvature B)", false),
         slider_spec("b0", "Reference Field B0", 5.0, 25.0, 0.5, 10.0; unit = "nT", decimals = 1),
-        slider_spec("grad_rel", "Grad-B Ratio g", 0.02, 0.30, 0.01, 0.10; decimals = 2),
+        slider_spec("grad_rel", "Grad-B Ratio g", 0.02, 0.3, 0.01, 0.1; decimals = 2),
         slider_spec("vy0", "Initial vy", 0.2, 2.0, 0.05, 1.0; unit = "m/s", decimals = 2),
         slider_spec("tend", "Trace Time", 10.0, 60.0, 2.0, 40.0; unit = "s"),
         toggle_spec("show_part", "Particle (Boris)", true; group = "curves"),
@@ -27,12 +27,12 @@ const SPEC = DemoSpec(
         PresetSpec(
             "curvature",
             "Curvature B",
-            ["mode" => 0.0, "b0" => 10.0, "grad_rel" => 0.10, "vy0" => 1.0, "tend" => 40.0],
+            ["mode" => 0.0, "b0" => 10.0, "grad_rel" => 0.1, "vy0" => 1.0, "tend" => 40.0],
         ),
         PresetSpec(
             "gradb",
             "Grad-B + E",
-            ["mode" => 1.0, "b0" => 10.0, "grad_rel" => 0.10, "vy0" => 1.0, "tend" => 20.0],
+            ["mode" => 1.0, "b0" => 10.0, "grad_rel" => 0.1, "vy0" => 1.0, "tend" => 20.0],
         ),
     ],
 )
@@ -81,10 +81,10 @@ function _orbit_gcs(orb::WasmDemoCommon.BorisSamples, p, ox::Vector{Float64}, oy
 end
 
 function _run_curvature(
-    b0_nt::Float64,
-    vy0::Float64,
-    t_end::Float64,
-)::DriftCaseResult
+        b0_nt::Float64,
+        vy0::Float64,
+        t_end::Float64,
+    )::DriftCaseResult
     b0_t = b0_nt * 1.0e-9
     r0 = SA[1.0, 0.0, 0.0]
     v0 = SA[0.0, vy0, 0.1]
@@ -110,11 +110,11 @@ function _run_curvature(
 end
 
 function _run_gradb(
-    b0_nt::Float64,
-    grad_rel::Float64,
-    vy0::Float64,
-    t_end::Float64,
-)::DriftCaseResult
+        b0_nt::Float64,
+        grad_rel::Float64,
+        vy0::Float64,
+        t_end::Float64,
+    )::DriftCaseResult
     b0_t = b0_nt * 1.0e-9
     r0 = SA[1.0, 0.0, 0.0]
     v0 = SA[0.0, vy0, 0.1]
@@ -141,29 +141,29 @@ function _run_gradb(
 end
 
 function _run_case(
-    is_gradb::Bool,
-    b0_nt::Float64,
-    grad_rel::Float64,
-    vy0::Float64,
-    t_end::Float64,
-)::DriftCaseResult
+        is_gradb::Bool,
+        b0_nt::Float64,
+        grad_rel::Float64,
+        vy0::Float64,
+        t_end::Float64,
+    )::DriftCaseResult
     return is_gradb ? _run_gradb(b0_nt, grad_rel, vy0, t_end) :
         _run_curvature(b0_nt, vy0, t_end)
 end
 
 function build_figure(
-    mode::Float64,
-    b0_nt::Float64,
-    grad_rel::Float64,
-    vy0::Float64,
-    t_end::Float64,
-    show_part::Float64,
-    show_ogc::Float64,
-    show_agc::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::WasmMakie.Figure
+        mode::Float64,
+        b0_nt::Float64,
+        grad_rel::Float64,
+        vy0::Float64,
+        t_end::Float64,
+        show_part::Float64,
+        show_ogc::Float64,
+        show_agc::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::WasmMakie.Figure
     is_gradb = mode >= 0.5
     res = _run_case(is_gradb, b0_nt, grad_rel, vy0, t_end)
     orb = res.orb
@@ -242,18 +242,18 @@ function build_figure(
 end
 
 function render_curvature_gradb(
-    mode::Float64,
-    b0_nt::Float64,
-    grad_rel::Float64,
-    vy0::Float64,
-    t_end::Float64,
-    show_part::Float64,
-    show_ogc::Float64,
-    show_agc::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::Nothing
+        mode::Float64,
+        b0_nt::Float64,
+        grad_rel::Float64,
+        vy0::Float64,
+        t_end::Float64,
+        show_part::Float64,
+        show_ogc::Float64,
+        show_agc::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::Nothing
     fig = build_figure(
         mode, b0_nt, grad_rel, vy0, t_end, show_part, show_ogc, show_agc,
         az_deg, el_deg, zoom_pct,
@@ -263,15 +263,15 @@ function render_curvature_gradb(
 end
 
 function verify_native()
-    res_c = _run_case(false, 10.0, 0.10, 1.0, 40.0)
+    res_c = _run_case(false, 10.0, 0.1, 1.0, 40.0)
     @assert res_c.orb.rel_energy_err < 1.0e-10 "Curved B Boris energy error $(res_c.orb.rel_energy_err)"
     @assert all(isfinite, res_c.ox) && all(isfinite, res_c.agc.xs)
 
-    res_g = _run_case(true, 10.0, 0.10, 1.0, 20.0)
+    res_g = _run_case(true, 10.0, 0.1, 1.0, 20.0)
     @assert all(isfinite, res_g.orb.xs) && all(isfinite, res_g.ox) && all(isfinite, res_g.agc.xs)
 
     for m in (0.0, 1.0)
-        fig = build_figure(m, 10.0, 0.10, 1.0, m < 0.5 ? 40.0 : 20.0, 1.0, 1.0, 1.0, 230.0, 22.5, 100.0)
+        fig = build_figure(m, 10.0, 0.1, 1.0, m < 0.5 ? 40.0 : 20.0, 1.0, 1.0, 1.0, 230.0, 22.5, 100.0)
         rec = WasmMakie.RecordingCtx(; canvas_w = fig.width, canvas_h = fig.height)
         WasmMakie.render!(fig, rec)
         @assert length(rec.commands) > 50

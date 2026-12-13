@@ -14,7 +14,7 @@ const SPEC = DemoSpec(
     540,
     CameraSpec(230.0, 22.5, 100.0),
     ControlSpec[
-        slider_spec("dedt_nv", "Ramp dE/dt", 0.02, 0.50, 0.02, 0.10; unit = "nV/(m·s)", decimals = 2),
+        slider_spec("dedt_nv", "Ramp dE/dt", 0.02, 0.5, 0.02, 0.1; unit = "nV/(m·s)", decimals = 2),
         slider_spec("bz_nt", "Magnetic Field Bz", 5.0, 25.0, 0.5, 10.0; unit = "nT", decimals = 1),
         slider_spec("vy0", "Initial vy", 0.0, 2.0, 0.05, 1.0; unit = "m/s", decimals = 2),
         slider_spec("t_end", "Trace Time", 20.0, 120.0, 5.0, 100.0; unit = "s"),
@@ -43,11 +43,11 @@ struct PolarizationResult
 end
 
 function _trace_polarization(
-    dedt_nv::Float64,
-    bz_nt::Float64,
-    vy0::Float64,
-    t_end::Float64,
-)::PolarizationResult
+        dedt_nv::Float64,
+        bz_nt::Float64,
+        vy0::Float64,
+        t_end::Float64,
+    )::PolarizationResult
     rate = dedt_nv * 1.0e-9
     bz = bz_nt * 1.0e-9
     efield = dynamic_field(LinearRampE(rate))
@@ -82,14 +82,14 @@ function _trace_polarization(
 end
 
 function build_figure(
-    dedt_nv::Float64,
-    bz_nt::Float64,
-    vy0::Float64,
-    t_end::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::WasmMakie.Figure
+        dedt_nv::Float64,
+        bz_nt::Float64,
+        vy0::Float64,
+        t_end::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::WasmMakie.Figure
     res = _trace_polarization(dedt_nv, bz_nt, vy0, t_end)
     orb = res.orb
 
@@ -145,25 +145,25 @@ function build_figure(
 end
 
 function render_polarization_drift(
-    dedt_nv::Float64,
-    bz_nt::Float64,
-    vy0::Float64,
-    t_end::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::Nothing
+        dedt_nv::Float64,
+        bz_nt::Float64,
+        vy0::Float64,
+        t_end::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::Nothing
     fig = build_figure(dedt_nv, bz_nt, vy0, t_end, az_deg, el_deg, zoom_pct)
     WasmMakie.render!(fig, WasmMakie.WasmCtx())
     return nothing
 end
 
 function verify_native()
-    res = _trace_polarization(0.10, 10.0, 1.0, 100.0)
+    res = _trace_polarization(0.1, 10.0, 1.0, 100.0)
     @assert all(isfinite, res.xgc) && all(isfinite, res.orb.xs)
     @assert res.xgc[end] > res.xgc[1] && res.ygc[end] > res.ygc[1]
 
-    fig = build_figure(0.10, 10.0, 1.0, 100.0, 230.0, 22.5, 100.0)
+    fig = build_figure(0.1, 10.0, 1.0, 100.0, 230.0, 22.5, 100.0)
     rec = WasmMakie.RecordingCtx(; canvas_w = fig.width, canvas_h = fig.height)
     WasmMakie.render!(fig, rec)
     @assert length(rec.commands) > 50

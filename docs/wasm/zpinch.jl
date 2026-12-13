@@ -16,7 +16,7 @@ const SPEC = DemoSpec(
     CameraSpec(225.0, 22.5, 100.0),
     ControlSpec[
         slider_spec("i_ma", "Pinch Current I", 0.2, 2.0, 0.1, 1.0; unit = "MA", decimals = 2),
-        slider_spec("a_wire", "Wire Radius a", 0.05, 0.20, 0.01, 0.10; unit = "m", decimals = 2),
+        slider_spec("a_wire", "Wire Radius a", 0.05, 0.2, 0.01, 0.1; unit = "m", decimals = 2),
         slider_spec("vy_in", "Inner vy", 0.5, 5.0, 0.25, 2.0; unit = "10⁵ m/s", decimals = 2),
         slider_spec("vy_out", "Outer vy", 2.0, 15.0, 0.5, 10.0; unit = "10⁵ m/s", decimals = 1),
         slider_spec("t_us", "Trace Time", 2.0, 20.0, 1.0, 10.0; unit = "μs"),
@@ -39,12 +39,12 @@ struct ZPinchResult
 end
 
 function _trace_zpinch(
-    i_ma::Float64,
-    a_wire::Float64,
-    vy_in::Float64,
-    vy_out::Float64,
-    t_us::Float64,
-)::ZPinchResult
+        i_ma::Float64,
+        a_wire::Float64,
+        vy_in::Float64,
+        vy_out::Float64,
+        t_us::Float64,
+    )::ZPinchResult
     bfunc = ZPinchB(i_ma * 1.0e6, a_wire)
     bfield = static_field(bfunc)
     p = TestParticle.prepare(; B = bfield, species = TestParticle.Proton)
@@ -93,15 +93,15 @@ function _add_wire_cylinder!(ax::WasmMakie.Axis3, a_wire::Float64, z_min::Float6
 end
 
 function build_figure(
-    i_ma::Float64,
-    a_wire::Float64,
-    vy_in::Float64,
-    vy_out::Float64,
-    t_us::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::WasmMakie.Figure
+        i_ma::Float64,
+        a_wire::Float64,
+        vy_in::Float64,
+        vy_out::Float64,
+        t_us::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::WasmMakie.Figure
     res = _trace_zpinch(i_ma, a_wire, vy_in, vy_out, t_us)
     z_min = min(minimum(res.orb_in.zs), minimum(res.orb_out.zs))
     z_max = max(maximum(res.orb_in.zs), maximum(res.orb_out.zs))
@@ -132,27 +132,27 @@ function build_figure(
 end
 
 function render_zpinch(
-    i_ma::Float64,
-    a_wire::Float64,
-    vy_in::Float64,
-    vy_out::Float64,
-    t_us::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::Nothing
+        i_ma::Float64,
+        a_wire::Float64,
+        vy_in::Float64,
+        vy_out::Float64,
+        t_us::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::Nothing
     fig = build_figure(i_ma, a_wire, vy_in, vy_out, t_us, az_deg, el_deg, zoom_pct)
     WasmMakie.render!(fig, WasmMakie.WasmCtx())
     return nothing
 end
 
 function verify_native()
-    res = _trace_zpinch(1.0, 0.10, 2.0, 10.0, 10.0)
+    res = _trace_zpinch(1.0, 0.1, 2.0, 10.0, 10.0)
     @assert res.orb_in.rel_energy_err < 1.0e-9 "Inner err $(res.orb_in.rel_energy_err)"
     @assert res.orb_out.rel_energy_err < 1.0e-9 "Outer err $(res.orb_out.rel_energy_err)"
     @assert all(isfinite, res.orb_in.xs) && all(isfinite, res.orb_out.xs)
 
-    fig = build_figure(1.0, 0.10, 2.0, 10.0, 10.0, 225.0, 22.5, 100.0)
+    fig = build_figure(1.0, 0.1, 2.0, 10.0, 10.0, 225.0, 22.5, 100.0)
     rec = WasmMakie.RecordingCtx(; canvas_w = fig.width, canvas_h = fig.height)
     WasmMakie.render!(fig, rec)
     @assert length(rec.commands) > 50

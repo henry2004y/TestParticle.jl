@@ -42,11 +42,11 @@ struct ExBResult
 end
 
 function _trace_exb(
-    ex_nv::Float64,
-    bz_nt::Float64,
-    vy0::Float64,
-    t_end::Float64,
-)::ExBResult
+        ex_nv::Float64,
+        bz_nt::Float64,
+        vy0::Float64,
+        t_end::Float64,
+    )::ExBResult
     e0 = SA[ex_nv * 1.0e-9, 0.0, 0.0]
     b0 = SA[0.0, 0.0, bz_nt * 1.0e-9]
     efield = static_field(_ -> e0)
@@ -86,14 +86,14 @@ function _trace_exb(
 end
 
 function build_figure(
-    ex_nv::Float64,
-    bz_nt::Float64,
-    vy0::Float64,
-    t_end::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::WasmMakie.Figure
+        ex_nv::Float64,
+        bz_nt::Float64,
+        vy0::Float64,
+        t_end::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::WasmMakie.Figure
     res = _trace_exb(ex_nv, bz_nt, vy0, t_end)
     orb = res.orb
     xgc = res.xgc
@@ -179,14 +179,14 @@ function build_figure(
 end
 
 function render_exb_drift(
-    ex_nv::Float64,
-    bz_nt::Float64,
-    vy0::Float64,
-    t_end::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::Nothing
+        ex_nv::Float64,
+        bz_nt::Float64,
+        vy0::Float64,
+        t_end::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::Nothing
     fig = build_figure(ex_nv, bz_nt, vy0, t_end, az_deg, el_deg, zoom_pct)
     WasmMakie.render!(fig, WasmMakie.WasmCtx())
     return nothing

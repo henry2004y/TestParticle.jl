@@ -35,11 +35,11 @@ struct GravityResult
 end
 
 function _trace_gravity(
-    g_acc::Float64,
-    by_nt::Float64,
-    vx0::Float64,
-    t_end::Float64,
-)::GravityResult
+        g_acc::Float64,
+        by_nt::Float64,
+        vx0::Float64,
+        t_end::Float64,
+    )::GravityResult
     by = by_nt * 1.0e-9
     bfield = static_field(ConstVecForce(SA[0.0, by, 0.0]))
     ffield = static_field(ConstVecForce(SA[0.0, 0.0, -TestParticle.Proton.m * g_acc]))
@@ -70,14 +70,14 @@ function _trace_gravity(
 end
 
 function build_figure(
-    g_acc::Float64,
-    by_nt::Float64,
-    vx0::Float64,
-    t_end::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::WasmMakie.Figure
+        g_acc::Float64,
+        by_nt::Float64,
+        vx0::Float64,
+        t_end::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::WasmMakie.Figure
     res = _trace_gravity(g_acc, by_nt, vx0, t_end)
     orb = res.orb
 
@@ -126,14 +126,14 @@ function build_figure(
 end
 
 function render_gravity_drift(
-    g_acc::Float64,
-    by_nt::Float64,
-    vx0::Float64,
-    t_end::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::Nothing
+        g_acc::Float64,
+        by_nt::Float64,
+        vx0::Float64,
+        t_end::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::Nothing
     fig = build_figure(g_acc, by_nt, vx0, t_end, az_deg, el_deg, zoom_pct)
     WasmMakie.render!(fig, WasmMakie.WasmCtx())
     return nothing

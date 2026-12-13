@@ -62,13 +62,13 @@ struct XLineResult
 end
 
 function _trace_xline(
-    is_e::Bool,
-    ek0_kev::Float64,
-    er_mv::Float64,
-    bn_nt::Float64,
-    l_re::Float64,
-    t_end::Float64,
-)::XLineResult
+        is_e::Bool,
+        ek0_kev::Float64,
+        er_mv::Float64,
+        bn_nt::Float64,
+        l_re::Float64,
+        t_end::Float64,
+    )::XLineResult
     l_m = l_re * TestParticle.Rₑ
     b_func = XLineBField(B0_TESLA, bn_nt * 1.0e-9, l_m)
     bfield = static_field(b_func)
@@ -132,16 +132,16 @@ function _add_xline_separatrix!(ax::WasmMakie.Axis3, bn_nt::Float64, l_re::Float
 end
 
 function build_figure(
-    species_e::Float64,
-    ek_kev::Float64,
-    er_mv::Float64,
-    bn_nt::Float64,
-    l_re::Float64,
-    t_end::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::WasmMakie.Figure
+        species_e::Float64,
+        ek_kev::Float64,
+        er_mv::Float64,
+        bn_nt::Float64,
+        l_re::Float64,
+        t_end::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::WasmMakie.Figure
     is_e = species_e > 0.5
     res = _trace_xline(is_e, ek_kev, er_mv, bn_nt, l_re, t_end)
     label_str = is_e ? "Electron Trajectory" : "Proton Trajectory"
@@ -189,16 +189,16 @@ function build_figure(
 end
 
 function render_x_line(
-    species_e::Float64,
-    ek_kev::Float64,
-    er_mv::Float64,
-    bn_nt::Float64,
-    l_re::Float64,
-    t_end::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::Nothing
+        species_e::Float64,
+        ek_kev::Float64,
+        er_mv::Float64,
+        bn_nt::Float64,
+        l_re::Float64,
+        t_end::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::Nothing
     fig = build_figure(species_e, ek_kev, er_mv, bn_nt, l_re, t_end, az_deg, el_deg, zoom_pct)
     WasmMakie.render!(fig, WasmMakie.WasmCtx())
     return nothing

@@ -80,11 +80,11 @@ struct MirrorResult
 end
 
 function _trace_mirror(
-    pitch_deg::Float64,
-    v_pct_c::Float64,
-    in_cur::Float64,
-    tend_us::Float64,
-)::MirrorResult
+        pitch_deg::Float64,
+        v_pct_c::Float64,
+        in_cur::Float64,
+        tend_us::Float64,
+    )::MirrorResult
     mfield = MirrorField(in_cur)
     bfield = static_field(mfield)
     p = TestParticle.prepare(; B = bfield, species = TestParticle.Electron)
@@ -138,16 +138,16 @@ function _trace_mirror(
 end
 
 function build_figure(
-    pitch_deg::Float64,
-    v_pct_c::Float64,
-    in_cur::Float64,
-    tend_us::Float64,
-    show_full::Float64,
-    show_gc::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::WasmMakie.Figure
+        pitch_deg::Float64,
+        v_pct_c::Float64,
+        in_cur::Float64,
+        tend_us::Float64,
+        show_full::Float64,
+        show_gc::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::WasmMakie.Figure
     res = _trace_mirror(pitch_deg, v_pct_c, in_cur, tend_us)
     orb = res.orb
     gc = res.gc
@@ -198,16 +198,16 @@ function build_figure(
 end
 
 function render_magnetic_mirror(
-    pitch_deg::Float64,
-    v_pct_c::Float64,
-    in_cur::Float64,
-    tend_us::Float64,
-    show_full::Float64,
-    show_gc::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::Nothing
+        pitch_deg::Float64,
+        v_pct_c::Float64,
+        in_cur::Float64,
+        tend_us::Float64,
+        show_full::Float64,
+        show_gc::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::Nothing
     fig = build_figure(
         pitch_deg, v_pct_c, in_cur, tend_us, show_full, show_gc, az_deg, el_deg, zoom_pct
     )

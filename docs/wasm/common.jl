@@ -32,15 +32,15 @@ struct ControlSpec
 end
 
 function slider_spec(
-    id::String,
-    label::String,
-    min::Real,
-    max::Real,
-    step::Real,
-    default::Real;
-    unit::String = "",
-    decimals::Int = 0,
-)::ControlSpec
+        id::String,
+        label::String,
+        min::Real,
+        max::Real,
+        step::Real,
+        default::Real;
+        unit::String = "",
+        decimals::Int = 0,
+    )::ControlSpec
     return ControlSpec(
         id,
         "slider",
@@ -56,11 +56,11 @@ function slider_spec(
 end
 
 function toggle_spec(
-    id::String,
-    label::String,
-    default::Bool;
-    group::String = "",
-)::ControlSpec
+        id::String,
+        label::String,
+        default::Bool;
+        group::String = "",
+    )::ControlSpec
     return ControlSpec(
         id,
         "toggle",
@@ -191,8 +191,8 @@ struct BorisSamples
 end
 
 @inline function _solve_boris_wasm(
-    prob, alg, dt::Float64, stride::Int64, stop_fn::F,
-) where {F}
+        prob, alg, dt::Float64, stride::Int64, stop_fn::F,
+    ) where {F}
     if stop_fn === _never_stop
         return stride > Int64(1) ?
             solve(prob, alg; dt, saveat = Float64(stride) * abs(dt)) :
@@ -205,17 +205,17 @@ end
 end
 
 function boris_trace_samples(
-    r0::SVector{3, Float64},
-    v0::SVector{3, Float64},
-    p,
-    t_end::Float64,
-    dt_raw::Float64;
-    alg::BorisPushers.AbstractBoris = BorisPushers.MultistepBoris6(; n = 4),
-    min_nt::Int64 = Int64(200),
-    max_nt::Int64 = Int64(25_000),
-    max_pts::Int64 = Int64(1500),
-    stop_fn::F = _never_stop,
-)::BorisSamples where {F}
+        r0::SVector{3, Float64},
+        v0::SVector{3, Float64},
+        p,
+        t_end::Float64,
+        dt_raw::Float64;
+        alg::BorisPushers.AbstractBoris = BorisPushers.MultistepBoris6(; n = 4),
+        min_nt::Int64 = Int64(200),
+        max_nt::Int64 = Int64(25_000),
+        max_pts::Int64 = Int64(1500),
+        stop_fn::F = _never_stop,
+    )::BorisSamples where {F}
     nt = clamp(round(Int64, abs(t_end) / dt_raw), min_nt, max_nt)
     dt = t_end / Float64(nt)
     stride = max(Int64(1), cld(nt, max_pts - Int64(1)))
@@ -273,15 +273,15 @@ end
 end
 
 function rk4_gc_trace_samples(
-    u0::SVector{6, Float64},
-    p,
-    t_end::Float64,
-    dt_target::Float64;
-    min_nt::Int64 = Int64(200),
-    max_nt::Int64 = Int64(2000),
-    max_pts::Int64 = Int64(1000),
-    stop_fn::F = _never_stop,
-)::GCSamples where {F}
+        u0::SVector{6, Float64},
+        p,
+        t_end::Float64,
+        dt_target::Float64;
+        min_nt::Int64 = Int64(200),
+        max_nt::Int64 = Int64(2000),
+        max_pts::Int64 = Int64(1000),
+        stop_fn::F = _never_stop,
+    )::GCSamples where {F}
     y = TestParticle.full_to_gc(u0, p)
 
     nt = clamp(round(Int64, abs(t_end) / dt_target), min_nt, max_nt)
@@ -350,16 +350,16 @@ end
 function _wrap_es_module(glue::String)::String
     return glue * """
 
-export {
-  canvas2d_imports,
-  canvas2d_setup_hidpi,
-  canvas2d_create_back_buffer,
-  canvas2d_present_frame,
-  canvas2d_frame_presenter,
-  canvas2d_fonts_ready,
-  canvas2d_load_fonts,
-};
-"""
+        export {
+          canvas2d_imports,
+          canvas2d_setup_hidpi,
+          canvas2d_create_back_buffer,
+          canvas2d_present_frame,
+          canvas2d_frame_presenter,
+          canvas2d_fonts_ready,
+          canvas2d_load_fonts,
+        };
+        """
 end
 
 function _files_sha256(paths::Vector{String}; extra::String = "")::String
@@ -395,14 +395,14 @@ function write_shared_assets(out_dir::AbstractString; force::Bool = false)::Noth
 end
 
 function build_demo!(
-    spec::DemoSpec,
-    @nospecialize(render_fn),
-    argtypes::Tuple,
-    @nospecialize(verify_fn),
-    out_dir::AbstractString;
-    source_files::Vector{String},
-    force::Bool = false,
-)::String
+        spec::DemoSpec,
+        @nospecialize(render_fn),
+        argtypes::Tuple,
+        @nospecialize(verify_fn),
+        out_dir::AbstractString;
+        source_files::Vector{String},
+        force::Bool = false,
+    )::String
     mkpath(out_dir)
     wasm_path = joinpath(out_dir, "$(spec.name).wasm")
     meta_path = joinpath(out_dir, "$(spec.name).meta.json")

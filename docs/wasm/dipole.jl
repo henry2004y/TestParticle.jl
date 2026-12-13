@@ -97,7 +97,7 @@ function _add_dipole_fieldlines!(ax::WasmMakie.Axis3, l_shell::Float64)
             fz[il] = r * sl
             il += Int64(1)
         end
-        WasmMakie.lines!(ax, fx, fy, fz; color = (:tomato, 0.30), linewidth = 0.9)
+        WasmMakie.lines!(ax, fx, fy, fz; color = (:tomato, 0.3), linewidth = 0.9)
         ip += Int64(1)
     end
     return nothing
@@ -114,16 +114,16 @@ end
 end
 
 function build_figure(
-    ek_mev::Float64,
-    pitch_deg::Float64,
-    l_shell::Float64,
-    t_end::Float64,
-    show_full::Float64,
-    show_gc::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::WasmMakie.Figure
+        ek_mev::Float64,
+        pitch_deg::Float64,
+        l_shell::Float64,
+        t_end::Float64,
+        show_full::Float64,
+        show_gc::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::WasmMakie.Figure
     p, r0, v0 = _initial_problem(ek_mev, pitch_deg, l_shell)
     b_eq = norm(dipole_B(r0))
     t_gyro = 2.0 * Float64(pi) / (abs(p.q2m) * b_eq)
@@ -217,16 +217,16 @@ function build_figure(
 end
 
 function render_dipole(
-    ek_mev::Float64,
-    pitch_deg::Float64,
-    l_shell::Float64,
-    t_end::Float64,
-    show_full::Float64,
-    show_gc::Float64,
-    az_deg::Float64,
-    el_deg::Float64,
-    zoom_pct::Float64,
-)::Nothing
+        ek_mev::Float64,
+        pitch_deg::Float64,
+        l_shell::Float64,
+        t_end::Float64,
+        show_full::Float64,
+        show_gc::Float64,
+        az_deg::Float64,
+        el_deg::Float64,
+        zoom_pct::Float64,
+    )::Nothing
     fig = build_figure(
         ek_mev, pitch_deg, l_shell, t_end, show_full, show_gc, az_deg, el_deg, zoom_pct
     )
