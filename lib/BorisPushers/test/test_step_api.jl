@@ -40,6 +40,25 @@ function integrate(alg, p, t0, dt, nsteps)
     return v_sum
 end
 
+function _max_step_rel_err(sol, u0, t0, dt, param, alg)
+    r = SA[u0[1], u0[2], u0[3]]
+    v = SA[u0[4], u0[5], u0[6]]
+    t = t0
+    v_half = update_velocity_half(v, r, dt, t, param, alg)
+    max_rel_err = 0.0
+    for n in 1:(length(sol.t) - 1)
+        r, v_half = advance_boris(v_half, r, dt, t, param, alg)
+        t += dt
+        v_node = update_velocity_node(v_half, r, dt, t, param, alg)
+        u_step = vcat(r, v_node)
+        u_ref = sol.u[n + 1]
+        scale = max(norm(u_step), norm(u_ref))
+        rel_err = iszero(scale) ? norm(u_step - u_ref) : norm(u_step - u_ref) / scale
+        max_rel_err = max(max_rel_err, rel_err)
+    end
+    return max_rel_err
+end
+
 @testset "Step API" begin
     @testset "the step functions reproduce the solve loop" begin
         # Driving the step functions by hand has to walk the same trajectory the
@@ -49,18 +68,7 @@ end
 
             for alg in (Boris(), MultistepBoris2(n = 2), MultistepBoris4(n = 2))
                 sol = solve(ODEProblem((u, p, t) -> nothing, u0, tspan, param), alg; dt)
-
-                r = SA[u0[1], u0[2], u0[3]]
-                v = SA[u0[4], u0[5], u0[6]]
-                t = tspan[1]
-                v_half = update_velocity_half(v, r, dt, t, param, alg)
-
-                for n in 1:(length(sol.t) - 1)
-                    r, v_half = advance_boris(v_half, r, dt, t, param, alg)
-                    t += dt
-                    v_node = update_velocity_node(v_half, r, dt, t, param, alg)
-                    @test vcat(r, v_node) ≈ sol.u[n + 1] rtol = 1.0e-10
-                end
+                @test _max_step_rel_err(sol, u0, tspan[1], dt, param, alg) <= 1.0e-10
             end
         end
     end
@@ -181,18 +189,7 @@ end
                 Vay(), HigueraCary(),
             )
             sol = solve(ODEProblem((u, p, t) -> nothing, u0_rel, tspan, param_rel), alg; dt)
-
-            r = SA[u0_rel[1], u0_rel[2], u0_rel[3]]
-            v = SA[u0_rel[4], u0_rel[5], u0_rel[6]]
-            t = tspan[1]
-            v_half = update_velocity_half(v, r, dt, t, param_rel, alg)
-
-            for n in 1:(length(sol.t) - 1)
-                r, v_half = advance_boris(v_half, r, dt, t, param_rel, alg)
-                t += dt
-                v_node = update_velocity_node(v_half, r, dt, t, param_rel, alg)
-                @test vcat(r, v_node) ≈ sol.u[n + 1] rtol = 1.0e-10
-            end
+            @test _max_step_rel_err(sol, u0_rel, tspan[1], dt, param_rel, alg) <= 1.0e-10
         end
 
         for alg in (Boris(), MultistepBoris6(; n = 3), Vay(), HigueraCary())

@@ -9,6 +9,7 @@ end
 using Test
 using TestParticle
 using TestParticle: ZeroField
+import TestParticle.ForwardDiff
 import TestParticle as TP
 using BorisPushers
 using StaticArrays
@@ -660,6 +661,89 @@ end
         )
         u_expected = SA[10.0 * vd, 0.0, 0.0, γd * vd, 0.0, 0.0]
         @test all(s -> s.u[end] ≈ u_expected, sols_threads.u)
+    end
+
+    @testset "Direct solve fast path integration" begin
+        let r0 = SA[1.0, 0.0, 0.0], v0 = SA[0.0, 1.0, 0.1]
+            u0 = vcat(r0, v0)
+            tspan = (0.0, 10.0)
+            bfield = TP.Field{false}(x -> SA[0.0, 0.0, 1.0e-8 * (1.0 + 0.05 * x[1])])
+            efield = TP.Field{false}(x -> SA[1.0e-9, 0.0, 0.0])
+            ffield = TP.Field{false}(x -> SA[0.0, 0.0, -Proton.m * 9.8])
+            param = prepare(; E = efield, B = bfield, F = ffield, species = Proton)
+            prob = TraceProblem(u0, tspan, param)
+
+            alg_fx = MultistepBoris6(; n = 4)
+            dt = 0.05
+            noop_cb = DiscreteCallback((u, t, integrator) -> false, integrator -> nothing)
+            sol_direct = @inferred solve(
+                prob, alg_fx; dt, saveat = 0.5, isoutside = (u, p, t) -> u[1] > 1.0e4
+            )
+            sol_cb = solve(
+                prob, alg_fx; dt, saveat = 0.5, callback = noop_cb
+            )
+            @test sol_direct.t ≈ sol_cb.t atol = 1.0e-13
+            @test sol_direct.u ≈ sol_cb.u rtol = 1.0e-12
+
+            alg_adp = AdaptiveMultistepBoris{6}(; n = 4, safety = 0.05)
+            sol_adp = @inferred solve(
+                prob, alg_adp; dtmax = 0.2, saveat = 0.5,
+                isoutside = (u, p, t) -> u[1] > 1.0e4
+            )
+            @test sol_adp.retcode == TP.ReturnCode.Success
+            @test sol_adp.u[end] ≈ sol_cb.u[end] rtol = 1.0e-4
+
+            # ExitFate propagation on direct termination
+            fate = Ref(TP.FATE_ACTIVE)
+            sol_term = solve(
+                prob, alg_fx; dt, isoutside = (u, p, t) -> t > 2.0, fate
+            )
+            @test sol_term.retcode == TP.ReturnCode.Terminated
+            @test fate[] == TP.FATE_OUTSIDE
+
+            # Magnetic-null dtmax starting where B = 0
+            p_null = prepare(; B = TP.Field{false}(x -> SA[0.0, 0.0, 1.0e-8 * x[1]]))
+            prob_null = TraceProblem(
+                SA[0.0, 0.0, 0.0, 0.5, 0.0, 0.0], (0.0, 2.0), p_null
+            )
+            sol_null = solve(prob_null, alg_adp; dtmax = 0.1)
+            @test sol_null.retcode == TP.ReturnCode.Success
+            @test maximum(diff(sol_null.t)) <= 0.1 + 1.0e-12
+
+            # Adaptive algorithm run with adaptive = false uses gyroperiod initial dt
+            sol_fixed_adp = solve(prob, alg_adp; adaptive = false)
+            dts_fixed = diff(sol_fixed_adp.t)
+            @test sol_fixed_adp.retcode == TP.ReturnCode.Success
+            @test all(
+                d -> isapprox(d, dts_fixed[1]; rtol = 1.0e-10), dts_fixed[1:(end - 1)]
+            )
+            @test sol_fixed_adp.u[end] ≈ sol_cb.u[end] rtol = 1.0e-4
+
+            # ForwardDiff wrt tspan endpoints preserves derivatives in adaptive mode
+            let p_par = prepare(; B = TP.Field{false}(x -> SA[0.0, 0.0, 1.0e-8])),
+                    vz = 2.5,
+                    u0_par = SA[0.0, 0.0, 0.0, 0.0, 0.0, vz],
+                    alg_fd = AdaptiveBoris(; safety = 0.1)
+                end_z(t1) = solve(
+                    TraceProblem(u0_par, (0.0, t1), p_par), alg_fd
+                ).u[end][3]
+                @test ForwardDiff.derivative(end_z, 2.0) ≈ vz rtol = 1.0e-12
+                dt_step0 = 0.2π / (abs(p_par.q2m) * 1.0e-8)
+                @test ForwardDiff.derivative(end_z, 3 * dt_step0) ≈ vz rtol = 1.0e-12
+
+                start_z(t0) = solve(
+                    TraceProblem(u0_par, (t0, 2.0), p_par), alg_fd
+                ).u[end][3]
+                @test ForwardDiff.derivative(start_z, 0.0) ≈ -vz rtol = 1.0e-12
+            end
+
+            # Direct fast path must dead-code-eliminate fallback OrdinaryDiffEqCore calls
+            call_direct(h) = solve(prob, alg_fx; dt = h)
+            ci, _ = only(Base.code_typed(call_direct, (Float64,); optimize = true))
+            src = sprint(show, ci)
+            @test !occursin("_fallback_solve_boris", src)
+            @test !occursin("OrdinaryDiffEqCore", src)
+        end
     end
 end
 
