@@ -41,7 +41,7 @@
 import DisplayAs #hide
 using TestParticle
 using TestParticle: ClampExtrap
-using OrdinaryDiffEq
+using BorisPushers
 using LinearAlgebra
 using StaticArrays: SVector
 using CairoMakie
@@ -113,9 +113,10 @@ const x₀ = -6000.0e3
 const v₀ = [0.0, -545.0e3, 0.0]
 const t_max = 45.0
 
+alg = AdaptiveMultistepBoris{6}(; n = 4, safety = 0.02)
 u0 = [x₀, 0.0, 0.0, v₀...]
-prob = ODEProblem(trace!, u0, (0.0, t_max), param)
-sol = solve(prob, Vern9(); saveat = 0.05);
+prob = TraceProblem(u0, (0.0, t_max), param)
+sol = solve(prob, alg; saveat = 0.05);
 
 # Comparison case: injected *with the ExB-drift velocity E×B/B² as the only initial speed*, and
 # launched deep upstream (x₀ = -4L) where the cross-shock potential's normal field E_x ≈ 0, so
@@ -130,7 +131,7 @@ sol = solve(prob, Vern9(); saveat = 0.05);
 # carry into the shock at all.
 v_ExB = drift_velocity(x₀, Em, Bm)          # E×B/B² at injection (includes the ramp's E_x)
 u0_exb = [x₀, 0.0, 0.0, v_ExB...]
-sol_exb = solve(ODEProblem(trace!, u0_exb, (0.0, t_max), param), Vern9(); saveat = 0.05)
+sol_exb = solve(TraceProblem(u0_exb, (0.0, t_max), param), alg; saveat = 0.05)
 
 X_exb = [u[1] for u in sol_exb.u]
 Y_exb = [u[2] for u in sol_exb.u]

@@ -5,7 +5,7 @@
 # A excellent introduction video to Tokamak can be found [here](https://www.youtube.com/watch?v=0JqBfYwQcqg) in Mandarin.
 
 import DisplayAs #hide
-using TestParticle, OrdinaryDiffEq, StaticArrays
+using TestParticle, BorisPushers, StaticArrays
 import TestParticle as TP
 import Magnetostatics as MS
 using Statistics: mean
@@ -39,15 +39,12 @@ stateinit = [r₀..., v₀...]
 param = prepare(; B = getB, species = Proton)
 tspan = (0.0, 1.0e-6)
 
-prob = ODEProblem(trace!, stateinit, tspan, param)
+prob = TraceProblem(stateinit, tspan, param)
 
 @printf "Speed = %6.4f %s\n" √(v₀[1]^2 + v₀[2]^2 + v₀[3]^2) / c * 100 "% speed of light"
 @printf "Energy = %6.4f MeV\n" (1 / √(1 - (v₀[1] / c)^2 - (v₀[2] / c)^2 - (v₀[3] / c)^2) - 1) * m * c^2 / abs(q) / 1.0e6
 
-## Default Tsit5() alone does not work in this case! You need to set a maximum
-## timestep to maintain stability, or choose a different algorithm as well.
-## The sample figure in the gallery is generated with AB3() and dt=2e-11.
-sol = solve(prob, Vern9(); dt = 2.0e-11)
+sol = solve(prob, MultistepBoris6(; n = 4); dt = 2.0e-11, saveat = 2.0e-10)
 
 ### Visualization
 

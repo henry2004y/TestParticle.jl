@@ -4,7 +4,7 @@
 # the 1D Harris current sheet defined by a reference strength and width.
 # A Wiki reference can be found [here](https://en.wikipedia.org/wiki/Current_sheet).
 
-using TestParticle, OrdinaryDiffEq, StaticArrays
+using TestParticle, BorisPushers, StaticArrays
 import TestParticle as TP
 import Magnetostatics as MS
 using TestParticle: Rₑ
@@ -39,9 +39,9 @@ end
 param = prepare(; B = getB)
 tspan = (0.0, -400.0)
 
-prob = ODEProblem(trace!, stateinit, tspan, param)
+prob = TraceProblem(stateinit, tspan, param)
 
-sol = solve(prob, Vern9())
+sol = solve(prob, AdaptiveMultistepBoris{6}(; n = 4, safety = 0.05); dtmax = 0.5)
 
 ### Visualization
 

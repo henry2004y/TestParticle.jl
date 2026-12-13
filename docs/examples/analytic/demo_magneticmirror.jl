@@ -10,7 +10,7 @@
 # This example is based on `demo_magneticbottle.jl`.
 
 import DisplayAs #hide
-using TestParticle, OrdinaryDiffEq, OrdinaryDiffEqAdamsBashforthMoulton, StaticArrays
+using TestParticle, BorisPushers, OrdinaryDiffEq, StaticArrays
 import TestParticle as TP
 import Magnetostatics as MS
 using LinearAlgebra: normalize, norm, ⋅
@@ -66,11 +66,11 @@ stateinit = [r₀..., v₀...]
 param = prepare(; B = getB, species = Electron)
 tspan = (0.0, 5.0e-5)
 
-prob = ODEProblem(trace!, stateinit, tspan, param)
+prob = TraceProblem(stateinit, tspan, param)
 
-## Default Tsit5() and many solvers does not work in this case!
-## AB4() has better performance in maintaining magnetic moment conservation compared to AB3().
-sol_non = solve(prob, AB4(); dt = 3.0e-9)
+## Default Runge-Kutta solvers struggle with magnetic moment conservation over long spans;
+## MultistepBoris6 preserves magnetic moment and energy well with a fixed step.
+sol_non = solve(prob, MultistepBoris6(; n = 4); dt = 3.0e-9)
 
 ## GC Tracing
 prob_gc = ODEProblem(trace_gc!, TP.full_to_gc(stateinit, param), tspan, param)
@@ -135,32 +135,32 @@ println("Loss cone angle: ", rad2deg(loss_cone_angle), "°")
 n_particles = 100
 pitch_angles = range(0, π, length = n_particles)
 v_mag = norm(v₀)
-ensemble_prob = EnsembleProblem(
-    prob, prob_func = (prob, ctx) -> begin
+prob_ensemble = TraceProblem(
+    zeros(6), tspan, param;
+    prob_func = (prob, ctx) -> begin
         α = pitch_angles[ctx.sim_id]
         ## Velocity components: v_z = v cos(α), v_perp = v sin(α)
         ## We put v_perp in x-direction for simplicity
         vz = v_mag * cos(α)
         vx = v_mag * sin(α)
         vy = 0.0
-        remake(prob, u0 = [r₀..., vx, vy, vz])
-    end
+        remake(prob; u0 = [r₀..., vx, vy, vz])
+    end,
 )
 
-## Trace particles
-## We use a callback to stop tracing those particles that go out of the mirror structure.
-callback = TP.TerminateOutside((u, p, t) -> abs(u[3]) > distance / 2)
+## Trace particles, stopping those that leave the mirror domain
+isoutside(u, p, t) = abs(u[3]) > distance / 2
 
 sim = solve(
-    ensemble_prob, Vern9(), EnsembleThreads(); trajectories = n_particles,
-    dt = 3.0e-9, callback
+    prob_ensemble, MultistepBoris6(; n = 4), EnsembleThreads();
+    trajectories = n_particles, dt = 3.0e-9, isoutside,
+    save_everystep = false, save_start = false,
 );
 
 # Check which particles are trapped
-# A particle is considered trapped if it remains within the mirror (abs(z) < distance/2)
-# Since we stop tracing when they leave, we can check the final position.
-# `TerminateOutside` with `DiscreteCallback` accepts the step that goes out, so the final point will be outside.
-# So we need to check if the simulation finished the full time span or was terminated early.
+# A particle is considered trapped if it remains within the mirror (abs(z) < distance/2).
+# Using `isoutside` rolls back any boundary-crossing step and terminates early,
+# so escaped particles finish with `t[end] < tspan[2]`.
 
 ## A robust check here is: if t < tspan[2], it was stopped early (or failed).
 is_trapped = map(sim.u) do sol

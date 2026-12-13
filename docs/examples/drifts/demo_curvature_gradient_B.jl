@@ -27,7 +27,7 @@
 # [Curvature/Grad-B Drift](https://henry2004y.github.io/KeyNotes/contents/single.html#b-b-grad-b-drift),
 # and *Fundamentals of Plasma Physics* by Paul Bellan.
 
-using TestParticle, OrdinaryDiffEq, StaticArrays
+using TestParticle, BorisPushers, OrdinaryDiffEq, StaticArrays
 using TestParticle: get_gc
 using LinearAlgebra: ×, ⋅, normalize, norm
 using CairoMakie
@@ -103,8 +103,8 @@ stateinit_curv = let x0 = [1.0, 0.0, 0.0], v0 = [0.0, 1.0, 0.1]
 end
 tspan_curv = (0, 40)
 param_curv = prepare(; B = curved_B, species = Proton)
-prob_curv = ODEProblem(trace!, stateinit_curv, tspan_curv, param_curv)
-sol_curv = solve(prob_curv, Vern9())
+prob_curv = TraceProblem(stateinit_curv, tspan_curv, param_curv)
+sol_curv = solve(prob_curv, MultistepBoris6(; n = 4); dt = 0.05)
 gc_curv = xu -> get_gc(xu, param_curv)
 gc_x0_curv = gc_curv(stateinit_curv) |> Vector
 prob_gc_curv = ODEProblem(
@@ -142,8 +142,8 @@ stateinit_grad = let x0 = [1.0, 0, 0], v0 = [0.0, 1.0, 0.1]
 end
 tspan_grad = (0, 20)
 param_grad = prepare(; E = uniform_E, B = grad_B, species = Proton)
-prob_grad = ODEProblem(trace!, stateinit_grad, tspan_grad, param_grad)
-sol_grad = solve(prob_grad, Vern9())
+prob_grad = TraceProblem(stateinit_grad, tspan_grad, param_grad)
+sol_grad = solve(prob_grad, MultistepBoris6(; n = 4); dt = 0.05)
 gc_grad = xu -> get_gc(xu, param_grad)
 gc_x0_grad = gc_grad(stateinit_grad) |> Vector
 prob_gc_grad = ODEProblem(

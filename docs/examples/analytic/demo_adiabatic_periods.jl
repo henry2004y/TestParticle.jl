@@ -12,7 +12,7 @@ using TestParticle
 import TestParticle as TP
 using TestParticle: sph2cart, Rₑ, c
 import Magnetostatics as MS
-using OrdinaryDiffEq
+using BorisPushers
 using LinearAlgebra
 using Statistics
 using CairoMakie
@@ -64,7 +64,7 @@ println("Theoretical Drift Period:          $(round(τ_d_theo, digits = 4)) s")
 
 # ## Numerical Simulation
 #
-# We simulate the particle trajectory using `Vern9` solver.
+# We simulate the particle trajectory using `AdaptiveMultistepBoris{6}`.
 
 ## Initial condition
 r₀ = sph2cart(L * Rₑ, π / 2, 0.0) # Equatorial plane, theta=pi/2, phi=0
@@ -79,8 +79,8 @@ Bfield = MS.Dipole(TP.BMoment_Earth)
 param = prepare(; B = r -> Bfield(r))
 tspan = (0.0, 1.2 * τ_d_theo) # Run for slightly more than one drift period
 
-prob = ODEProblem(trace!, stateinit, tspan, param)
-sol = solve(prob, Vern9(); reltol = 1.0e-6, maxiters = 1.0e8);
+prob = TraceProblem(stateinit, tspan, param)
+sol = solve(prob, AdaptiveMultistepBoris{6}(; n = 4, safety = 0.05); dtmax = 0.5);
 
 # ## Analysis and Visualization
 

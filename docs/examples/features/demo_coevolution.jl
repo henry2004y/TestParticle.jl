@@ -12,7 +12,7 @@ using TestParticle
 using TestParticle: LazyTimeInterpolator
 using Meshes
 using StaticArrays
-using OrdinaryDiffEq
+using BorisPushers
 using LinearAlgebra
 using CairoMakie
 CairoMakie.activate!(type = "png") #hide
@@ -65,8 +65,8 @@ tspan = (0.0, 10.0);
 # ## Run the Simulation
 # With `q = 1, m = 1`, `trace!` traces in normalized units.
 
-prob = ODEProblem(trace!, stateinit, tspan, param)
-sol = solve(prob, Vern7());
+prob = TraceProblem(stateinit, tspan, param)
+sol = solve(prob, MultistepBoris6(; n = 4); dt = 0.05);
 
 # ## Visualization
 # We visualize the results in two ways:

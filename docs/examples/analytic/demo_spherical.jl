@@ -5,7 +5,7 @@
 
 import DisplayAs #hide
 import TestParticle as TP
-using OrdinaryDiffEq, StaticArrays
+using BorisPushers, StaticArrays
 using CairoMakie
 CairoMakie.activate!(type = "png") #hide
 
@@ -43,8 +43,8 @@ param = TP.prepare(;
     ),
     species = TP.Proton
 )
-prob = ODEProblem(TP.trace!, stateinit, tspan, param)
-sol = solve(prob, Vern7())
+prob = TP.TraceProblem(stateinit, tspan, param)
+sol = TP.solve(prob, MultistepBoris6(; n = 4); dt = 0.1)
 
 ## Visualization
 f = Figure(fontsize = 18)

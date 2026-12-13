@@ -12,7 +12,7 @@
 # and *Fundamentals of Plasma Physics* by Paul Bellan, §3.6.
 
 import DisplayAs #hide
-using TestParticle, OrdinaryDiffEq, StaticArrays
+using TestParticle, BorisPushers, StaticArrays
 using TestParticle: get_gc
 using LinearAlgebra: norm, ×, ⋅, normalize
 using ForwardDiff: jacobian
@@ -94,9 +94,11 @@ function scan_magnetic_drift(αs, v0, x0, b0, eperp, q, m, param, gc, tspan)
     A = hcat(ones(length(ts)), ts)
 
     ## Sample a trace to fix the element type of the solutions vector.
+    alg = MultistepBoris6(; n = 4)
+    dt = 0.01
     stateinit0 = [x0..., (v0 * b0)...]
-    prob0 = ODEProblem(trace!, stateinit0, tspan, param)
-    sol0 = solve(prob0, Vern9(); abstol = 1.0e-10, reltol = 1.0e-10)
+    prob0 = TraceProblem(stateinit0, tspan, param)
+    sol0 = solve(prob0, alg; dt)
     sols = Vector{typeof(sol0)}(undef, n)
 
     for (i, α) in enumerate(αs)
@@ -111,8 +113,8 @@ function scan_magnetic_drift(αs, v0, x0, b0, eperp, q, m, param, gc, tspan)
 
         ## Boris trace.
         stateinit = [x0..., v...]
-        prob = ODEProblem(trace!, stateinit, tspan, param)
-        sol = solve(prob, Vern9(); abstol = 1.0e-10, reltol = 1.0e-10)
+        prob = TraceProblem(stateinit, tspan, param)
+        sol = solve(prob, alg; dt)
         sols[i] = sol
 
         ## Drift of the guiding center: slope of its z position vs time.

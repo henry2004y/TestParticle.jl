@@ -5,7 +5,7 @@
 # On top of that, particles also exhibit an ExB drift in the direction perpendicular to both E and B field.
 # More theoretical details can be found in [ExB Drift](https://henry2004y.github.io/KeyNotes/contents/single.html#finite-e).
 
-using TestParticle, OrdinaryDiffEq, StaticArrays
+using TestParticle, BorisPushers, OrdinaryDiffEq, StaticArrays
 using TestParticle: get_gc
 using CairoMakie
 CairoMakie.activate!(type = "png") #hide
@@ -95,8 +95,8 @@ stateinit_small = [1.0, 0.0, 0.0, 0.0, 1.0, 0.1]
 tspan = (0, 40)
 
 param_small = prepare(; E = uniform_E_small, B = uniform_B, species = Proton)
-prob_small = ODEProblem(trace!, stateinit_small, tspan, param_small)
-sol_small = solve(prob_small, Vern9())
+prob_small = TraceProblem(stateinit_small, tspan, param_small)
+sol_small = solve(prob_small, MultistepBoris6(; n = 4); dt = 0.05)
 
 ## Tracing guiding center
 gc_small = xu -> get_gc(xu, param_small)
@@ -124,8 +124,8 @@ uniform_E_large(x) = SA[5.0e-9, 0, 0]
 stateinit_large = [1.0, 0.0, 0.0, 0.0, 0.0, 0.1]
 
 param_large = prepare(; E = uniform_E_large, B = uniform_B, species = Proton)
-prob_large = ODEProblem(trace!, stateinit_large, tspan, param_large)
-sol_large = solve(prob_large, Vern9())
+prob_large = TraceProblem(stateinit_large, tspan, param_large)
+sol_large = solve(prob_large, MultistepBoris6(; n = 4); dt = 0.05)
 
 gc_large = xu -> get_gc(xu, param_large)
 gc_x0_large = gc_large(stateinit_large) |> Vector

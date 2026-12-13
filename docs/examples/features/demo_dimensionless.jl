@@ -53,7 +53,7 @@
 # We first solve the Lorentz equation in SI units, and then convert the quantities to normalized units and solve it again in dimensionless units.
 
 import DisplayAs #hide
-using TestParticle, OrdinaryDiffEq, StaticArrays
+using TestParticle, BorisPushers, StaticArrays
 using TestParticle: c
 using CairoMakie
 CairoMakie.activate!(type = "png") #hide
@@ -77,9 +77,10 @@ v0_dim = [0.0, 0.01c, 0.0] # [m/s]
 stateinit1 = [x0_dim..., v0_dim...]
 tspan1 = (0, 2π * t_dim) # [s]
 
+alg = MultistepBoris6(; n = 4)
 param1 = prepare(; E = E_field, B = B_field, species = Proton)
-prob1 = ODEProblem(trace!, stateinit1, tspan1, param1)
-sol1 = solve(prob1, Vern9(); reltol = 1.0e-4, abstol = 1.0e-6)
+prob1 = TraceProblem(stateinit1, tspan1, param1)
+sol1 = solve(prob1, alg; dt = 2π * t_dim / 100)
 
 ### Solving in dimensionless units
 B_normalize(x) = SA[0, 0, B_dim / B_dim]
@@ -92,8 +93,8 @@ v0_norm = v0_dim ./ U_dim
 tspan2 = (0, 2π)
 stateinit2 = [x0_norm..., v0_norm...]
 
-prob2 = ODEProblem(trace!, stateinit2, tspan2, param2)
-sol2 = solve(prob2, Vern9(); reltol = 1.0e-4, abstol = 1.0e-6)
+prob2 = TraceProblem(stateinit2, tspan2, param2)
+sol2 = solve(prob2, alg; dt = 2π / 100)
 
 ### Visualization
 f = Figure(fontsize = 18)
@@ -136,7 +137,7 @@ v = 0.9
 stateinit = [0.0, 0.0, 0.0, γ * v, 0.0, 0.0]
 tspan = (0.0, 2π * γ) # one gyroperiod
 prob = TraceProblem{RelativisticOrbit}(stateinit, tspan, param)
-sol = solve(prob, Vern9())
+sol = solve(prob, alg; dt = 2π * γ / 100)
 
 ### Visualization
 f = Figure(fontsize = 18)

@@ -4,7 +4,7 @@
 # corresponds to an ITER-like Tokamak.
 
 import DisplayAs #hide
-using TestParticle, OrdinaryDiffEq, StaticArrays
+using TestParticle, BorisPushers, StaticArrays
 import TestParticle as TP
 import Magnetostatics as MS
 using GeometryBasics
@@ -48,8 +48,8 @@ stateinit = [r₀..., v₀...]
 param = prepare(; E, B, species = Proton)
 tspan = (0.0, 4.0e-5) # [s]
 
-prob = ODEProblem(trace!, stateinit, tspan, param)
-sol = solve(prob, Vern7(); dt = 2.0e-11);
+prob = TraceProblem(stateinit, tspan, param)
+sol = solve(prob, AdaptiveMultistepBoris{6}(; n = 4, safety = 0.05); saveat = 2.0e-9);
 
 tor_mesh = get_tokamak_topology()
 
@@ -80,8 +80,8 @@ stateinit = [r₀..., v₀...]
 param = prepare(; E, B, species = Proton)
 tspan = (0.0, 4.0e-5)
 
-prob = ODEProblem(trace!, stateinit, tspan, param)
-sol = solve(prob, Vern7(); dt = 1.0e-11)
+prob = TraceProblem(stateinit, tspan, param)
+sol = solve(prob, AdaptiveMultistepBoris{6}(; n = 4, safety = 0.05); saveat = 2.0e-9)
 
 fig2 = Figure(fontsize = 18)
 ax = Axis3(

@@ -14,7 +14,6 @@
 import DisplayAs #hide
 using TestParticle
 using BorisPushers
-using OrdinaryDiffEqVerner
 using StaticArrays
 using CairoMakie
 
@@ -58,6 +57,7 @@ ax1 = Axis(
     xlabel = "x [m]", ylabel = "y [m]", aspect = DataAspect()
 )
 
+dt_cmp = T_non / 40
 for (i, v_mag) in enumerate(v_ratios)
     ## Let's start at same point (0,0,0) with v in x-dir.
     r0 = [0.0, 0.0, 0.0]
@@ -66,13 +66,13 @@ for (i, v_mag) in enumerate(v_ratios)
     ## Non-relativistic initial state: [r, v]
     u0_non = [r0..., v0...]
     prob_non = TraceProblem(u0_non, tspan, param)
-    sol_non = solve(prob_non, Vern7())
+    sol_non = solve(prob_non, MultistepBoris6(; n = 4); dt = dt_cmp)
 
     ## Relativistic initial state: [r, γv]
     γ = 1 / sqrt(1 - (v_mag / c)^2)
     u0_rel = [r0..., (γ * v0)...]
     prob_rel = TraceProblem{RelativisticOrbit}(u0_rel, tspan, param)
-    sol_rel = solve(prob_rel, Vern7())
+    sol_rel = solve(prob_rel, HigueraCary(); dt = dt_cmp)
 
     ## Plot
     lines!(
@@ -123,13 +123,13 @@ v0 = [0.0, v_init_mag, 0.0];
 # Non-relativistic
 u0_non = [r0..., v0...]
 prob_non_drift = TraceProblem(u0_non, tspan, param2)
-sol_non_drift = solve(prob_non_drift, Vern7());
+sol_non_drift = solve(prob_non_drift, MultistepBoris6(; n = 4); dt = dt_cmp);
 
 # Relativistic
 # if v=0, γ=1
 u0_rel = [r0..., v0...]
 prob_rel_drift = TraceProblem{RelativisticOrbit}(u0_rel, tspan, param2)
-sol_rel_drift = solve(prob_rel_drift, Vern7());
+sol_rel_drift = solve(prob_rel_drift, HigueraCary(); dt = dt_cmp);
 
 # Trajectory comparison
 

@@ -4,7 +4,7 @@
 # Due to the fact that ``m_p / m_e \doteq 1836``, the proton gyro-radius is 1800 times larger than the electron, if they start with the same velocity as in this case. In more common cases we would compare electrons and protons with the same energy, and their gyro-radii differ by a factor of ``\sqrt{m_p/m_e} \sim 40``.
 
 import DisplayAs #hide
-using TestParticle, OrdinaryDiffEq
+using TestParticle, BorisPushers
 using CairoMakie
 CairoMakie.activate!(type = "png") #hide
 
@@ -39,11 +39,11 @@ param_proton = prepare(;
 tspan_proton = (0.0, 10.0)
 
 ### Solve for the trajectories
-prob_e = ODEProblem(trace!, stateinit, tspan_electron, param_electron)
-prob_p = ODEProblem(trace!, stateinit, tspan_proton, param_proton)
+prob_e = TraceProblem(stateinit, tspan_electron, param_electron)
+prob_p = TraceProblem(stateinit, tspan_proton, param_proton)
 
-sol_e = solve(prob_e, Vern9())
-sol_p = solve(prob_p, Vern9())
+sol_e = solve(prob_e, MultistepBoris6(; n = 4); dt = 0.05)
+sol_p = solve(prob_p, MultistepBoris6(; n = 4); dt = 0.05)
 
 ### Visualization
 f = Figure(fontsize = 18)

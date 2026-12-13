@@ -5,7 +5,7 @@
 # In this model, magnetic null points appear, and the particle orbits are distorted from the idealized motions in [Demo: magnetic dipole](@ref Magnetic-Dipole).
 
 import DisplayAs #hide
-using TestParticle, OrdinaryDiffEq, StaticArrays
+using TestParticle, BorisPushers, StaticArrays
 using TestParticle: sph2cart, c, Rₑ
 import Magnetostatics as MS
 using FieldTracer
@@ -76,16 +76,10 @@ stateinit = zeros(6) # particle position and velocity to be modified
 tspan = (0.0, 2000.0)
 trajectories = 2
 
-prob = ODEProblem(trace!, stateinit, tspan, param)
-ensemble_prob = EnsembleProblem(prob; prob_func = prob_func_inner, safetycopy = false)
+prob = TraceProblem(stateinit, tspan, param; prob_func = prob_func_inner)
 
-## See https://docs.sciml.ai/DiffEqDocs/stable/basics/common_solver_opts/
-## for the solver options
-callback = TerminateOutside(isoutside)
-sols = solve(
-    ensemble_prob, Vern7(), EnsembleSerial(); reltol = 1.0e-5,
-    trajectories, callback, dense = true, save_on = true
-)
+alg = AdaptiveMultistepBoris{6}(; n = 4, safety = 0.05)
+sols = solve(prob, alg, EnsembleSerial(); trajectories, isoutside, dtmax = 1.0)
 
 ## Look at particles in the magnetotail region of the same model.
 param = prepare(; B = getB)
@@ -93,14 +87,8 @@ stateinit = zeros(6) # particle position and velocity to be modified
 tspan = (0.0, 8000.0)
 trajectories = 1
 
-prob = ODEProblem(trace!, stateinit, tspan, param)
-ensemble_prob = EnsembleProblem(prob; prob_func = prob_func_tail, safetycopy = false)
-
-callback = TerminateOutside(isoutside)
-sols_tail = solve(
-    ensemble_prob, Vern7(), EnsembleSerial(); reltol = 1.0e-5,
-    trajectories, callback, dense = true, save_on = true
-)
+prob = TraceProblem(stateinit, tspan, param; prob_func = prob_func_tail)
+sols_tail = solve(prob, alg, EnsembleSerial(); trajectories, isoutside, dtmax = 1.0)
 
 ### Visualization
 invRE = 1 / Rₑ

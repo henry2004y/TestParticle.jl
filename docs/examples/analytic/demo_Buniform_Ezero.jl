@@ -4,7 +4,7 @@
 # The E field is assumed to be zero such that there is no particle acceleration.
 
 import DisplayAs #hide
-using TestParticle, OrdinaryDiffEq, StaticArrays
+using TestParticle, BorisPushers, StaticArrays
 using CairoMakie
 CairoMakie.activate!(type = "png") #hide
 
@@ -18,8 +18,8 @@ end
 tspan = (0, 18)
 
 param = prepare(; B = uniform_B, species = Proton)
-prob = ODEProblem(trace!, stateinit, tspan, param)
-sol = solve(prob, Vern9())
+prob = TraceProblem(stateinit, tspan, param)
+sol = solve(prob, MultistepBoris6(; n = 4); dt = 0.1)
 
 ## Visualization
 f = Figure(fontsize = 18)
