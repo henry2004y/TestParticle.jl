@@ -1,5 +1,8 @@
-const PLOT_MODE_NAMES = String["Energy(t)", "|B|(t)", "X-Z Phase"]
+const PLOT_MODE_NAMES = String["Energy(t)", "|B|(t)", "X-Z Phase", "Field Slice"]
 const SIDEBAR_TABS = String["Setup", "EM Field", "Display"]
+const INTERP_ORDER_NAMES = String["Linear", "Cubic"]
+const SLICE_PLANE_NAMES = String["X-Y", "X-Z", "Y-Z"]
+const SLICE_QTY_NAMES = String["|B|", "|E|"]
 
 mutable struct ControlSpinBoxes
     x0::SpinBoxState
@@ -64,6 +67,15 @@ mutable struct AppState
     preset_field_idx::Int32
     field_bundle::ActiveFieldBundle
     code_buf::CodeBuffer
+    file_path_buf::TextBuffer
+    file_dialog::FileDialogState
+    interp_order::Int32
+    slice_hm::HeatmapState
+    slice_data::Matrix{Float64}
+    slice_plane::Int32
+    slice_qty::Int32
+    slice_frac::Float32
+    slice_dirty::Bool
     auto_run::Bool
     dirty::Bool
     light_mode::Bool
@@ -240,7 +252,35 @@ function refresh_simulation!(app::AppState)::Nothing
         ""
     end
     update_plot_views!(app)
+    app.slice_dirty = true
     app.dirty = false
+    return nothing
+end
+
+function _refresh_slice!(app::AppState)::Nothing
+    d = app.data
+    b_f, e_f = if app.setup_mode == Int32(SETUP_CUSTOM)
+        app.field_bundle.B_field, app.field_bundle.E_field
+    else
+        ef, bf, _, _ = _build_preset_eb(app.params.scenario, app.params)
+        bf, ef
+    end
+    val_scale = app.slice_qty == Int32(1) ? 1.0e9 : 1.0
+    sample_field_slice!(
+        app.slice_data,
+        b_f,
+        e_f,
+        d.bounds_min,
+        d.bounds_max,
+        inv(max(d.length_scale, 1.0e-30)),
+        app.slice_plane,
+        Float64(app.slice_frac),
+        app.slice_qty,
+        0.0,
+        val_scale,
+    )
+    update_heatmap!(app.slice_hm, app.slice_data)
+    app.slice_dirty = false
     return nothing
 end
 
@@ -251,6 +291,8 @@ function AppState(;
         sidebar_tab::Int32 = Int32(1),
         bc_kind::Int32 = Int32(BC_OPEN),
         field_source::Int32 = Int32(FIELD_PRESET),
+        plot_mode::Int32 = Int32(1),
+        file_path::String = "",
     )
     params = SimParams(; scenario = scenario)
     custom = CustomConfig()
@@ -261,8 +303,14 @@ function AppState(;
     cam = Camera3D()
     reset_camera!(cam, scenario)
     code_buf = CodeBuffer(ANALYTICAL_TEMPLATES[2]; capacity = 16384)
+    file_path_buf = TextBuffer(file_path; capacity = 1024)
+    file_dialog = FileDialogState()
+    slice_hm = HeatmapState(48, 48; cmap = CMAP_VIRIDIS)
+    slice_data = zeros(Float64, 48, 48)
     bundle = if field_source == Int32(FIELD_ANALYTICAL)
         compile_analytical_fields(code_buffer_string(code_buf))
+    elseif field_source == Int32(FIELD_FILE) && !isempty(file_path)
+        load_field_file(file_path; order = 1)
     else
         preset_field_bundle(scenario, params)
     end
@@ -281,12 +329,21 @@ function AppState(;
         scenario,
         bundle,
         code_buf,
+        file_path_buf,
+        file_dialog,
+        Int32(1),
+        slice_hm,
+        slice_data,
+        Int32(1),
+        Int32(1),
+        0.5f0,
+        true,
         true,
         true,
         light_mode,
         false,
         1.0f0,
-        Int32(1),
+        plot_mode,
         PlotState(dom),
         pcfg,
         PlotSeriesView[],
@@ -589,6 +646,18 @@ function _render_boundary_controls!(ui::UIContext, app::AppState)::Nothing
     return nothing
 end
 
+function _apply_loaded_file!(app::AppState, path::String)::Nothing
+    ord = app.interp_order == Int32(2) ? 3 : 1
+    bundle = load_field_file(path; order = ord)
+    app.field_bundle = bundle
+    if isempty(bundle.error_msg)
+        app.setup_mode = Int32(SETUP_CUSTOM)
+        app.dirty = true
+    else
+        app.data.error_msg = bundle.error_msg
+    end
+    return nothing
+end
 function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
     th = ui.theme
     new_src = ui_segmented!(
@@ -675,8 +744,65 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
         end
     else
         ui_label!(
-            ui, "External .jld2 / .jl loader";
+            ui, "Load .jld2 Grid or .jl Field Script";
             size_px = 12.0f0, color = th.text_muted,
+        )
+        ui_text_input!(
+            ui, widget_id("tp_fpath"), app.file_path_buf;
+            placeholder = "Path to .jld2 or .jl...", width = 230.0f0, height = 28.0f0,
+        )
+        begin_hstack!(ui; gap = 6.0f0, weight = 0.0f0)
+        if ui_button!(
+                ui, widget_id("tp_browse"), "Browse...";
+                min_w = 90.0f0, height = 26.0f0, weight = 1.0f0,
+            )
+            open_file_dialog!(
+                app.file_dialog;
+                mode = FILE_DIALOG_OPEN,
+                title = "Load EM Field (.jld2 or .jl)",
+                start_dir = pwd(),
+            )
+        end
+        if ui_button!(
+                ui, widget_id("tp_load_run"), "Load & Run";
+                min_w = 100.0f0, height = 26.0f0, weight = 1.0f0,
+            )
+            _apply_loaded_file!(app, text_buffer_string(app.file_path_buf))
+        end
+        end_container!(ui)
+
+        ui_label!(ui, "JLD2 Interpolation"; size_px = 11.0f0, color = th.text_muted)
+        app.interp_order = ui_segmented!(
+            ui, widget_id("tp_interp"), INTERP_ORDER_NAMES, app.interp_order;
+            height = 24.0f0,
+        )
+
+        if app.field_bundle.has_grid_bounds
+            if ui_button!(
+                    ui, widget_id("tp_use_bounds"), "Use Grid Bounds";
+                    min_w = 140.0f0, height = 26.0f0,
+                )
+                app.bc.kind = Int32(BC_ABSORBING_BOX)
+                app.bc.lo = app.field_bundle.grid_lo
+                app.bc.hi = app.field_bundle.grid_hi
+                app.dirty = true
+            end
+        end
+
+        if isempty(app.field_bundle.error_msg)
+            ui_label!(
+                ui, app.field_bundle.summary;
+                size_px = 12.0f0, mono = true, color = th.success,
+            )
+        else
+            ui_label!(
+                ui, app.field_bundle.error_msg;
+                size_px = 11.0f0, mono = true, color = th.danger,
+            )
+        end
+        ui_label!(
+            ui, "JLD2: x, y, z (or grid) + B (or Bx,By,Bz), optional E";
+            size_px = 10.0f0, color = th.text_muted,
         )
     end
     return nothing
@@ -765,6 +891,13 @@ function render_app!(
             Base.invokelatest(refresh_simulation!, app)
         else
             refresh_simulation!(app)
+        end
+    end
+    if app.plot_mode == Int32(4) && app.slice_dirty
+        if app.field_source != Int32(FIELD_PRESET)
+            Base.invokelatest(_refresh_slice!, app)
+        else
+            _refresh_slice!(app)
         end
     end
 
@@ -889,27 +1022,78 @@ function render_app!(
     )
     if new_pmode != app.plot_mode
         app.plot_mode = new_pmode
-        update_plot_views!(app)
+        if new_pmode == Int32(4)
+            app.slice_dirty = true
+        else
+            update_plot_views!(app)
+        end
     end
-    plot_reset_clicked = ui_button!(
-        ui, widget_id("tp_plot_reset"), "Reset Zoom"; min_w = 90.0f0, height = 26.0f0,
-    )
-    if plot_reset_clicked
-        reset_plot_zoom!(app.plot_state)
+    if app.plot_mode != Int32(4)
+        plot_reset_clicked = ui_button!(
+            ui, widget_id("tp_plot_reset"), "Reset Zoom"; min_w = 90.0f0, height = 26.0f0,
+        )
+        if plot_reset_clicked
+            reset_plot_zoom!(app.plot_state)
+        end
     end
     end_container!(ui)
 
-    ui_plot!(
-        ui, plot_id, app.plot_state, app.series_views, app.plot_config;
-        width = 480.0f0, height = 150.0f0, weight = 1.0f0,
-    )
+    if app.plot_mode == Int32(4)
+        begin_hstack!(ui; gap = 8.0f0, weight = 0.0f0)
+        new_pl = ui_segmented!(
+            ui, widget_id("tp_sl_plane"), SLICE_PLANE_NAMES, app.slice_plane;
+            height = 24.0f0, weight = 1.0f0,
+        )
+        if new_pl != app.slice_plane
+            app.slice_plane = new_pl
+            app.slice_dirty = true
+        end
+        new_qty = ui_segmented!(
+            ui, widget_id("tp_sl_qty"), SLICE_QTY_NAMES, app.slice_qty;
+            height = 24.0f0, weight = 0.6f0,
+        )
+        if new_qty != app.slice_qty
+            app.slice_qty = new_qty
+            app.slice_dirty = true
+        end
+        new_sfrac = ui_slider!(
+            ui, widget_id("tp_sl_frac"), "Slice", app.slice_frac, 0.0f0, 1.0f0;
+            width = 160.0f0, height = 26.0f0,
+        )
+        if abs(new_sfrac - app.slice_frac) > 1.0f-3
+            app.slice_frac = new_sfrac
+            app.slice_dirty = true
+        end
+        end_container!(ui)
+
+        q_lbl = app.slice_qty == Int32(1) ? "|B| [nT]" : "|E| [V/m]"
+        p_lbl = SLICE_PLANE_NAMES[clamp(Int(app.slice_plane), 1, 3)]
+        ui_heatmap!(
+            ui, widget_id("tp_slice_hm"), app.slice_hm, app.slice_data;
+            title = q_lbl * " Slice (" * p_lbl * ")",
+            show_colorbar = true, width = 480.0f0, height = 135.0f0, weight = 1.0f0,
+        )
+    else
+        ui_plot!(
+            ui, plot_id, app.plot_state, app.series_views, app.plot_config;
+            width = 480.0f0, height = 150.0f0, weight = 1.0f0,
+        )
+    end
     end_container!(ui)
 
     end_split!(ui)
     end_split!(ui)
     end_container!(ui)
 
-    if begin_context_menu!(ui, widget_id("tp_plot_ctx"), plot_id; width = 160.0f0)
+    accepted_file, _ = ui_file_dialog!(ui, widget_id("tp_file_dlg"), app.file_dialog)
+    if accepted_file
+        pstr = app.file_dialog.result_path
+        app.file_path_buf = TextBuffer(pstr; capacity = 1024)
+        _apply_loaded_file!(app, pstr)
+    end
+
+    if app.plot_mode != Int32(4) &&
+            begin_context_menu!(ui, widget_id("tp_plot_ctx"), plot_id; width = 160.0f0)
         if ui_menu_item!(ui, widget_id("tp_ctx_reset"), "Reset Zoom")
             reset_plot_zoom!(app.plot_state)
         end
@@ -947,6 +1131,8 @@ function render_screenshot(
         sidebar_tab::Int32 = Int32(1),
         bc_kind::Int32 = Int32(BC_OPEN),
         field_source::Int32 = Int32(FIELD_PRESET),
+        plot_mode::Int32 = Int32(1),
+        file_path::String = "",
     )::Bool
     fdir = joinpath(pkgdir(Strata), "assets", "fonts")
     font_path = joinpath(fdir, "DejaVuSans.ttf")
@@ -966,6 +1152,8 @@ function render_screenshot(
         sidebar_tab = sidebar_tab,
         bc_kind = bc_kind,
         field_source = field_source,
+        plot_mode = plot_mode,
+        file_path = file_path,
     )
     metrics = AppMetrics()
     metrics.fps = 60.0f0
