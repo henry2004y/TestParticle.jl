@@ -1,5 +1,5 @@
 const PLOT_MODE_NAMES = String["Energy(t)", "|B|(t)", "X-Z Phase"]
-const SIDEBAR_TABS = String["Setup", "Display"]
+const SIDEBAR_TABS = String["Setup", "EM Field", "Display"]
 
 mutable struct ControlSpinBoxes
     x0::SpinBoxState
@@ -60,6 +60,10 @@ mutable struct AppState
     cam::Camera3D
     setup_mode::Int32
     sidebar_tab::Int32
+    field_source::Int32
+    preset_field_idx::Int32
+    field_bundle::ActiveFieldBundle
+    code_buf::CodeBuffer
     auto_run::Bool
     dirty::Bool
     light_mode::Bool
@@ -202,10 +206,22 @@ end
 function refresh_simulation!(app::AppState)::Nothing
     try
         if app.setup_mode == Int32(SETUP_CUSTOM)
-            e_f, b_f, e0, _ = _build_preset_eb(app.params.scenario, app.params)
+            if app.field_source == Int32(FIELD_PRESET)
+                app.field_bundle = preset_field_bundle(app.preset_field_idx, app.params)
+            end
+            if !isempty(app.field_bundle.error_msg)
+                app.data.error_msg = app.field_bundle.error_msg
+                app.dirty = false
+                return nothing
+            end
             run_custom_simulation!(
-                app.data, app.params, app.custom, app.bc, e_f, b_f;
-                e_const = e0,
+                app.data,
+                app.params,
+                app.custom,
+                app.bc,
+                app.field_bundle.E_field,
+                app.field_bundle.B_field;
+                e_const = app.field_bundle.e_const,
             )
         else
             run_simulation!(app.data, app.params, app.bc)
@@ -234,6 +250,7 @@ function AppState(;
         setup_mode::Int32 = Int32(SETUP_PRESET),
         sidebar_tab::Int32 = Int32(1),
         bc_kind::Int32 = Int32(BC_OPEN),
+        field_source::Int32 = Int32(FIELD_PRESET),
     )
     params = SimParams(; scenario = scenario)
     custom = CustomConfig()
@@ -243,6 +260,12 @@ function AppState(;
     data = TrajectoryData()
     cam = Camera3D()
     reset_camera!(cam, scenario)
+    code_buf = CodeBuffer(ANALYTICAL_TEMPLATES[2]; capacity = 16384)
+    bundle = if field_source == Int32(FIELD_ANALYTICAL)
+        compile_analytical_fields(code_buffer_string(code_buf))
+    else
+        preset_field_bundle(scenario, params)
+    end
     dom = PlotDomain(0.0, 1.0, 0.0, 1.0)
     pcfg = PlotConfig(; default_domain = dom)
     app = AppState(
@@ -254,6 +277,10 @@ function AppState(;
         cam,
         setup_mode,
         sidebar_tab,
+        field_source,
+        scenario,
+        bundle,
+        code_buf,
         true,
         true,
         light_mode,
@@ -562,6 +589,99 @@ function _render_boundary_controls!(ui::UIContext, app::AppState)::Nothing
     return nothing
 end
 
+function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
+    th = ui.theme
+    new_src = ui_segmented!(
+        ui, widget_id("tp_fsrc"), FIELD_SOURCE_NAMES, app.field_source; height = 28.0f0,
+    )
+    if new_src != app.field_source
+        app.field_source = new_src
+        if new_src == Int32(FIELD_PRESET)
+            app.field_bundle = preset_field_bundle(app.preset_field_idx, app.params)
+            app.setup_mode == Int32(SETUP_CUSTOM) && (app.dirty = true)
+        end
+    end
+
+    if app.field_source == Int32(FIELD_PRESET)
+        ui_label!(ui, "Custom-Mode Preset Field"; size_px = 12.0f0, color = th.text_muted)
+        new_pf = ui_dropdown!(
+            ui, widget_id("tp_preset_f"), app.preset_field_idx, SCENARIO_NAMES;
+            width = 230.0f0, height = 28.0f0,
+        )
+        if new_pf != app.preset_field_idx
+            app.preset_field_idx = new_pf
+            app.field_bundle = preset_field_bundle(new_pf, app.params)
+            app.setup_mode == Int32(SETUP_CUSTOM) && (app.dirty = true)
+        end
+        ui_label!(
+            ui, "Uses built-in scenario EM fields in Custom Setup.";
+            size_px = 11.0f0, color = th.text_muted,
+        )
+    elseif app.field_source == Int32(FIELD_ANALYTICAL)
+        ui_label!(ui, "Templates"; size_px = 12.0f0, color = th.text_muted)
+        begin_hstack!(ui; gap = 6.0f0, weight = 0.0f0)
+        for k in 1:2
+            if ui_button!(
+                    ui, widget_id("tp_tpl_" * string(k)), ANALYTICAL_TEMPLATE_NAMES[k];
+                    min_w = 90.0f0, height = 24.0f0, weight = 1.0f0,
+                )
+                code_buffer_set!(app.code_buf, ANALYTICAL_TEMPLATES[k])
+            end
+        end
+        end_container!(ui)
+        begin_hstack!(ui; gap = 6.0f0, weight = 0.0f0)
+        for k in 3:4
+            if ui_button!(
+                    ui, widget_id("tp_tpl_" * string(k)), ANALYTICAL_TEMPLATE_NAMES[k];
+                    min_w = 90.0f0, height = 24.0f0, weight = 1.0f0,
+                )
+                code_buffer_set!(app.code_buf, ANALYTICAL_TEMPLATES[k])
+            end
+        end
+        end_container!(ui)
+
+        ui_label!(
+            ui, "Define B(r[, t]) & optional E(r[, t])";
+            size_px = 11.0f0, color = th.text_muted,
+        )
+        ui_code_editor!(
+            ui, widget_id("tp_code_ed"), app.code_buf;
+            syntax = SYNTAX_JULIA, show_line_numbers = true, font_size = 12.0f0,
+            width = 240.0f0, height = 220.0f0,
+        )
+        if ui_button!(
+                ui, widget_id("tp_compile_run"), "Compile & Run";
+                min_w = 140.0f0, height = 28.0f0,
+            )
+            bundle = compile_analytical_fields(code_buffer_string(app.code_buf))
+            app.field_bundle = bundle
+            if isempty(bundle.error_msg)
+                app.setup_mode = Int32(SETUP_CUSTOM)
+                app.dirty = true
+            else
+                app.data.error_msg = bundle.error_msg
+            end
+        end
+        if isempty(app.field_bundle.error_msg)
+            ui_label!(
+                ui, app.field_bundle.summary;
+                size_px = 12.0f0, mono = true, color = th.success,
+            )
+        else
+            ui_label!(
+                ui, app.field_bundle.error_msg;
+                size_px = 11.0f0, mono = true, color = th.danger,
+            )
+        end
+    else
+        ui_label!(
+            ui, "External .jld2 / .jl loader";
+            size_px = 12.0f0, color = th.text_muted,
+        )
+    end
+    return nothing
+end
+
 function _render_display_tab!(
         ui::UIContext, app::AppState, metrics::AppMetrics,
     )::Nothing
@@ -641,7 +761,11 @@ function render_app!(
         metrics::AppMetrics,
     )::Nothing
     if app.dirty
-        refresh_simulation!(app)
+        if app.field_source != Int32(FIELD_PRESET)
+            Base.invokelatest(refresh_simulation!, app)
+        else
+            refresh_simulation!(app)
+        end
     end
 
     dt = metrics.fps > 1.0f0 ? clamp(1.0f0 / metrics.fps, 0.001f0, 0.05f0) : 0.016f0
@@ -680,6 +804,7 @@ function render_app!(
         default_params!(app.params, new_scen)
         _sync_sliders_from_params!(app)
         reset_camera!(app.cam, new_scen)
+        app.preset_field_idx = new_scen
         app.play_frac = 1.0f0
         app.playing = false
         app.dirty = true
@@ -727,6 +852,8 @@ function render_app!(
             _render_custom_controls!(ui, app)
         end
         _render_boundary_controls!(ui, app)
+    elseif app.sidebar_tab == Int32(2)
+        _render_em_field_tab!(ui, app)
     else
         _render_display_tab!(ui, app, metrics)
     end
@@ -796,7 +923,11 @@ function render_app!(
     end_base!(ui, list)
     vr, can_interact = begin_canvas!(ui, list, viewport_id)
     handle_viewport_input!(app.cam, ui, vr, can_interact)
-    hud_lbl = app.setup_mode == Int32(SETUP_CUSTOM) ? "Custom Setup" : ""
+    hud_lbl = if app.setup_mode == Int32(SETUP_CUSTOM)
+        app.field_bundle.summary
+    else
+        ""
+    end
     draw_viewport3d!(
         list, ui, vr, app.cam, app.data, app.params, app.play_frac, app.light_mode;
         hud_label = hud_lbl,
@@ -815,6 +946,7 @@ function render_screenshot(
         setup_mode::Int32 = Int32(SETUP_PRESET),
         sidebar_tab::Int32 = Int32(1),
         bc_kind::Int32 = Int32(BC_OPEN),
+        field_source::Int32 = Int32(FIELD_PRESET),
     )::Bool
     fdir = joinpath(pkgdir(Strata), "assets", "fonts")
     font_path = joinpath(fdir, "DejaVuSans.ttf")
@@ -833,6 +965,7 @@ function render_screenshot(
         setup_mode = setup_mode,
         sidebar_tab = sidebar_tab,
         bc_kind = bc_kind,
+        field_source = field_source,
     )
     metrics = AppMetrics()
     metrics.fps = 60.0f0
