@@ -21,10 +21,10 @@ CairoMakie.activate!(type = "png") #hide
 
 # ## Field and drift deduction
 #
-# We use a 2D azimuthal field that circles the z-axis with radius `r`:
-# `B = B₀ (x₂, -x₁, 0) / r²`. It has both a curved field line (curvature radius
-# `R_c = r`) and a perpendicular magnitude gradient (`|B| = B₀/r`), and the two are
-# coupled through `B·R_c = B₀ = const`. With `E = 0` the guiding-center velocity
+# We use a 2D azimuthal field that circles the z-axis with radius ``r``:
+# ``\mathbf{B} = B_0 (x_2, -x_1, 0) / r^2``. It has both a curved field line (curvature radius
+# ``R_c = r``) and a perpendicular magnitude gradient (``|\mathbf{B}| = B_0/r``), and the two are
+# coupled through ``B R_c = B_0 = \mathrm{const}``. With ``\mathbf{E} = \mathbf{0}`` the guiding-center velocity
 # (mirroring [`trace_gc_drifts!`](@ref)) is
 # ```math
 # \mathbf{v}_\mathrm{gc} =
@@ -32,20 +32,20 @@ CairoMakie.activate!(type = "png") #hide
 #   \frac{m}{qB}(\mathbf{b}\times\boldsymbol{\kappa})\,v_\parallel^2 ,
 # \qquad \boldsymbol{\kappa} = (\mathbf{b}\cdot\nabla)\mathbf{b}.
 # ```
-# For this field both `(b×∇B)` and `(b×κ)` point along `-ẑ` and their denominators
-# collapse to the same constant `B₀`, giving the clean combined form
+# For this field both ``\mathbf{b}\times\nabla B`` and ``\mathbf{b}\times\boldsymbol{\kappa}`` point along ``-\hat{\mathbf{z}}`` and their denominators
+# collapse to the same constant ``B_0``, giving the clean combined form
 # ```math
 # v_z = -\frac{m}{qB_0}\left(v_\parallel^2 + \frac{v_\perp^2}{2}\right).
 # ```
-# So curvature drift carries the `v_\parallel^2` part and grad-B drift carries the
-# `v_\perp^2/2` part of one and the same magnetic drift.
+# So curvature drift carries the ``v_\parallel^2`` part and grad-B drift carries the
+# ``v_\perp^2/2`` part of one and the same magnetic drift.
 
 const Bmag0 = 1.0e-7
 
 curve_B(x) = SA[x[2] / norm(x[1:2])^2, -x[1] / norm(x[1:2])^2, 0.0] * Bmag0
 
 # Analytic guiding-center drift evaluated directly from the field function, using
-# exactly the same quantities (`∇B` from the B-Jacobian, `κ` from `JB·b`) as the
+# exactly the same quantities (``\nabla B`` from the B-Jacobian, ``\boldsymbol{\kappa}`` from `JB·b`) as the
 # package's [`get_magnetic_properties`](@ref TestParticle.get_magnetic_properties) /
 # `trace_gc_drifts!`. This is the "code
 # tracing" reference against which we compare the Boris-traced orbit.
@@ -66,7 +66,7 @@ end;
 # ## Pitch-angle scan
 #
 # We launch protons from the same point `x0` with a fixed speed `v0` but varying
-# pitch angle `α` between `v` and `b`, i.e. `v_\parallel = v0 cos α`, `v_\perp = v0 sin α`.
+# pitch angle ``\alpha`` between ``\mathbf{v}`` and ``\mathbf{b}``, i.e. ``v_\parallel = v_0 \cos\alpha``, ``v_\perp = v_0 \sin\alpha``.
 # The predicted drift is then compared to the drift of the guiding center obtained
 # from the full Boris orbit.
 
@@ -131,8 +131,8 @@ vpar_list, vperp_list, theory_z, meas_z, sols =
 # ## Validation
 #
 # Scatter of the Boris-traced guiding-center drift against the analytic drift
-# computed directly from the field function (should lie on the `y = x` line), and
-# the linear dependence on the energy partition `(v_\parallel^2 + v_\perp^2/2)`.
+# computed directly from the field function (should lie on the ``y = x`` line), and
+# the linear dependence on the energy partition ``(v_\parallel^2 + v_\perp^2/2)``.
 
 fig = Figure(size = (1500, 500), fontsize = 22)
 
@@ -174,6 +174,6 @@ axislegend(ax_part, position = :lt)
 
 fig = DisplayAs.PNG(fig) #hide
 
-# The fitted slope equals m/(q B₀) to within the (small) finite-Larmor-radius
-# correction; the grad-B and curvature parts therefore carry the v⊥²/2 and v∥²
+# The fitted slope equals ``m/(q B_0)`` to within the (small) finite-Larmor-radius
+# correction; the grad-B and curvature parts therefore carry the ``v_\perp^2/2`` and ``v_\parallel^2``
 # weights, i.e. they are one magnetic drift, not two independent forces.
