@@ -1,4 +1,4 @@
-# Visualization
+# [Visualization](@id visualization-guide)
 
 `TestParticle.jl` provides both an interactive desktop GUI application (`TestParticleGUI`, built with [Strata.jl](https://dustinthomas.github.io/Strata.jl/stable/)) and programmatic plotting recipes for [Makie.jl](https://docs.makie.org/stable/) and [Plots.jl](https://docs.juliaplots.org/stable/).
 
@@ -28,6 +28,37 @@ julia --project=apps/TestParticleGUI apps/TestParticleGUI/run.jl
 | `--light` | Start in the light UI theme |
 | `--headless --frames=N` | Run `N` headless frames (defaults to `5` when `--headless` is set) and exit |
 | `--screenshot=PATH` | Render a single headless PNG screenshot and exit |
+
+### Building a Standalone Executable
+
+`apps/TestParticleGUI/` depends solely on `Strata.jl` (with no `Core.eval`, `JLD2`, `SciMLBase`, or BLAS) and provides a `@main` entrypoint at `apps/TestParticleGUI/bin/main.jl`, enabling two ways to distribute a standalone executable that runs without Julia installed:
+
+- **Prebuilt downloads**: Precompiled binaries for end users can be linked here from GitHub Releases once shipped.
+
+#### Small Trimmed Binary (`JuliaC.jl` + `--trim=safe`)
+
+Requires Julia `1.12+` with `JuliaC.jl` and a C compiler/linker (`gcc`/`clang` on Linux/macOS, MSVC/Clang on Windows), plus system/runtime `SDL2` and `FreeType2` libraries (`lib_source = "system"` avoids loading JLLs inside trimmed binaries):
+
+```bash
+# In an isolated build directory, set [Strata] lib_source = "system" in LocalPreferences.toml,
+# develop ./apps/TestParticleGUI, and compile with --trim=safe via JuliaC.jl:
+julia --project=/tmp/tpgui_build -e '
+    using Pkg, JuliaC
+    Pkg.develop(PackageSpec(path = abspath("apps/TestParticleGUI")))
+    Pkg.instantiate()
+'
+```
+
+Bundle the compiled binary together with `libjulia` runtime libraries, system `SDL2`/`FreeType2` shared libraries, and `assets/fonts/` (`DejaVuSans.ttf`, `DejaVuSansMono.ttf`).
+
+#### Self-Contained Bundle (`PackageCompiler.create_app`)
+
+If you prefer a single zero-system-dependency directory (larger download, bundling `SDL2_jll` and `FreeType2_jll` automatically):
+
+```julia
+using PackageCompiler
+PackageCompiler.create_app("apps/TestParticleGUI", "build/TestParticleGUIApp")
+```
 
 ### Setup Modes & Parameters
 

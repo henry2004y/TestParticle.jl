@@ -62,7 +62,7 @@ Pass a `Vector` `u0` for in-place RHS evaluation or an `SVector` for out-of-plac
 - **Ensembles & GPUs**: pass `EnsembleThreads()`, `EnsembleDistributed()`, or a `KernelAbstractions` GPU backend to `solve`.
 - **Examples**: browse worked cases under [Examples](@ref examples) or the sidebar sections.
 - **Performance & scaling**: see [Performance and Scaling](@ref) for CPU/GPU benchmarks and backend guidelines.
-- **Visualization & GUI**: see [Visualization](@ref) for the interactive `TestParticleGUI` desktop app and Makie/Plots.jl plotting recipes.
+- **Visualization & GUI**: see [Visualization](@ref visualization-guide) for the interactive `TestParticleGUI` desktop app and Makie/Plots.jl plotting recipes.
 
 ## Presentations
 
