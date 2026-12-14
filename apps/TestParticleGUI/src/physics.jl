@@ -11,6 +11,25 @@ end
     SOLVER_MB6 = Int32(3)
 end
 
+@enum SetupMode::Int32 begin
+    SETUP_PRESET = Int32(1)
+    SETUP_CUSTOM = Int32(2)
+end
+
+@enum ICMode::Int32 begin
+    IC_CARTESIAN = Int32(1)
+    IC_PITCH_ENERGY = Int32(2)
+end
+
+@enum BoundaryKind::Int32 begin
+    BC_OPEN = Int32(1)
+    BC_ABSORBING_BOX = Int32(2)
+    BC_REFLECTING_BOX = Int32(3)
+    BC_PERIODIC_BOX = Int32(4)
+    BC_ABSORBING_SPHERE = Int32(5)
+    BC_ABSORBING_SHELL = Int32(6)
+end
+
 const SCENARIO_NAMES = String[
     "Earth Dipole",
     "ExB Drift",
@@ -20,6 +39,18 @@ const SCENARIO_NAMES = String[
 
 const SOLVER_NAMES = String["Boris", "MB4", "MB6"]
 const SPECIES_NAMES = String["Proton", "Electron"]
+const SETUP_MODE_NAMES = String["Preset", "Custom"]
+const IC_MODE_NAMES = String["Cartesian", "Pitch/Energy"]
+const MODEL_NAMES = String["FullOrbit", "Relativistic"]
+const CUSTOM_SPECIES_NAMES = String["Proton", "Electron", "Positron", "Custom"]
+const BOUNDARY_NAMES = String[
+    "Open",
+    "Absorbing Box",
+    "Reflecting Box",
+    "Periodic Box",
+    "Absorbing Sphere",
+    "Absorbing Shell",
+]
 
 const MU0_OVER_4PI = 1.0e-7
 
@@ -162,6 +193,72 @@ function slider_specs(scenario::Int32)::NTuple{4, SliderSpec}
     end
 end
 
+mutable struct CustomConfig
+    relativistic::Bool
+    ic_mode::Int32
+    x0::Float64
+    y0::Float64
+    z0::Float64
+    vx0::Float64
+    vy0::Float64
+    vz0::Float64
+    ek_ev::Float64
+    pitch_deg::Float64
+    azim_deg::Float64
+    species_idx::Int32
+    q_c::Float64
+    m_kg::Float64
+    t_end::Float64
+    steps_per_gyro::Int32
+    max_nt::Int64
+end
+
+function CustomConfig()
+    return CustomConfig(
+        false,
+        Int32(IC_CARTESIAN),
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        1.0,
+        0.15,
+        1000.0,
+        45.0,
+        0.0,
+        Int32(1),
+        TestParticle.Proton.q,
+        TestParticle.Proton.m,
+        40.0,
+        Int32(40),
+        Int64(50_000),
+    )
+end
+
+mutable struct BoundaryConfig
+    kind::Int32
+    lo::SVector{3, Float64}
+    hi::SVector{3, Float64}
+    r_min::Float64
+    r_max::Float64
+    show_wireframe::Bool
+end
+
+function BoundaryConfig()
+    return BoundaryConfig(
+        Int32(BC_OPEN),
+        SA[-4.0, -4.0, -4.0],
+        SA[4.0, 4.0, 4.0],
+        1.0,
+        4.0,
+        true,
+    )
+end
+
+function copy_boundary(bc::BoundaryConfig)::BoundaryConfig
+    return BoundaryConfig(bc.kind, bc.lo, bc.hi, bc.r_min, bc.r_max, bc.show_wireframe)
+end
+
 mutable struct TrajectoryData
     ts::Vector{Float64}
     xs::Vector{Float64}
@@ -176,6 +273,7 @@ mutable struct TrajectoryData
     gc_xs::Vector{Float64}
     gc_ys::Vector{Float64}
     gc_zs::Vector{Float64}
+    periodic_breaks::Vector{Bool}
     length_unit::String
     length_scale::Float64
     energy_unit::String
@@ -190,6 +288,9 @@ mutable struct TrajectoryData
     bounds_min::SVector{3, Float64}
     bounds_max::SVector{3, Float64}
     has_gc::Bool
+    exit_fate::TestParticle.ExitFate
+    boundary_snap::BoundaryConfig
+    error_msg::String
 end
 
 function TrajectoryData()
@@ -198,10 +299,14 @@ function TrajectoryData()
         Float64[], Float64[], Float64[],
         Float64[], Float64[],
         Float64[], Float64[], Float64[], Float64[],
+        Bool[],
         "Re", 1.0, "MeV", "uT",
         0.0, 0.0, 0.0, 0.0, 0.0, false, 0.0,
         SA[-1.0, -1.0, -1.0], SA[1.0, 1.0, 1.0],
         false,
+        TestParticle.FATE_ACTIVE,
+        BoundaryConfig(),
+        "",
     )
 end
 
@@ -237,6 +342,9 @@ end
 
 @inline _static_field(f::F) where {F} = TestParticle.Field{false, F}(f)
 
+@inline _eval_vec3(::TestParticle.ZeroField, r, t) = SA[0.0, 0.0, 0.0]
+@inline _eval_vec3(f, r, t) = SVector{3, Float64}(f(r, t))
+
 function _selected_boris_alg(solver::Int32)
     if solver == Int32(SOLVER_MB4)
         return BorisPushers.MultistepBoris4(; n = 2)
@@ -253,6 +361,202 @@ function _solve_boris(prob, solver::Int32, dt::Float64, stride::Int64)
         return solve(prob, alg; dt = dt, saveat = Float64(stride) * abs(dt))
     end
     return solve(prob, alg; dt = dt)
+end
+
+function build_boundary(
+        bc::BoundaryConfig, unit_to_si::Float64 = 1.0,
+    )::TestParticle.AbstractBoundary
+    k = bc.kind
+    k == Int32(BC_OPEN) && return TestParticle.OpenBoundary()
+    if k in (
+            Int32(BC_ABSORBING_BOX),
+            Int32(BC_REFLECTING_BOX),
+            Int32(BC_PERIODIC_BOX),
+        )
+        lo_si = bc.lo * unit_to_si
+        hi_si = bc.hi * unit_to_si
+        all(hi_si .> lo_si) ||
+            throw(ArgumentError("Box boundary requires hi > lo on all axes."))
+        if k == Int32(BC_ABSORBING_BOX)
+            return TestParticle.AbsorbingBox(lo_si, hi_si)
+        elseif k == Int32(BC_REFLECTING_BOX)
+            return TestParticle.ReflectingBox(lo_si, hi_si)
+        else
+            return TestParticle.PeriodicBox(lo_si, hi_si)
+        end
+    elseif k == Int32(BC_ABSORBING_SPHERE)
+        r_si = bc.r_max * unit_to_si
+        r_si > 0.0 || throw(ArgumentError("Sphere radius must be positive."))
+        return TestParticle.AbsorbingSphere(r_si)
+    elseif k == Int32(BC_ABSORBING_SHELL)
+        r_in = bc.r_min * unit_to_si
+        r_out = bc.r_max * unit_to_si
+        (r_in >= 0.0 && r_out > r_in) ||
+            throw(ArgumentError("Shell requires 0 <= r_min < r_max."))
+        return TestParticle.AbsorbingShell(r_in, r_out)
+    end
+    return TestParticle.OpenBoundary()
+end
+
+function _classify_absorbing_fate(
+        r_end::SVector{3, Float64},
+        t_end_sol::Float64,
+        t_eff::Float64,
+        dt::Float64,
+        b::TestParticle.AbsorbingShell,
+    )::TestParticle.ExitFate
+    TestParticle.is_outside(r_end, b) && return TestParticle.boundary_fate(r_end, b)
+    if t_end_sol < t_eff - 0.5 * abs(dt)
+        d = norm(r_end - b.center)
+        return abs(d - b.r_min) < abs(d - b.r_max) ?
+            TestParticle.FATE_INNER_BOUNDARY : TestParticle.FATE_OUTER_BOUNDARY
+    end
+    return TestParticle.FATE_ACTIVE
+end
+
+function _classify_absorbing_fate(
+        r_end::SVector{3, Float64},
+        t_end_sol::Float64,
+        t_eff::Float64,
+        dt::Float64,
+        b::Union{TestParticle.AbsorbingBox, TestParticle.AbsorbingSphere},
+    )::TestParticle.ExitFate
+    TestParticle.is_outside(r_end, b) && return TestParticle.FATE_OUTER_BOUNDARY
+    t_end_sol < t_eff - 0.5 * abs(dt) && return TestParticle.FATE_OUTER_BOUNDARY
+    return TestParticle.FATE_ACTIVE
+end
+
+function _solve_boris_with_boundary(
+        prob,
+        solver::Int32,
+        dt::Float64,
+        nt::Int64,
+        stride::Int64,
+        boundary::TestParticle.OpenBoundary,
+        ::Bool,
+    )
+    sol = _solve_boris(prob, solver, dt, stride)
+    ts = Vector{Float64}(sol.t)
+    us = SVector{6, Float64}[SVector{6, Float64}(u) for u in sol.u]
+    breaks = fill(false, length(ts))
+    return ts, us, breaks, TestParticle.FATE_ACTIVE
+end
+
+function _solve_boris_with_boundary(
+        prob,
+        solver::Int32,
+        dt::Float64,
+        nt::Int64,
+        stride::Int64,
+        boundary::Union{
+            TestParticle.AbsorbingBox,
+            TestParticle.AbsorbingSphere,
+            TestParticle.AbsorbingShell,
+        },
+        ::Bool,
+    )
+    u0 = SVector{6, Float64}(prob.u0)
+    r0 = SA[u0[1], u0[2], u0[3]]
+    if TestParticle.is_outside(r0, boundary)
+        return Float64[0.0], SVector{6, Float64}[u0], Bool[false],
+            TestParticle.boundary_fate(r0, boundary)
+    end
+    alg = _selected_boris_alg(solver)
+    sol = if stride > Int64(1)
+        solve(
+            prob, alg;
+            dt = dt, saveat = Float64(stride) * abs(dt), isoutside = boundary,
+        )
+    else
+        solve(prob, alg; dt = dt, isoutside = boundary)
+    end
+    ts = Vector{Float64}(sol.t)
+    us = SVector{6, Float64}[SVector{6, Float64}(u) for u in sol.u]
+    breaks = fill(false, length(ts))
+    u_end = us[end]
+    r_end = SA[u_end[1], u_end[2], u_end[3]]
+    fate = _classify_absorbing_fate(r_end, ts[end], prob.tspan[2], dt, boundary)
+    return ts, us, breaks, fate
+end
+
+function _solve_boris_with_boundary(
+        prob,
+        ::Int32,
+        dt::Float64,
+        nt::Int64,
+        stride::Int64,
+        boundary::Union{TestParticle.PeriodicBox, TestParticle.ReflectingBox},
+        relativistic::Bool,
+    )
+    p = prob.p
+    u0 = SVector{6, Float64}(prob.u0)
+    r = SA[u0[1], u0[2], u0[3]]
+    u_vel = SA[u0[4], u0[5], u0[6]]
+    r, u_vel, _ = TestParticle.apply_boundary(r, u_vel, boundary)
+
+    nsave_est = fld(nt, stride) + Int64(2)
+    ts = Float64[]
+    us = SVector{6, Float64}[]
+    breaks = Bool[]
+    sizehint!(ts, nsave_est)
+    sizehint!(us, nsave_est)
+    sizehint!(breaks, nsave_est)
+
+    push!(ts, 0.0)
+    push!(us, SA[r[1], r[2], r[3], u_vel[1], u_vel[2], u_vel[3]])
+    push!(breaks, false)
+
+    q2m = p.q2m
+    qdt2m = 0.5 * q2m * dt
+    inv_c2 = inv(TestParticle.c^2)
+    E0 = _eval_vec3(p.E, r, 0.0)
+    B0 = _eval_vec3(p.B, r, 0.0)
+    u_half = if relativistic
+        BorisPushers.update_velocity_boris(u_vel, E0, B0, -0.5 * qdt2m, inv_c2)
+    else
+        BorisPushers.update_velocity_boris(u_vel, E0, B0, -0.5 * qdt2m)
+    end
+
+    wrapped_since_save = false
+    for it in Int64(1):nt
+        t_vel = Float64(it - Int64(1)) * dt
+        E_val = _eval_vec3(p.E, r, t_vel)
+        B_val = _eval_vec3(p.B, r, t_vel)
+        u_half = if relativistic
+            BorisPushers.update_velocity_boris(u_half, E_val, B_val, qdt2m, inv_c2)
+        else
+            BorisPushers.update_velocity_boris(u_half, E_val, B_val, qdt2m)
+        end
+        v_half = if relativistic
+            gamma = sqrt(1.0 + (u_half ⋅ u_half) * inv_c2)
+            u_half / gamma
+        else
+            u_half
+        end
+        r_raw = r + v_half * dt
+        r_bc, u_bc, _ = TestParticle.apply_boundary(r_raw, u_half, boundary)
+        if boundary isa TestParticle.PeriodicBox && r_bc != r_raw
+            wrapped_since_save = true
+        end
+        if rem(it, stride) == Int64(0) || it == nt
+            t_cur = Float64(it) * dt
+            E_s = _eval_vec3(p.E, r_bc, t_cur)
+            B_s = _eval_vec3(p.B, r_bc, t_cur)
+            u_save = if relativistic
+                BorisPushers.update_velocity_boris(u_bc, E_s, B_s, 0.5 * qdt2m, inv_c2)
+            else
+                BorisPushers.update_velocity_boris(u_bc, E_s, B_s, 0.5 * qdt2m)
+            end
+            push!(ts, t_cur)
+            push!(us, SA[r_bc[1], r_bc[2], r_bc[3], u_save[1], u_save[2], u_save[3]])
+            push!(breaks, wrapped_since_save)
+            wrapped_since_save = false
+        end
+        r = r_bc
+        u_half = u_bc
+    end
+
+    return ts, us, breaks, TestParticle.FATE_ACTIVE
 end
 
 function _trace_gc_rk4!(
@@ -300,6 +604,7 @@ function _trace_gc_rk4!(
             k4 = TestParticle.trace_gc(y + dt * k3, p, t + dt)
         end
         y = y + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
+        all(isfinite, y) || break
         if rem(it, stride) == Int64(0) || it == nt
             push!(data.gc_ts, Float64(it) * dt)
             push!(data.gc_xs, y[1] * length_scale)
@@ -307,13 +612,15 @@ function _trace_gc_rk4!(
             push!(data.gc_zs, y[3] * length_scale)
         end
     end
-    data.has_gc = true
+    data.has_gc = length(data.gc_ts) >= 2
     return nothing
 end
 
 function _populate_common!(
         data::TrajectoryData,
-        sol,
+        ts::Vector{Float64},
+        us::Vector{SVector{6, Float64}},
+        breaks::Vector{Bool},
         bfunc,
         efield_const::SVector{3, Float64},
         p,
@@ -322,10 +629,7 @@ function _populate_common!(
         b_scale::Float64;
         relativistic::Bool = false,
     )::Nothing
-    ts = sol.t
-    us = sol.u
     n = length(ts)
-
     resize!(data.ts, n)
     resize!(data.xs, n)
     resize!(data.ys, n)
@@ -335,6 +639,7 @@ function _populate_common!(
     resize!(data.vzs, n)
     resize!(data.energy, n)
     resize!(data.bmag, n)
+    resize!(data.periodic_breaks, n)
 
     min_x = Inf; min_y = Inf; min_z = Inf
     max_x = -Inf; max_y = -Inf; max_z = -Inf
@@ -367,9 +672,12 @@ function _populate_common!(
         data.vxs[i] = v[1]
         data.vys[i] = v[2]
         data.vzs[i] = v[3]
+        data.periodic_breaks[i] = i <= length(breaks) ? breaks[i] : false
 
         data.energy[i] = ke_j * energy_scale
-        data.bmag[i] = norm(bfunc(r)) * b_scale
+        b_vec = _eval_vec3(bfunc, r, ts[i])
+        b_n = norm(b_vec)
+        data.bmag[i] = isfinite(b_n) ? b_n * b_scale : 0.0
 
         e_tot = ke_j - p.q * (
             efield_const[1] * r[1] +
@@ -416,8 +724,69 @@ function _expand_bounds_for_gc!(data::TrajectoryData)::Nothing
     return nothing
 end
 
-function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
+function _expand_bounds_for_boundary!(
+        data::TrajectoryData, bc::BoundaryConfig,
+    )::Nothing
+    (bc.kind == Int32(BC_OPEN) || !bc.show_wireframe) && return nothing
+    min_x, min_y, min_z = data.bounds_min
+    max_x, max_y, max_z = data.bounds_max
+    if bc.kind in (
+            Int32(BC_ABSORBING_BOX),
+            Int32(BC_REFLECTING_BOX),
+            Int32(BC_PERIODIC_BOX),
+        )
+        min_x = min(min_x, bc.lo[1])
+        min_y = min(min_y, bc.lo[2])
+        min_z = min(min_z, bc.lo[3])
+        max_x = max(max_x, bc.hi[1])
+        max_y = max(max_y, bc.hi[2])
+        max_z = max(max_z, bc.hi[3])
+    else
+        rm = bc.r_max
+        min_x = min(min_x, -rm)
+        min_y = min(min_y, -rm)
+        min_z = min(min_z, -rm)
+        max_x = max(max_x, rm)
+        max_y = max(max_y, rm)
+        max_z = max(max_z, rm)
+    end
+    data.bounds_min = SA[min_x, min_y, min_z]
+    data.bounds_max = SA[max_x, max_y, max_z]
+    return nothing
+end
+
+function _build_preset_eb(scen::Int32, params::SimParams)
+    if scen == Int32(SCENARIO_DIPOLE)
+        return TestParticle.ZeroField(), _static_field(DipoleBField()),
+            SA[0.0, 0.0, 0.0], true
+    elseif scen == Int32(SCENARIO_EXB)
+        ex_nv = clamp(params.p1, 0.0, 8.0)
+        bz_nt = clamp(params.p2, 5.0, 25.0)
+        e0 = SA[ex_nv * 1.0e-9, 0.0, 0.0]
+        b0 = SA[0.0, 0.0, bz_nt * 1.0e-9]
+        return _static_field(ConstVecField(e0)), _static_field(ConstVecField(b0)),
+            e0, true
+    elseif scen == Int32(SCENARIO_XLINE)
+        ey_mv = clamp(params.p2, 0.0, 0.5)
+        bn_nt = clamp(params.p3, 0.2, 4.0)
+        l_m = 0.5 * TestParticle.Rₑ
+        e0 = SA[0.0, ey_mv * 1.0e-3, 0.0]
+        return _static_field(ConstVecField(e0)),
+            _static_field(XLineBField(20.0e-9, bn_nt * 1.0e-9, l_m)), e0, true
+    else
+        b0_nt = clamp(params.p1, 5.0, 25.0)
+        return TestParticle.ZeroField(),
+            _static_field(CurvedBField(b0_nt * 1.0e-9)), SA[0.0, 0.0, 0.0], true
+    end
+end
+
+function run_simulation!(
+        data::TrajectoryData,
+        params::SimParams,
+        bc::BoundaryConfig = BoundaryConfig(),
+    )::Nothing
     t0_ns = time_ns()
+    data.error_msg = ""
     scen = params.scenario
     species = params.species == Int32(2) ? TestParticle.Electron : TestParticle.Proton
 
@@ -444,8 +813,11 @@ function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
             min_nt = Int64(200), max_nt = Int64(50_000), max_pts = Int64(1600),
         )
 
+        boundary = build_boundary(bc, TestParticle.Rₑ)
         prob = TraceProblem{RelativisticOrbit}(u0, (0.0, grid.t_eff), p)
-        sol = _solve_boris(prob, params.solver, grid.dt, grid.stride)
+        ts, us, breaks, fate = _solve_boris_with_boundary(
+            prob, params.solver, grid.dt, grid.nt, grid.stride, boundary, true,
+        )
 
         inv_re = inv(TestParticle.Rₑ)
         data.length_unit = "Re"
@@ -454,20 +826,22 @@ function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
         data.b_unit = "uT"
         data.t_gyro = t_gyro
         data.t_requested = t_end
-        data.t_simulated = grid.t_eff
+        data.t_simulated = ts[end]
         data.dt_used = grid.dt
         data.time_capped = grid.capped
+        data.exit_fate = fate
+        data.boundary_snap = copy_boundary(bc)
 
         energy_scale = inv(1.0e6 * abs(p.q))
         _populate_common!(
-            data, sol, bfunc, SA[0.0, 0.0, 0.0], p, inv_re, energy_scale, 1.0e6;
+            data, ts, us, breaks, p.B, SA[0.0, 0.0, 0.0], p, inv_re, energy_scale, 1.0e6;
             relativistic = true,
         )
 
-        if params.show_gc
-            gc_dt = min(0.005, max(grid.t_eff / 300.0, 1.0e-5))
+        if params.show_gc && ts[end] > 0.0
+            gc_dt = min(0.005, max(ts[end] / 300.0, 1.0e-5))
             _trace_gc_rk4!(
-                data, u0, p, grid.t_eff, gc_dt, inv_re; relativistic = true
+                data, u0, p, ts[end], gc_dt, inv_re; relativistic = true
             )
         else
             data.has_gc = false
@@ -497,7 +871,7 @@ function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
         bfunc = ConstVecField(b0)
         p = TestParticle.prepare(;
             E = _static_field(efunc), B = _static_field(bfunc),
-            species = species
+            species = species,
         )
 
         r0 = SA[1.0, 0.0, 0.0]
@@ -512,8 +886,11 @@ function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
             min_nt = Int64(200), max_nt = Int64(50_000), max_pts = Int64(1000),
         )
 
+        boundary = build_boundary(bc, 1.0)
         prob = TraceProblem(u0, (0.0, grid.t_eff), p)
-        sol = _solve_boris(prob, params.solver, grid.dt, grid.stride)
+        ts, us, breaks, fate = _solve_boris_with_boundary(
+            prob, params.solver, grid.dt, grid.nt, grid.stride, boundary, false,
+        )
 
         data.length_unit = "m"
         data.length_scale = 1.0
@@ -521,14 +898,16 @@ function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
         data.b_unit = "nT"
         data.t_gyro = t_gyro
         data.t_requested = t_end
-        data.t_simulated = grid.t_eff
+        data.t_simulated = ts[end]
         data.dt_used = grid.dt
         data.time_capped = grid.capped
+        data.exit_fate = fate
+        data.boundary_snap = copy_boundary(bc)
 
         energy_scale = 1.0e9 / abs(p.q)
-        _populate_common!(data, sol, bfunc, e0, p, 1.0, energy_scale, 1.0e9)
+        _populate_common!(data, ts, us, breaks, p.B, e0, p, 1.0, energy_scale, 1.0e9)
 
-        if params.show_gc
+        if params.show_gc && bc.kind == Int32(BC_OPEN)
             xgc0 = TestParticle.get_gc(u0, p; use_vE = true)
             bhat = b0 / b_mag
             v_gc = (e0 × b0) / (b_mag * b_mag) + (v0 ⋅ bhat) * bhat
@@ -561,7 +940,7 @@ function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
         efunc = ConstVecField(e0)
         p = TestParticle.prepare(;
             E = _static_field(efunc), B = _static_field(bfunc),
-            species = species
+            species = species,
         )
 
         gamma0, u_mag = _energy_to_proper_speed(ek0_kev * 1.0e3, p)
@@ -577,8 +956,11 @@ function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
             min_nt = Int64(250), max_nt = Int64(50_000), max_pts = Int64(1200),
         )
 
+        boundary = build_boundary(bc, TestParticle.Rₑ)
         prob = TraceProblem{RelativisticOrbit}(u0, (0.0, grid.t_eff), p)
-        sol = _solve_boris(prob, params.solver, grid.dt, grid.stride)
+        ts, us, breaks, fate = _solve_boris_with_boundary(
+            prob, params.solver, grid.dt, grid.nt, grid.stride, boundary, true,
+        )
 
         inv_re = inv(TestParticle.Rₑ)
         data.length_unit = "Re"
@@ -587,13 +969,15 @@ function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
         data.b_unit = "nT"
         data.t_gyro = t_gyro
         data.t_requested = t_end
-        data.t_simulated = grid.t_eff
+        data.t_simulated = ts[end]
         data.dt_used = grid.dt
         data.time_capped = grid.capped
+        data.exit_fate = fate
+        data.boundary_snap = copy_boundary(bc)
 
         energy_scale = inv(1.0e3 * abs(p.q))
         _populate_common!(
-            data, sol, bfunc, e0, p, inv_re, energy_scale, 1.0e9;
+            data, ts, us, breaks, p.B, e0, p, inv_re, energy_scale, 1.0e9;
             relativistic = true,
         )
         data.has_gc = false
@@ -618,8 +1002,11 @@ function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
             min_nt = Int64(200), max_nt = Int64(50_000), max_pts = Int64(1000),
         )
 
+        boundary = build_boundary(bc, 1.0)
         prob = TraceProblem(u0, (0.0, grid.t_eff), p)
-        sol = _solve_boris(prob, params.solver, grid.dt, grid.stride)
+        ts, us, breaks, fate = _solve_boris_with_boundary(
+            prob, params.solver, grid.dt, grid.nt, grid.stride, boundary, false,
+        )
 
         data.length_unit = "m"
         data.length_scale = 1.0
@@ -627,17 +1014,21 @@ function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
         data.b_unit = "nT"
         data.t_gyro = t_gyro
         data.t_requested = t_end
-        data.t_simulated = grid.t_eff
+        data.t_simulated = ts[end]
         data.dt_used = grid.dt
         data.time_capped = grid.capped
+        data.exit_fate = fate
+        data.boundary_snap = copy_boundary(bc)
 
         energy_scale = 1.0e9 / abs(p.q)
-        _populate_common!(data, sol, bfunc, SA[0.0, 0.0, 0.0], p, 1.0, energy_scale, 1.0e9)
+        _populate_common!(
+            data, ts, us, breaks, p.B, SA[0.0, 0.0, 0.0], p, 1.0, energy_scale, 1.0e9
+        )
 
-        if params.show_gc
-            gc_dt = min(0.05, max(grid.t_eff / 200.0, 1.0e-5))
+        if params.show_gc && bc.kind == Int32(BC_OPEN) && ts[end] > 0.0
+            gc_dt = min(0.05, max(ts[end] / 200.0, 1.0e-5))
             _trace_gc_rk4!(
-                data, u0, p, grid.t_eff, gc_dt, 1.0;
+                data, u0, p, ts[end], gc_dt, 1.0;
                 max_nt = Int64(1200), max_pts = Int64(600),
             )
             _expand_bounds_for_gc!(data)
@@ -646,6 +1037,177 @@ function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
         end
     end
 
+    _expand_bounds_for_boundary!(data, data.boundary_snap)
+    data.solve_ms = Float64(time_ns() - t0_ns) / 1.0e6
+    return nothing
+end
+
+function _resolve_custom_qm(custom::CustomConfig)::Tuple{Float64, Float64}
+    idx = custom.species_idx
+    idx == Int32(1) && return TestParticle.Proton.q, TestParticle.Proton.m
+    idx == Int32(2) && return TestParticle.Electron.q, TestParticle.Electron.m
+    idx == Int32(3) && return TestParticle.Positron.q, TestParticle.Positron.m
+    q = custom.q_c == 0.0 ? TestParticle.Proton.q : custom.q_c
+    m = custom.m_kg > 0.0 ? custom.m_kg : TestParticle.Proton.m
+    return q, m
+end
+
+function _choose_energy_unit(ke_ev::Float64)::Tuple{String, Float64}
+    a = abs(ke_ev)
+    a >= 1.0e6 && return "MeV", 1.0e-6
+    a >= 1.0e3 && return "keV", 1.0e-3
+    a >= 1.0e-2 && return "eV", 1.0
+    return "neV", 1.0e9
+end
+
+function _choose_b_unit(b_tesla::Float64)::Tuple{String, Float64}
+    a = abs(b_tesla)
+    a >= 0.1 && return "T", 1.0
+    a >= 1.0e-4 && return "mT", 1.0e3
+    a >= 1.0e-7 && return "uT", 1.0e6
+    return "nT", 1.0e9
+end
+
+function run_custom_simulation!(
+        data::TrajectoryData,
+        params::SimParams,
+        custom::CustomConfig,
+        bc::BoundaryConfig,
+        E_field::TestParticle.AbstractField,
+        B_field::TestParticle.AbstractField;
+        e_const::SVector{3, Float64} = SA[0.0, 0.0, 0.0],
+    )::Nothing
+    t0_ns = time_ns()
+    data.error_msg = ""
+
+    q_val, m_val = _resolve_custom_qm(custom)
+    p = TestParticle.prepare(;
+        E = E_field, B = B_field, q = q_val, m = m_val, erased = true,
+    )
+
+    r0 = SA[custom.x0, custom.y0, custom.z0]
+    b_vec0 = _eval_vec3(p.B, r0, 0.0)
+    b0_mag = norm(b_vec0)
+    if !isfinite(b0_mag)
+        data.error_msg = "B(r0) is non-finite (NaN/Inf) at initial position."
+        return nothing
+    end
+
+    c_val = TestParticle.c
+    inv_c2 = inv(c_val^2)
+    gamma0 = 1.0
+    u_vec = SA[0.0, 0.0, 0.0]
+
+    if custom.ic_mode == Int32(IC_CARTESIAN)
+        v0 = SA[custom.vx0, custom.vy0, custom.vz0]
+        if custom.relativistic
+            v_mag = norm(v0)
+            v_cap = 0.999999 * c_val
+            v_eff = v_mag >= v_cap ? v0 * (v_cap / v_mag) : v0
+            gamma0 = inv(sqrt(max(1.0e-12, 1.0 - (v_eff ⋅ v_eff) * inv_c2)))
+            u_vec = gamma0 * v_eff
+        else
+            u_vec = v0
+        end
+    else
+        ek_ev = max(custom.ek_ev, 1.0e-12)
+        alpha = clamp(custom.pitch_deg, 0.0, 180.0) * (Float64(pi) / 180.0)
+        phi = custom.azim_deg * (Float64(pi) / 180.0)
+        bhat = b0_mag > 1.0e-18 ? b_vec0 / b0_mag : SA[0.0, 0.0, 1.0]
+        e1, e2 = TestParticle._unit_perp_vectors(bhat)
+        sin_a, cos_a = sincos(alpha)
+        sin_p, cos_p = sincos(phi)
+        dir = cos_a * bhat + sin_a * (cos_p * e1 + sin_p * e2)
+        if custom.relativistic
+            gamma0, u_mag = _energy_to_proper_speed(ek_ev, p)
+            u_vec = u_mag * dir
+        else
+            v_mag = sqrt(2.0 * ek_ev * abs(q_val) / m_val)
+            u_vec = v_mag * dir
+        end
+    end
+
+    u0 = SA[r0[1], r0[2], r0[3], u_vec[1], u_vec[2], u_vec[3]]
+    t_end = max(custom.t_end, 1.0e-9)
+    t_gyro = b0_mag > 1.0e-18 ?
+        2.0 * Float64(pi) * gamma0 / (abs(p.q2m) * b0_mag) : t_end
+    spg = max(Float64(custom.steps_per_gyro), 4.0)
+    dt_max = b0_mag > 1.0e-18 ? t_gyro / spg : t_end / 400.0
+    grid = _plan_time_grid(
+        t_end, dt_max;
+        min_nt = Int64(200), max_nt = custom.max_nt, max_pts = Int64(1600),
+    )
+
+    boundary = build_boundary(bc, 1.0)
+    prob = if custom.relativistic
+        TraceProblem{RelativisticOrbit}(u0, (0.0, grid.t_eff), p)
+    else
+        TraceProblem(u0, (0.0, grid.t_eff), p)
+    end
+    ts, us, breaks, fate = _solve_boris_with_boundary(
+        prob, params.solver, grid.dt, grid.nt, grid.stride, boundary, custom.relativistic,
+    )
+
+    ref_scale = max(norm(r0), bc.kind == Int32(BC_OPEN) ? 0.0 : bc.r_max)
+    if bc.kind in (
+            Int32(BC_ABSORBING_BOX),
+            Int32(BC_REFLECTING_BOX),
+            Int32(BC_PERIODIC_BOX),
+        )
+        ref_scale = max(ref_scale, norm(bc.lo), norm(bc.hi))
+    end
+    use_re = ref_scale >= 1.0e5
+    length_scale = use_re ? inv(TestParticle.Rₑ) : 1.0
+    data.length_unit = use_re ? "Re" : "m"
+    data.length_scale = length_scale
+
+    u2_0 = u_vec ⋅ u_vec
+    ke0_j = custom.relativistic ?
+        (m_val * u2_0 / (gamma0 + 1.0)) : (0.5 * m_val * u2_0)
+    ke0_ev = ke0_j / max(abs(q_val), 1.0e-30)
+    e_unit, e_mult = _choose_energy_unit(ke0_ev)
+    b_unit, b_scale = _choose_b_unit(b0_mag)
+    data.energy_unit = e_unit
+    data.b_unit = b_unit
+    data.t_gyro = t_gyro
+    data.t_requested = t_end
+    data.t_simulated = ts[end]
+    data.dt_used = grid.dt
+    data.time_capped = grid.capped
+    data.exit_fate = fate
+    data.boundary_snap = BoundaryConfig(
+        bc.kind,
+        bc.lo * length_scale,
+        bc.hi * length_scale,
+        bc.r_min * length_scale,
+        bc.r_max * length_scale,
+        bc.show_wireframe,
+    )
+
+    energy_scale = e_mult / max(abs(q_val), 1.0e-30)
+    _populate_common!(
+        data, ts, us, breaks, p.B, e_const, p, length_scale, energy_scale, b_scale;
+        relativistic = custom.relativistic,
+    )
+
+    if params.show_gc && b0_mag > 1.0e-18 && ts[end] > 0.0 &&
+            bc.kind == Int32(BC_OPEN)
+        try
+            gc_dt = min(max(t_gyro, ts[end] / 400.0), max(ts[end] / 150.0, 1.0e-6))
+            _trace_gc_rk4!(
+                data, u0, p, ts[end], gc_dt, length_scale;
+                relativistic = custom.relativistic,
+                max_nt = Int64(4000), max_pts = Int64(800),
+            )
+            _expand_bounds_for_gc!(data)
+        catch
+            data.has_gc = false
+        end
+    else
+        data.has_gc = false
+    end
+
+    _expand_bounds_for_boundary!(data, data.boundary_snap)
     data.solve_ms = Float64(time_ns() - t0_ns) / 1.0e6
     return nothing
 end

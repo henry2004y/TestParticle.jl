@@ -1,9 +1,66 @@
 const PLOT_MODE_NAMES = String["Energy(t)", "|B|(t)", "X-Z Phase"]
+const SIDEBAR_TABS = String["Setup", "Display"]
+
+mutable struct ControlSpinBoxes
+    x0::SpinBoxState
+    y0::SpinBoxState
+    z0::SpinBoxState
+    vx0::SpinBoxState
+    vy0::SpinBoxState
+    vz0::SpinBoxState
+    ek_ev::SpinBoxState
+    pitch_deg::SpinBoxState
+    azim_deg::SpinBoxState
+    q_c::SpinBoxState
+    m_kg::SpinBoxState
+    t_end::SpinBoxState
+    steps_per_gyro::SpinBoxState
+    bx_lo::SpinBoxState
+    by_lo::SpinBoxState
+    bz_lo::SpinBoxState
+    bx_hi::SpinBoxState
+    by_hi::SpinBoxState
+    bz_hi::SpinBoxState
+    r_min::SpinBoxState
+    r_max::SpinBoxState
+end
+
+function ControlSpinBoxes(c::CustomConfig, bc::BoundaryConfig)
+    return ControlSpinBoxes(
+        SpinBoxState(c.x0; scientific = false),
+        SpinBoxState(c.y0; scientific = false),
+        SpinBoxState(c.z0; scientific = false),
+        SpinBoxState(c.vx0; scientific = true),
+        SpinBoxState(c.vy0; scientific = true),
+        SpinBoxState(c.vz0; scientific = true),
+        SpinBoxState(c.ek_ev; scientific = true),
+        SpinBoxState(c.pitch_deg; scientific = false),
+        SpinBoxState(c.azim_deg; scientific = false),
+        SpinBoxState(c.q_c; scientific = true),
+        SpinBoxState(c.m_kg; scientific = true),
+        SpinBoxState(c.t_end; scientific = false),
+        SpinBoxState(Float64(c.steps_per_gyro); scientific = false),
+        SpinBoxState(bc.lo[1]; scientific = false),
+        SpinBoxState(bc.lo[2]; scientific = false),
+        SpinBoxState(bc.lo[3]; scientific = false),
+        SpinBoxState(bc.hi[1]; scientific = false),
+        SpinBoxState(bc.hi[2]; scientific = false),
+        SpinBoxState(bc.hi[3]; scientific = false),
+        SpinBoxState(bc.r_min; scientific = false),
+        SpinBoxState(bc.r_max; scientific = false),
+    )
+end
 
 mutable struct AppState
     params::SimParams
+    custom::CustomConfig
+    bc::BoundaryConfig
+    spins::ControlSpinBoxes
     data::TrajectoryData
     cam::Camera3D
+    setup_mode::Int32
+    sidebar_tab::Int32
+    auto_run::Bool
     dirty::Bool
     light_mode::Bool
     playing::Bool
@@ -19,6 +76,7 @@ mutable struct AppState
     err_str::String
     tgyro_str::String
     time_cap_str::String
+    fate_str::String
     status_msg::String
 end
 
@@ -33,6 +91,13 @@ function _fmt_sci(v::Float64)::String
         exp10 += 1
     end
     return string(mant_r) * "e" * string(exp10)
+end
+
+function _fate_label(fate::TestParticle.ExitFate)::String
+    fate == TestParticle.FATE_INNER_BOUNDARY && return "Fate: Absorbed (Inner)"
+    fate == TestParticle.FATE_OUTER_BOUNDARY && return "Fate: Absorbed (Outer)"
+    fate == TestParticle.FATE_OUTSIDE && return "Fate: Outside Domain"
+    return "Fate: Active"
 end
 
 function _sync_sliders_from_params!(app::AppState)::Nothing
@@ -135,9 +200,23 @@ function update_plot_views!(app::AppState)::Nothing
 end
 
 function refresh_simulation!(app::AppState)::Nothing
-    run_simulation!(app.data, app.params)
+    try
+        if app.setup_mode == Int32(SETUP_CUSTOM)
+            e_f, b_f, e0, _ = _build_preset_eb(app.params.scenario, app.params)
+            run_custom_simulation!(
+                app.data, app.params, app.custom, app.bc, e_f, b_f;
+                e_const = e0,
+            )
+        else
+            run_simulation!(app.data, app.params, app.bc)
+        end
+    catch e
+        app.data.error_msg = sprint(showerror, e)
+    end
+
     app.err_str = "|dE/E0|: " * _fmt_sci(app.data.rel_energy_err)
     app.tgyro_str = "T_gyro: " * _fmt_sci(app.data.t_gyro) * " s"
+    app.fate_str = _fate_label(app.data.exit_fate)
     app.time_cap_str = if app.data.time_capped
         "t capped: " * _fmt_sci(app.data.t_simulated) * " / " *
             string(round(app.data.t_requested; digits = 2)) * " s"
@@ -149,8 +228,18 @@ function refresh_simulation!(app::AppState)::Nothing
     return nothing
 end
 
-function AppState(; scenario::Int32 = Int32(SCENARIO_DIPOLE), light_mode::Bool = false)
+function AppState(;
+        scenario::Int32 = Int32(SCENARIO_DIPOLE),
+        light_mode::Bool = false,
+        setup_mode::Int32 = Int32(SETUP_PRESET),
+        sidebar_tab::Int32 = Int32(1),
+        bc_kind::Int32 = Int32(BC_OPEN),
+    )
     params = SimParams(; scenario = scenario)
+    custom = CustomConfig()
+    bc = BoundaryConfig()
+    bc.kind = bc_kind
+    spins = ControlSpinBoxes(custom, bc)
     data = TrajectoryData()
     cam = Camera3D()
     reset_camera!(cam, scenario)
@@ -158,8 +247,14 @@ function AppState(; scenario::Int32 = Int32(SCENARIO_DIPOLE), light_mode::Bool =
     pcfg = PlotConfig(; default_domain = dom)
     app = AppState(
         params,
+        custom,
+        bc,
+        spins,
         data,
         cam,
+        setup_mode,
+        sidebar_tab,
+        true,
         true,
         light_mode,
         false,
@@ -175,10 +270,366 @@ function AppState(; scenario::Int32 = Int32(SCENARIO_DIPOLE), light_mode::Bool =
         "|dE/E0|: 0.00e0",
         "T_gyro: 0.00e0 s",
         "",
+        "Fate: Active",
         "Ready",
     )
     refresh_simulation!(app)
     return app
+end
+
+function _spin_row!(
+        ui::UIContext,
+        id_name::String,
+        label::String,
+        st::SpinBoxState,
+        val::Float64,
+        min_v::Float64,
+        max_v::Float64;
+        step::Float64 = 1.0,
+        scientific::Bool = false,
+    )::Tuple{Float64, Bool}
+    begin_hstack!(ui; gap = 6.0f0, weight = 0.0f0)
+    ui_label!(ui, label; size_px = 12.0f0, color = ui.theme.text_muted)
+    ui_spacer!(ui; weight = 1.0f0)
+    new_v, committed = ui_spinbox!(
+        ui, widget_id(id_name), st, val, min_v, max_v;
+        step = step, scientific = scientific, width = 160.0f0, height = 26.0f0,
+    )
+    end_container!(ui)
+    return new_v, committed
+end
+
+function _render_preset_controls!(ui::UIContext, app::AppState)::Nothing
+    th = ui.theme
+    ui_label!(ui, "Boris Solver"; size_px = 12.0f0, color = th.text_muted)
+    new_solver = ui_segmented!(
+        ui, widget_id("tp_solver"), SOLVER_NAMES, app.params.solver;
+        height = 28.0f0,
+    )
+    if new_solver != app.params.solver
+        app.params.solver = new_solver
+        app.dirty = true
+    end
+
+    ui_label!(ui, "Particle Species"; size_px = 12.0f0, color = th.text_muted)
+    new_species = ui_segmented!(
+        ui, widget_id("tp_species"), SPECIES_NAMES, app.params.species;
+        height = 28.0f0,
+    )
+    if new_species != app.params.species
+        app.params.species = new_species
+        app.dirty = true
+    end
+
+    specs = slider_specs(app.params.scenario)
+    ns1 = ui_slider!(
+        ui, widget_id("tp_s1"), specs[1].label, app.s1, specs[1].min_val, specs[1].max_val;
+        width = 230.0f0, height = 34.0f0, is_int = specs[1].is_int,
+    )
+    if abs(ns1 - app.s1) > 1.0f-4
+        app.s1 = ns1
+        app.params.p1 = Float64(ns1)
+        app.dirty = true
+    end
+
+    ns2 = ui_slider!(
+        ui, widget_id("tp_s2"), specs[2].label, app.s2, specs[2].min_val, specs[2].max_val;
+        width = 230.0f0, height = 34.0f0, is_int = specs[2].is_int,
+    )
+    if abs(ns2 - app.s2) > 1.0f-4
+        app.s2 = ns2
+        app.params.p2 = Float64(ns2)
+        app.dirty = true
+    end
+
+    ns3 = ui_slider!(
+        ui, widget_id("tp_s3"), specs[3].label, app.s3, specs[3].min_val, specs[3].max_val;
+        width = 230.0f0, height = 34.0f0, is_int = specs[3].is_int,
+    )
+    if abs(ns3 - app.s3) > 1.0f-4
+        app.s3 = ns3
+        app.params.p3 = Float64(ns3)
+        app.dirty = true
+    end
+
+    ns4 = ui_slider!(
+        ui, widget_id("tp_s4"), specs[4].label, app.s4, specs[4].min_val, specs[4].max_val;
+        width = 230.0f0, height = 34.0f0, is_int = specs[4].is_int,
+    )
+    if abs(ns4 - app.s4) > 1.0f-4
+        app.s4 = ns4
+        app.params.p4 = Float64(ns4)
+        app.dirty = true
+    end
+    return nothing
+end
+
+function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
+    th = ui.theme
+    c = app.custom
+    sp = app.spins
+
+    ui_label!(ui, "Orbit Model"; size_px = 12.0f0, color = th.text_muted)
+    m_idx = c.relativistic ? Int32(2) : Int32(1)
+    new_m = ui_segmented!(ui, widget_id("tp_c_model"), MODEL_NAMES, m_idx; height = 26.0f0)
+    if new_m != m_idx
+        c.relativistic = (new_m == Int32(2))
+        app.auto_run && (app.dirty = true)
+    end
+
+    ui_label!(ui, "Boris Solver"; size_px = 12.0f0, color = th.text_muted)
+    new_solver = ui_segmented!(
+        ui, widget_id("tp_c_solver"), SOLVER_NAMES, app.params.solver;
+        height = 26.0f0,
+    )
+    if new_solver != app.params.solver
+        app.params.solver = new_solver
+        app.auto_run && (app.dirty = true)
+    end
+
+    ui_label!(ui, "Species"; size_px = 12.0f0, color = th.text_muted)
+    new_sp = ui_dropdown!(
+        ui, widget_id("tp_c_species"), c.species_idx, CUSTOM_SPECIES_NAMES;
+        width = 230.0f0, height = 28.0f0,
+    )
+    if new_sp != c.species_idx
+        c.species_idx = new_sp
+        app.auto_run && (app.dirty = true)
+    end
+
+    if c.species_idx == Int32(4)
+        nv, ok = _spin_row!(
+            ui, "tp_c_q", "q [C]", sp.q_c, c.q_c, -1.0e-15, 1.0e-15;
+            step = 1.602e-19, scientific = true,
+        )
+        ok && (c.q_c = nv; app.auto_run && (app.dirty = true))
+        nv, ok = _spin_row!(
+            ui, "tp_c_m", "m [kg]", sp.m_kg, c.m_kg, 1.0e-33, 1.0e-22;
+            step = 1.0e-28, scientific = true,
+        )
+        ok && (c.m_kg = nv; app.auto_run && (app.dirty = true))
+    end
+
+    ui_separator!(ui; label = "Initial State")
+    nv, ok = _spin_row!(
+        ui, "tp_c_x0", "x0 [m]", sp.x0, c.x0, -1.0e9, 1.0e9; step = 0.5,
+    )
+    ok && (c.x0 = nv; app.auto_run && (app.dirty = true))
+    nv, ok = _spin_row!(
+        ui, "tp_c_y0", "y0 [m]", sp.y0, c.y0, -1.0e9, 1.0e9; step = 0.5,
+    )
+    ok && (c.y0 = nv; app.auto_run && (app.dirty = true))
+    nv, ok = _spin_row!(
+        ui, "tp_c_z0", "z0 [m]", sp.z0, c.z0, -1.0e9, 1.0e9; step = 0.5,
+    )
+    ok && (c.z0 = nv; app.auto_run && (app.dirty = true))
+
+    new_ic = ui_segmented!(
+        ui, widget_id("tp_c_icmode"), IC_MODE_NAMES, c.ic_mode; height = 26.0f0,
+    )
+    if new_ic != c.ic_mode
+        c.ic_mode = new_ic
+    end
+
+    if c.ic_mode == Int32(IC_CARTESIAN)
+        nv, ok = _spin_row!(
+            ui, "tp_c_vx0", "vx0 [m/s]", sp.vx0, c.vx0, -3.0e8, 3.0e8;
+            step = 0.5, scientific = true,
+        )
+        ok && (c.vx0 = nv; app.auto_run && (app.dirty = true))
+        nv, ok = _spin_row!(
+            ui, "tp_c_vy0", "vy0 [m/s]", sp.vy0, c.vy0, -3.0e8, 3.0e8;
+            step = 0.5, scientific = true,
+        )
+        ok && (c.vy0 = nv; app.auto_run && (app.dirty = true))
+        nv, ok = _spin_row!(
+            ui, "tp_c_vz0", "vz0 [m/s]", sp.vz0, c.vz0, -3.0e8, 3.0e8;
+            step = 0.5, scientific = true,
+        )
+        ok && (c.vz0 = nv; app.auto_run && (app.dirty = true))
+    else
+        nv, ok = _spin_row!(
+            ui, "tp_c_ek", "Ek [eV]", sp.ek_ev, c.ek_ev, 1.0e-9, 1.0e9;
+            step = 100.0, scientific = true,
+        )
+        ok && (c.ek_ev = nv; app.auto_run && (app.dirty = true))
+        nv, ok = _spin_row!(
+            ui, "tp_c_pitch", "Pitch [deg]", sp.pitch_deg, c.pitch_deg, 0.0, 180.0;
+            step = 5.0,
+        )
+        ok && (c.pitch_deg = nv; app.auto_run && (app.dirty = true))
+        nv, ok = _spin_row!(
+            ui, "tp_c_azim", "Phase [deg]", sp.azim_deg, c.azim_deg, 0.0, 360.0;
+            step = 15.0,
+        )
+        ok && (c.azim_deg = nv; app.auto_run && (app.dirty = true))
+    end
+
+    nv, ok = _spin_row!(
+        ui, "tp_c_tend", "Time [s]", sp.t_end, c.t_end, 1.0e-6, 1.0e4; step = 5.0,
+    )
+    ok && (c.t_end = nv; app.auto_run && (app.dirty = true))
+    nv, ok = _spin_row!(
+        ui, "tp_c_spg", "Steps/gyro", sp.steps_per_gyro, Float64(c.steps_per_gyro),
+        8.0, 200.0; step = 5.0,
+    )
+    ok && (c.steps_per_gyro = Int32(round(Int, nv)); app.auto_run && (app.dirty = true))
+
+    begin_hstack!(ui; gap = 6.0f0, weight = 0.0f0)
+    app.auto_run = ui_toggle!(
+        ui, widget_id("tp_c_autorun"), "Auto", app.auto_run; height = 26.0f0,
+    )
+    run_clicked = ui_button!(
+        ui, widget_id("tp_c_run"), "Run";
+        min_w = 100.0f0, height = 28.0f0, weight = 1.0f0,
+    )
+    run_clicked && (app.dirty = true)
+    end_container!(ui)
+    return nothing
+end
+
+function _render_boundary_controls!(ui::UIContext, app::AppState)::Nothing
+    bc = app.bc
+    sp = app.spins
+    u_lbl = app.setup_mode == Int32(SETUP_CUSTOM) ? "m" : app.data.length_unit
+
+    ui_separator!(ui; label = "Boundary (" * u_lbl * ")")
+    new_kind = ui_dropdown!(
+        ui, widget_id("tp_bc_kind"), bc.kind, BOUNDARY_NAMES;
+        width = 230.0f0, height = 28.0f0,
+    )
+    if new_kind != bc.kind
+        bc.kind = new_kind
+        app.dirty = true
+    end
+
+    if bc.kind in (
+            Int32(BC_ABSORBING_BOX),
+            Int32(BC_REFLECTING_BOX),
+            Int32(BC_PERIODIC_BOX),
+        )
+        lx, ok1 = _spin_row!(
+            ui, "tp_bx_lo", "x min", sp.bx_lo, bc.lo[1], -1.0e9, 1.0e9; step = 0.5,
+        )
+        hx, ok2 = _spin_row!(
+            ui, "tp_bx_hi", "x max", sp.bx_hi, bc.hi[1], -1.0e9, 1.0e9; step = 0.5,
+        )
+        ly, ok3 = _spin_row!(
+            ui, "tp_by_lo", "y min", sp.by_lo, bc.lo[2], -1.0e9, 1.0e9; step = 0.5,
+        )
+        hy, ok4 = _spin_row!(
+            ui, "tp_by_hi", "y max", sp.by_hi, bc.hi[2], -1.0e9, 1.0e9; step = 0.5,
+        )
+        lz, ok5 = _spin_row!(
+            ui, "tp_bz_lo", "z min", sp.bz_lo, bc.lo[3], -1.0e9, 1.0e9; step = 0.5,
+        )
+        hz, ok6 = _spin_row!(
+            ui, "tp_bz_hi", "z max", sp.bz_hi, bc.hi[3], -1.0e9, 1.0e9; step = 0.5,
+        )
+        if ok1 || ok2 || ok3 || ok4 || ok5 || ok6
+            bc.lo = SA[lx, ly, lz]
+            bc.hi = SA[hx, hy, hz]
+            app.dirty = true
+        end
+    elseif bc.kind == Int32(BC_ABSORBING_SPHERE)
+        rm, ok = _spin_row!(
+            ui, "tp_b_rmax", "R max", sp.r_max, bc.r_max, 0.05, 1.0e9; step = 0.5,
+        )
+        ok && (bc.r_max = rm; app.dirty = true)
+    elseif bc.kind == Int32(BC_ABSORBING_SHELL)
+        r1, ok1 = _spin_row!(
+            ui, "tp_b_rmin", "R min", sp.r_min, bc.r_min, 0.0, 1.0e9; step = 0.25,
+        )
+        r2, ok2 = _spin_row!(
+            ui, "tp_b_rmax2", "R max", sp.r_max, bc.r_max, 0.05, 1.0e9; step = 0.5,
+        )
+        if ok1 || ok2
+            bc.r_min = r1
+            bc.r_max = r2
+            app.dirty = true
+        end
+    end
+
+    if bc.kind != Int32(BC_OPEN)
+        new_wf = ui_toggle!(
+            ui, widget_id("tp_bc_wf"), "Show Boundary", bc.show_wireframe; height = 24.0f0,
+        )
+        if new_wf != bc.show_wireframe
+            bc.show_wireframe = new_wf
+            app.dirty = true
+        end
+    end
+    return nothing
+end
+
+function _render_display_tab!(
+        ui::UIContext, app::AppState, metrics::AppMetrics,
+    )::Nothing
+    th = ui.theme
+    app.params.show_full = ui_toggle!(
+        ui, widget_id("tp_tog_full"), "Full Orbit", app.params.show_full; height = 24.0f0,
+    )
+    new_gc = ui_toggle!(
+        ui, widget_id("tp_tog_gc"), "Guiding Center", app.params.show_gc; height = 24.0f0,
+    )
+    if new_gc != app.params.show_gc
+        app.params.show_gc = new_gc
+        app.dirty = true
+    end
+    app.params.show_guides = ui_toggle!(
+        ui, widget_id("tp_tog_guides"), "Field Guides", app.params.show_guides;
+        height = 24.0f0,
+    )
+
+    begin_hstack!(ui; gap = 6.0f0)
+    play_lbl = app.playing ? "Pause" : "Play"
+    play_clicked = ui_button!(
+        ui, widget_id("tp_play"), play_lbl; min_w = 72.0f0, height = 28.0f0, weight = 1.0f0,
+    )
+    if play_clicked
+        app.playing = !app.playing
+        if app.playing && app.play_frac >= 0.99f0
+            app.play_frac = 0.02f0
+        end
+    end
+    full_clicked = ui_button!(
+        ui, widget_id("tp_full_btn"), "Full";
+        min_w = 60.0f0, height = 28.0f0, weight = 1.0f0,
+    )
+    if full_clicked
+        app.playing = false
+        app.play_frac = 1.0f0
+    end
+    end_container!(ui)
+
+    new_frac = ui_slider!(
+        ui, widget_id("tp_prog"), "Progress", app.play_frac, 0.02f0, 1.0f0;
+        width = 230.0f0, height = 32.0f0,
+    )
+    if abs(new_frac - app.play_frac) > 1.0f-4
+        app.play_frac = new_frac
+    end
+
+    ui_separator!(ui; label = "Diagnostics")
+    ui_metric!(ui, "Solve (ms)", Float32(app.data.solve_ms); size_px = 13.0f0)
+    ui_metric!(
+        ui, "Samples", Float32(length(app.data.ts)); is_int = true, size_px = 13.0f0,
+    )
+    ui_metric!(ui, "FPS", metrics.fps; size_px = 13.0f0)
+    ui_label!(ui, app.err_str; size_px = 12.0f0, mono = true, color = th.text_muted)
+    ui_label!(ui, app.tgyro_str; size_px = 12.0f0, mono = true, color = th.text_muted)
+    ui_label!(ui, app.fate_str; size_px = 12.0f0, mono = true, color = th.text_muted)
+    if !isempty(app.time_cap_str)
+        ui_label!(
+            ui, app.time_cap_str; size_px = 12.0f0, mono = true, color = th.warning,
+        )
+    end
+    if !isempty(app.data.error_msg)
+        ui_label!(
+            ui, app.data.error_msg; size_px = 12.0f0, mono = true, color = th.danger,
+        )
+    end
+    return nothing
 end
 
 function render_app!(
@@ -216,7 +667,8 @@ function render_app!(
     begin_hstack!(ui; gap = 10.0f0, padding = Edges(2.0f0, 6.0f0), weight = 0.0f0)
     ui_label!(ui, "TestParticle.jl"; size_px = 16.0f0, bold = true, color = th.accent)
     ui_label!(
-        ui, "Interactive Charged Particle Explorer"; size_px = 13.0f0, color = th.text_muted
+        ui, "Interactive Charged Particle Explorer";
+        size_px = 13.0f0, color = th.text_muted,
     )
     ui_spacer!(ui; weight = 1.0f0)
     ui_label!(ui, "Scenario:"; size_px = 13.0f0)
@@ -233,14 +685,14 @@ function render_app!(
         app.dirty = true
     end
     new_light = ui_toggle!(
-        ui, widget_id("tp_theme"), "Light", app.light_mode; height = 28.0f0
+        ui, widget_id("tp_theme"), "Light", app.light_mode; height = 28.0f0,
     )
     if new_light != app.light_mode
         app.light_mode = new_light
         update_plot_views!(app)
     end
     reset_btn = ui_button!(
-        ui, widget_id("tp_reset_cam"), "Reset View"; min_w = 94.0f0, height = 30.0f0
+        ui, widget_id("tp_reset_cam"), "Reset View"; min_w = 94.0f0, height = 30.0f0,
     )
     if reset_btn
         reset_camera!(app.cam, app.params.scenario)
@@ -250,129 +702,43 @@ function render_app!(
     # Main 2-pane split: sidebar (left) | 3D viewport + plot (right)
     begin_split!(
         ui, widget_id("tp_main_split");
-        vertical = false, default_ratio = 0.27f0, min_px = 260.0f0, weight = 1.0f0,
+        vertical = false, default_ratio = 0.28f0, min_px = 280.0f0, weight = 1.0f0,
     )
 
     begin_panel!(
-        ui, "Simulation Controls"; padding = Edges(10.0f0), gap = 6.0f0, weight = 1.0f0
+        ui, "Controls"; padding = Edges(10.0f0), gap = 6.0f0, weight = 1.0f0,
     )
-    ui_label!(ui, "Boris Solver"; size_px = 12.0f0, color = th.text_muted)
-    new_solver = ui_segmented!(
-        ui, widget_id("tp_solver"), SOLVER_NAMES, app.params.solver;
-        height = 28.0f0,
+    app.sidebar_tab = ui_tab_bar!(
+        ui, widget_id("tp_sidebar_tab"), app.sidebar_tab, SIDEBAR_TABS; height = 30.0f0,
     )
-    if new_solver != app.params.solver
-        app.params.solver = new_solver
-        app.dirty = true
-    end
-
-    ui_label!(ui, "Particle Species"; size_px = 12.0f0, color = th.text_muted)
-    new_species = ui_segmented!(
-        ui, widget_id("tp_species"), SPECIES_NAMES, app.params.species;
-        height = 28.0f0,
-    )
-    if new_species != app.params.species
-        app.params.species = new_species
-        app.dirty = true
-    end
-
-    specs = slider_specs(app.params.scenario)
-    ns1 = ui_slider!(
-        ui, widget_id("tp_s1"), specs[1].label, app.s1, specs[1].min_val, specs[1].max_val;
-        width = 220.0f0, height = 34.0f0, is_int = specs[1].is_int,
-    )
-    if abs(ns1 - app.s1) > 1.0f-4
-        app.s1 = ns1
-        app.params.p1 = Float64(ns1)
-        app.dirty = true
-    end
-
-    ns2 = ui_slider!(
-        ui, widget_id("tp_s2"), specs[2].label, app.s2, specs[2].min_val, specs[2].max_val;
-        width = 220.0f0, height = 34.0f0, is_int = specs[2].is_int,
-    )
-    if abs(ns2 - app.s2) > 1.0f-4
-        app.s2 = ns2
-        app.params.p2 = Float64(ns2)
-        app.dirty = true
-    end
-
-    ns3 = ui_slider!(
-        ui, widget_id("tp_s3"), specs[3].label, app.s3, specs[3].min_val, specs[3].max_val;
-        width = 220.0f0, height = 34.0f0, is_int = specs[3].is_int,
-    )
-    if abs(ns3 - app.s3) > 1.0f-4
-        app.s3 = ns3
-        app.params.p3 = Float64(ns3)
-        app.dirty = true
-    end
-
-    ns4 = ui_slider!(
-        ui, widget_id("tp_s4"), specs[4].label, app.s4, specs[4].min_val, specs[4].max_val;
-        width = 220.0f0, height = 34.0f0, is_int = specs[4].is_int,
-    )
-    if abs(ns4 - app.s4) > 1.0f-4
-        app.s4 = ns4
-        app.params.p4 = Float64(ns4)
-        app.dirty = true
-    end
-
-    ui_separator!(ui; label = "Display & Playback")
-    app.params.show_full = ui_toggle!(
-        ui, widget_id("tp_tog_full"), "Full Orbit", app.params.show_full; height = 24.0f0,
-    )
-    new_gc = ui_toggle!(
-        ui, widget_id("tp_tog_gc"), "Guiding Center", app.params.show_gc; height = 24.0f0,
-    )
-    if new_gc != app.params.show_gc
-        app.params.show_gc = new_gc
-        app.dirty = true
-    end
-    app.params.show_guides = ui_toggle!(
-        ui, widget_id("tp_tog_guides"), "Field Guides", app.params.show_guides;
-        height = 24.0f0,
-    )
-
-    begin_hstack!(ui; gap = 6.0f0)
-    play_lbl = app.playing ? "Pause" : "Play"
-    play_clicked = ui_button!(
-        ui, widget_id("tp_play"), play_lbl; min_w = 72.0f0, height = 28.0f0, weight = 1.0f0
-    )
-    if play_clicked
-        app.playing = !app.playing
-        if app.playing && app.play_frac >= 0.99f0
-            app.play_frac = 0.02f0
-        end
-    end
-    full_clicked = ui_button!(
-        ui, widget_id("tp_full_btn"), "Full";
-        min_w = 60.0f0, height = 28.0f0, weight = 1.0f0,
-    )
-    if full_clicked
-        app.playing = false
-        app.play_frac = 1.0f0
-    end
-    end_container!(ui)
-
-    new_frac = ui_slider!(
-        ui, widget_id("tp_prog"), "Progress", app.play_frac, 0.02f0, 1.0f0;
-        width = 220.0f0, height = 32.0f0,
-    )
-    if abs(new_frac - app.play_frac) > 1.0f-4
-        app.play_frac = new_frac
-    end
-
-    ui_separator!(ui; label = "Diagnostics")
-    ui_metric!(ui, "Solve (ms)", Float32(app.data.solve_ms); size_px = 13.0f0)
-    ui_metric!(ui, "Samples", Float32(length(app.data.ts)); is_int = true, size_px = 13.0f0)
-    ui_metric!(ui, "FPS", metrics.fps; size_px = 13.0f0)
-    ui_label!(ui, app.err_str; size_px = 12.0f0, mono = true, color = th.text_muted)
-    ui_label!(ui, app.tgyro_str; size_px = 12.0f0, mono = true, color = th.text_muted)
-    if !isempty(app.time_cap_str)
-        ui_label!(
-            ui, app.time_cap_str; size_px = 12.0f0, mono = true, color = th.warning
+    begin_scroll!(ui, widget_id("tp_side_scroll"); gap = 6.0f0, weight = 1.0f0)
+    if app.sidebar_tab == Int32(1)
+        new_mode = ui_segmented!(
+            ui, widget_id("tp_setup_mode"), SETUP_MODE_NAMES, app.setup_mode;
+            height = 28.0f0,
         )
+        if new_mode != app.setup_mode
+            app.setup_mode = new_mode
+            app.dirty = true
+        end
+        if app.setup_mode == Int32(SETUP_PRESET)
+            _render_preset_controls!(ui, app)
+        else
+            _render_custom_controls!(ui, app)
+        end
+        _render_boundary_controls!(ui, app)
+    else
+        _render_display_tab!(ui, app, metrics)
     end
+    end_scroll!(ui)
+
+    # Compact always-visible status line at bottom of sidebar
+    ui_separator!(ui)
+    begin_hstack!(ui; gap = 8.0f0, weight = 0.0f0)
+    ui_label!(ui, app.err_str; size_px = 11.0f0, mono = true, color = th.text_muted)
+    ui_spacer!(ui; weight = 1.0f0)
+    ui_label!(ui, app.fate_str; size_px = 11.0f0, mono = true, color = th.text_muted)
+    end_container!(ui)
     end_container!(ui)
 
     split_second!(ui)
@@ -387,7 +753,7 @@ function render_app!(
     split_second!(ui)
 
     begin_panel!(
-        ui, "Trajectory Telemetry"; padding = Edges(10.0f0), gap = 6.0f0, weight = 1.0f0
+        ui, "Trajectory Telemetry"; padding = Edges(10.0f0), gap = 6.0f0, weight = 1.0f0,
     )
     begin_hstack!(ui; gap = 8.0f0, weight = 0.0f0)
     new_pmode = ui_segmented!(
@@ -399,7 +765,7 @@ function render_app!(
         update_plot_views!(app)
     end
     plot_reset_clicked = ui_button!(
-        ui, widget_id("tp_plot_reset"), "Reset Zoom"; min_w = 90.0f0, height = 26.0f0
+        ui, widget_id("tp_plot_reset"), "Reset Zoom"; min_w = 90.0f0, height = 26.0f0,
     )
     if plot_reset_clicked
         reset_plot_zoom!(app.plot_state)
@@ -430,8 +796,10 @@ function render_app!(
     end_base!(ui, list)
     vr, can_interact = begin_canvas!(ui, list, viewport_id)
     handle_viewport_input!(app.cam, ui, vr, can_interact)
+    hud_lbl = app.setup_mode == Int32(SETUP_CUSTOM) ? "Custom Setup" : ""
     draw_viewport3d!(
-        list, ui, vr, app.cam, app.data, app.params, app.play_frac, app.light_mode
+        list, ui, vr, app.cam, app.data, app.params, app.play_frac, app.light_mode;
+        hud_label = hud_lbl,
     )
     end_canvas!(ui, list)
     end_overlays!(ui, list)
@@ -444,6 +812,9 @@ function render_screenshot(
         width::Int = 1280,
         height::Int = 800,
         light_mode::Bool = false,
+        setup_mode::Int32 = Int32(SETUP_PRESET),
+        sidebar_tab::Int32 = Int32(1),
+        bc_kind::Int32 = Int32(BC_OPEN),
     )::Bool
     fdir = joinpath(pkgdir(Strata), "assets", "fonts")
     font_path = joinpath(fdir, "DejaVuSans.ttf")
@@ -456,7 +827,13 @@ function render_screenshot(
     ui = UIContext(atlas, inp)
     list = DrawList(65536)
     fb = Framebuffer(width, height)
-    app = AppState(; scenario = scenario, light_mode = light_mode)
+    app = AppState(;
+        scenario = scenario,
+        light_mode = light_mode,
+        setup_mode = setup_mode,
+        sidebar_tab = sidebar_tab,
+        bc_kind = bc_kind,
+    )
     metrics = AppMetrics()
     metrics.fps = 60.0f0
 

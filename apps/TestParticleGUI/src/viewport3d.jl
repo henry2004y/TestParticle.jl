@@ -126,6 +126,7 @@ function _draw_wire_polyline_circle!(
         axis_mode::Int,
         phi::Float64,
         nseg::Int,
+        rad::Float64 = 1.0,
     )::Nothing
     sp, cp = sincos(phi)
     prev_x = 0.0f0
@@ -134,9 +135,9 @@ function _draw_wire_polyline_circle!(
         th = 2.0 * Float64(pi) * Float64(i) / Float64(nseg)
         st, ct = sincos(th)
         if axis_mode == 1
-            wx, wy, wz = ct, st, 0.0
+            wx, wy, wz = rad * ct, rad * st, 0.0
         else
-            wx, wy, wz = ct * cp, ct * sp, st
+            wx, wy, wz = rad * ct * cp, rad * ct * sp, rad * st
         end
         sx, sy, _ = project_point(cam, center, inv_span, r, wx, wy, wz)
         if i > 0
@@ -271,6 +272,64 @@ function _draw_triad!(
     return nothing
 end
 
+function _draw_boundary_wireframe!(
+        list::DrawList,
+        cam::Camera3D,
+        center::SVector{3, Float32},
+        inv_span::Float32,
+        r::Rect,
+        bc::BoundaryConfig,
+        light_mode::Bool,
+    )::Nothing
+    (bc.kind == Int32(BC_OPEN) || !bc.show_wireframe) && return nothing
+
+    col = if bc.kind == Int32(BC_REFLECTING_BOX)
+        light_mode ? rgba(5, 150, 105, 150) : rgba(52, 211, 153, 140)
+    elseif bc.kind == Int32(BC_PERIODIC_BOX)
+        light_mode ? rgba(124, 58, 237, 150) : rgba(167, 139, 250, 140)
+    else
+        light_mode ? rgba(217, 119, 6, 155) : rgba(251, 191, 36, 140)
+    end
+
+    if bc.kind in (
+            Int32(BC_ABSORBING_BOX),
+            Int32(BC_REFLECTING_BOX),
+            Int32(BC_PERIODIC_BOX),
+        )
+        x0, y0, z0 = bc.lo[1], bc.lo[2], bc.lo[3]
+        x1, y1, z1 = bc.hi[1], bc.hi[2], bc.hi[3]
+        corners = (
+            (x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+            (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1),
+        )
+        edges = (
+            (1, 2), (2, 3), (3, 4), (4, 1),
+            (5, 6), (6, 7), (7, 8), (8, 5),
+            (1, 5), (2, 6), (3, 7), (4, 8),
+        )
+        for (a, b) in edges
+            ca = corners[a]
+            cb = corners[b]
+            ax, ay, _ = project_point(cam, center, inv_span, r, ca[1], ca[2], ca[3])
+            bx, by, _ = project_point(cam, center, inv_span, r, cb[1], cb[2], cb[3])
+            draw!(list, Line(Vec2(ax, ay), Vec2(bx, by)), Stroke(col, 1.3f0))
+        end
+    else
+        for (axis_m, phi) in ((1, 0.0), (2, 0.0), (2, 0.5 * Float64(pi)))
+            _draw_wire_polyline_circle!(
+                list, cam, center, inv_span, r, col, 1.3f0, axis_m, phi, 48, bc.r_max,
+            )
+            if bc.kind == Int32(BC_ABSORBING_SHELL) && bc.r_min > 0.0
+                _draw_wire_polyline_circle!(
+                    list, cam, center, inv_span, r, with_alpha(col, 0x80),
+                    1.1f0, axis_m, phi, 48, bc.r_min,
+                )
+            end
+        end
+    end
+    return nothing
+end
+
 function draw_viewport3d!(
         list::DrawList,
         ui::UIContext,
@@ -279,7 +338,8 @@ function draw_viewport3d!(
         data::TrajectoryData,
         params::SimParams,
         play_frac::Float32,
-        light_mode::Bool,
+        light_mode::Bool;
+        hud_label::String = "",
     )::Nothing
     (r.w <= 8.0f0 || r.h <= 8.0f0) && return nothing
     th = ui.theme
@@ -311,9 +371,9 @@ function draw_viewport3d!(
 
     if params.show_guides
         grid_col = light_mode ? rgba(15, 23, 42, 24) : rgba(56, 189, 248, 28)
-        if params.scenario == Int32(SCENARIO_DIPOLE)
+        if isempty(hud_label) && params.scenario == Int32(SCENARIO_DIPOLE)
             _draw_dipole_guides!(list, cam, center, inv_span, r, params.p3, light_mode)
-        elseif params.scenario == Int32(SCENARIO_XLINE)
+        elseif isempty(hud_label) && params.scenario == Int32(SCENARIO_XLINE)
             _draw_plane_grid!(
                 list, cam, center, inv_span, r, bmin, bmax, 0.0, grid_col, true
             )
@@ -323,6 +383,10 @@ function draw_viewport3d!(
             )
         end
     end
+
+    _draw_boundary_wireframe!(
+        list, cam, center, inv_span, r, data.boundary_snap, light_mode,
+    )
 
     n_total = length(data.xs)
     n_draw = n_total > 0 ? clamp(round(Int, Float64(play_frac) * n_total), 1, n_total) : 0
@@ -339,7 +403,8 @@ function draw_viewport3d!(
             sx, sy, _ = project_point(
                 cam, center, inv_span, r, data.xs[i], data.ys[i], data.zs[i]
             )
-            if i > 1
+            is_break = i <= length(data.periodic_breaks) && data.periodic_breaks[i]
+            if i > 1 && !is_break
                 cval = if use_b_color
                     Float32((data.bmag[i] - b_min_v) / b_span)
                 else
@@ -385,7 +450,8 @@ function draw_viewport3d!(
 
     # Top-left compact HUD pill
     scen_idx = clamp(Int(params.scenario), 1, length(SCENARIO_NAMES))
-    hud_title = SCENARIO_NAMES[scen_idx] * " (" * data.length_unit * ")"
+    base_title = isempty(hud_label) ? SCENARIO_NAMES[scen_idx] : hud_label
+    hud_title = base_title * " (" * data.length_unit * ")"
     hud_sub = "Drag: Rotate  |  Scroll: Zoom"
     pill_w = 248.0f0
     pill_h = 42.0f0
