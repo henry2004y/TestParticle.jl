@@ -72,10 +72,12 @@ mutable struct AppState
     interp_order::Int32
     slice_hm::HeatmapState
     slice_data::Matrix{Float64}
+    slice_tmp::Matrix{Float64}
     slice_plane::Int32
     slice_qty::Int32
     slice_frac::Float32
     slice_dirty::Bool
+    slice_error_msg::String
     auto_run::Bool
     dirty::Bool
     light_mode::Bool
@@ -234,6 +236,7 @@ function refresh_simulation!(app::AppState)::Nothing
                 app.field_bundle.E_field,
                 app.field_bundle.B_field;
                 e_const = app.field_bundle.e_const,
+                has_const_e = app.field_bundle.has_const_e,
             )
         else
             run_simulation!(app.data, app.params, app.bc)
@@ -242,7 +245,9 @@ function refresh_simulation!(app::AppState)::Nothing
         app.data.error_msg = sprint(showerror, e)
     end
 
-    app.err_str = "|dE/E0|: " * _fmt_sci(app.data.rel_energy_err)
+    app.err_str = app.data.has_energy_err ?
+        ("|dE/E0|: " * _fmt_sci(app.data.rel_energy_err)) :
+        "|dE/E0|: N/A"
     app.tgyro_str = "T_gyro: " * _fmt_sci(app.data.t_gyro) * " s"
     app.fate_str = _fate_label(app.data.exit_fate)
     app.time_cap_str = if app.data.time_capped
@@ -259,28 +264,35 @@ end
 
 function _refresh_slice!(app::AppState)::Nothing
     d = app.data
-    b_f, e_f = if app.setup_mode == Int32(SETUP_CUSTOM)
-        app.field_bundle.B_field, app.field_bundle.E_field
-    else
-        ef, bf, _, _ = _build_preset_eb(app.params.scenario, app.params)
-        bf, ef
+    try
+        b_f, e_f = if app.setup_mode == Int32(SETUP_CUSTOM)
+            app.field_bundle.B_field, app.field_bundle.E_field
+        else
+            ef, bf, _, _ = _build_preset_eb(app.params.scenario, app.params)
+            bf, ef
+        end
+        val_scale = app.slice_qty == Int32(1) ? 1.0e9 : 1.0
+        sample_field_slice!(
+            app.slice_tmp,
+            b_f,
+            e_f,
+            d.bounds_min,
+            d.bounds_max,
+            inv(max(d.length_scale, 1.0e-30)),
+            app.slice_plane,
+            Float64(app.slice_frac),
+            app.slice_qty,
+            0.0,
+            val_scale,
+        )
+        copyto!(app.slice_data, app.slice_tmp)
+        update_heatmap!(app.slice_hm, app.slice_data)
+        app.slice_error_msg = ""
+    catch err
+        app.slice_error_msg = "Field slice error: " * sprint(showerror, err)
+    finally
+        app.slice_dirty = false
     end
-    val_scale = app.slice_qty == Int32(1) ? 1.0e9 : 1.0
-    sample_field_slice!(
-        app.slice_data,
-        b_f,
-        e_f,
-        d.bounds_min,
-        d.bounds_max,
-        inv(max(d.length_scale, 1.0e-30)),
-        app.slice_plane,
-        Float64(app.slice_frac),
-        app.slice_qty,
-        0.0,
-        val_scale,
-    )
-    update_heatmap!(app.slice_hm, app.slice_data)
-    app.slice_dirty = false
     return nothing
 end
 
@@ -307,6 +319,7 @@ function AppState(;
     file_dialog = FileDialogState()
     slice_hm = HeatmapState(48, 48; cmap = CMAP_VIRIDIS)
     slice_data = zeros(Float64, 48, 48)
+    slice_tmp = zeros(Float64, 48, 48)
     bundle = if field_source == Int32(FIELD_ANALYTICAL)
         compile_analytical_fields(code_buffer_string(code_buf))
     elseif field_source == Int32(FIELD_FILE) && !isempty(file_path)
@@ -334,10 +347,12 @@ function AppState(;
         Int32(1),
         slice_hm,
         slice_data,
+        slice_tmp,
         Int32(1),
         Int32(1),
         0.5f0,
         true,
+        "",
         true,
         true,
         light_mode,
@@ -513,6 +528,7 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
     )
     if new_ic != c.ic_mode
         c.ic_mode = new_ic
+        app.auto_run && (app.dirty = true)
     end
 
     if c.ic_mode == Int32(IC_CARTESIAN)
@@ -999,6 +1015,11 @@ function render_app!(
 
     # Compact always-visible status line at bottom of sidebar
     ui_separator!(ui)
+    if !isempty(app.data.error_msg)
+        ui_label!(
+            ui, app.data.error_msg; size_px = 11.0f0, mono = true, color = th.danger,
+        )
+    end
     begin_hstack!(ui; gap = 8.0f0, weight = 0.0f0)
     ui_label!(ui, app.err_str; size_px = 11.0f0, mono = true, color = th.text_muted)
     ui_spacer!(ui; weight = 1.0f0)
@@ -1073,6 +1094,11 @@ function render_app!(
 
         q_lbl = app.slice_qty == Int32(1) ? "|B| [nT]" : "|E| [V/m]"
         p_lbl = SLICE_PLANE_NAMES[clamp(Int(app.slice_plane), 1, 3)]
+        if !isempty(app.slice_error_msg)
+            ui_label!(
+                ui, app.slice_error_msg; size_px = 11.0f0, mono = true, color = th.danger,
+            )
+        end
         ui_heatmap!(
             ui, widget_id("tp_slice_hm"), app.slice_hm, app.slice_data;
             title = q_lbl * " Slice (" * p_lbl * ")",
