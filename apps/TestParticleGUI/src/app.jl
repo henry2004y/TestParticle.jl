@@ -18,6 +18,7 @@ mutable struct AppState
     s4::Float32
     err_str::String
     tgyro_str::String
+    time_cap_str::String
     status_msg::String
 end
 
@@ -137,6 +138,12 @@ function refresh_simulation!(app::AppState)::Nothing
     run_simulation!(app.data, app.params)
     app.err_str = "|dE/E0|: " * _fmt_sci(app.data.rel_energy_err)
     app.tgyro_str = "T_gyro: " * _fmt_sci(app.data.t_gyro) * " s"
+    app.time_cap_str = if app.data.time_capped
+        "t capped: " * _fmt_sci(app.data.t_simulated) * " / " *
+            string(round(app.data.t_requested; digits = 2)) * " s"
+    else
+        ""
+    end
     update_plot_views!(app)
     app.dirty = false
     return nothing
@@ -167,6 +174,7 @@ function AppState(; scenario::Int32 = Int32(SCENARIO_DIPOLE), light_mode::Bool =
         Float32(params.p4),
         "|dE/E0|: 0.00e0",
         "T_gyro: 0.00e0 s",
+        "",
         "Ready",
     )
     refresh_simulation!(app)
@@ -360,6 +368,11 @@ function render_app!(
     ui_metric!(ui, "FPS", metrics.fps; size_px = 13.0f0)
     ui_label!(ui, app.err_str; size_px = 12.0f0, mono = true, color = th.text_muted)
     ui_label!(ui, app.tgyro_str; size_px = 12.0f0, mono = true, color = th.text_muted)
+    if !isempty(app.time_cap_str)
+        ui_label!(
+            ui, app.time_cap_str; size_px = 12.0f0, mono = true, color = th.warning
+        )
+    end
     end_container!(ui)
 
     split_second!(ui)

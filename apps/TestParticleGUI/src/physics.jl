@@ -182,6 +182,10 @@ mutable struct TrajectoryData
     b_unit::String
     rel_energy_err::Float64
     t_gyro::Float64
+    t_requested::Float64
+    t_simulated::Float64
+    dt_used::Float64
+    time_capped::Bool
     solve_ms::Float64
     bounds_min::SVector{3, Float64}
     bounds_max::SVector{3, Float64}
@@ -195,10 +199,40 @@ function TrajectoryData()
         Float64[], Float64[],
         Float64[], Float64[], Float64[], Float64[],
         "Re", 1.0, "MeV", "uT",
-        0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, false, 0.0,
         SA[-1.0, -1.0, -1.0], SA[1.0, 1.0, 1.0],
         false,
     )
+end
+
+@inline function _energy_to_proper_speed(ek_ev::Float64, p)::Tuple{Float64, Float64}
+    dgamma = ek_ev * abs(p.q) / (p.m * TestParticle.c^2)
+    gamma0 = 1.0 + dgamma
+    u_mag = TestParticle.c * sqrt(max(0.0, dgamma * (dgamma + 2.0)))
+    return gamma0, u_mag
+end
+
+function _plan_time_grid(
+        t_req::Float64,
+        dt_max::Float64;
+        min_nt::Int64 = Int64(200),
+        max_nt::Int64 = Int64(50_000),
+        max_pts::Int64 = Int64(1600),
+    )
+    nt_req = max(min_nt, ceil(Int64, abs(t_req) / dt_max))
+    if nt_req <= max_nt
+        nt = nt_req
+        dt = t_req / Float64(nt)
+        t_eff = t_req
+        capped = false
+    else
+        nt = max_nt
+        dt = dt_max
+        t_eff = Float64(nt) * dt
+        capped = true
+    end
+    stride = max(Int64(1), cld(nt, max_pts - Int64(1)))
+    return (; nt, dt, t_eff, stride, capped)
 end
 
 @inline _static_field(f::F) where {F} = TestParticle.Field{false, F}(f)
@@ -228,12 +262,17 @@ function _trace_gc_rk4!(
         t_end::Float64,
         dt_target::Float64,
         length_scale::Float64;
+        relativistic::Bool = false,
         min_nt::Int64 = Int64(150),
-        max_nt::Int64 = Int64(2000),
+        max_nt::Int64 = Int64(20_000),
         max_pts::Int64 = Int64(800),
     )::Nothing
-    y = TestParticle.full_to_gc(u0, p)
-    nt = clamp(round(Int64, abs(t_end) / dt_target), min_nt, max_nt)
+    y = if relativistic
+        TestParticle.full_to_gc(u0, p; model = RelativisticGuidingCenter())
+    else
+        TestParticle.full_to_gc(u0, p)
+    end
+    nt = clamp(ceil(Int64, abs(t_end) / dt_target), min_nt, max_nt)
     dt = t_end / Float64(nt)
     stride = max(Int64(1), cld(nt, max_pts - Int64(1)))
 
@@ -249,10 +288,17 @@ function _trace_gc_rk4!(
 
     for it in Int64(1):nt
         t = Float64(it - Int64(1)) * dt
-        k1 = TestParticle.trace_gc(y, p, t)
-        k2 = TestParticle.trace_gc(y + 0.5 * dt * k1, p, t + 0.5 * dt)
-        k3 = TestParticle.trace_gc(y + 0.5 * dt * k2, p, t + 0.5 * dt)
-        k4 = TestParticle.trace_gc(y + dt * k3, p, t + dt)
+        if relativistic
+            k1 = TestParticle.trace_gc_relativistic(y, p, t)
+            k2 = TestParticle.trace_gc_relativistic(y + 0.5 * dt * k1, p, t + 0.5 * dt)
+            k3 = TestParticle.trace_gc_relativistic(y + 0.5 * dt * k2, p, t + 0.5 * dt)
+            k4 = TestParticle.trace_gc_relativistic(y + dt * k3, p, t + dt)
+        else
+            k1 = TestParticle.trace_gc(y, p, t)
+            k2 = TestParticle.trace_gc(y + 0.5 * dt * k1, p, t + 0.5 * dt)
+            k3 = TestParticle.trace_gc(y + 0.5 * dt * k2, p, t + 0.5 * dt)
+            k4 = TestParticle.trace_gc(y + dt * k3, p, t + dt)
+        end
         y = y + (dt / 6.0) * (k1 + 2.0 * k2 + 2.0 * k3 + k4)
         if rem(it, stride) == Int64(0) || it == nt
             push!(data.gc_ts, Float64(it) * dt)
@@ -273,7 +319,8 @@ function _populate_common!(
         p,
         length_scale::Float64,
         energy_scale::Float64,
-        b_scale::Float64,
+        b_scale::Float64;
+        relativistic::Bool = false,
     )::Nothing
     ts = sol.t
     us = sol.u
@@ -293,14 +340,25 @@ function _populate_common!(
     max_x = -Inf; max_y = -Inf; max_z = -Inf
     e0_tot = 0.0
     e_max_err = 0.0
+    inv_c2 = inv(TestParticle.c^2)
 
     @inbounds for i in 1:n
         ui = us[i]
         r = SA[ui[1], ui[2], ui[3]]
-        v = SA[ui[4], ui[5], ui[6]]
+        u_vec = SA[ui[4], ui[5], ui[6]]
         xs_d = r[1] * length_scale
         ys_d = r[2] * length_scale
         zs_d = r[3] * length_scale
+
+        if relativistic
+            u2 = u_vec[1]^2 + u_vec[2]^2 + u_vec[3]^2
+            gamma = sqrt(1.0 + u2 * inv_c2)
+            v = u_vec / gamma
+            ke_j = p.m * u2 / (gamma + 1.0)
+        else
+            v = u_vec
+            ke_j = 0.5 * p.m * (v[1]^2 + v[2]^2 + v[3]^2)
+        end
 
         data.ts[i] = ts[i]
         data.xs[i] = xs_d
@@ -310,7 +368,6 @@ function _populate_common!(
         data.vys[i] = v[2]
         data.vzs[i] = v[3]
 
-        ke_j = 0.5 * p.m * (v[1]^2 + v[2]^2 + v[3]^2)
         data.energy[i] = ke_j * energy_scale
         data.bmag[i] = norm(bfunc(r)) * b_scale
 
@@ -372,21 +429,23 @@ function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
 
         bfunc = DipoleBField()
         p = TestParticle.prepare(; B = _static_field(bfunc), species = species)
-        v_mag = TestParticle.energy2velocity(ek_mev * 1.0e6; species = species)
+        gamma0, u_mag = _energy_to_proper_speed(ek_mev * 1.0e6, p)
         alpha = pitch_deg * (Float64(pi) / 180.0)
         r0 = TestParticle.sph2cart(l_shell * TestParticle.Rₑ, Float64(pi) / 2.0, 0.0)
-        v0 = TestParticle.sph2cart(v_mag, alpha, 0.0)
-        u0 = SA[r0[1], r0[2], r0[3], v0[1], v0[2], v0[3]]
+        u_vec = TestParticle.sph2cart(u_mag, alpha, 0.0)
+        u0 = SA[r0[1], r0[2], r0[3], u_vec[1], u_vec[2], u_vec[3]]
 
         b_eq = norm(bfunc(r0))
-        t_gyro = 2.0 * Float64(pi) / (abs(p.q2m) * b_eq)
-        dt_raw = min(1.0e-4, t_gyro / 25.0)
-        nt = clamp(round(Int64, t_end / dt_raw), Int64(200), Int64(25_000))
-        dt = t_end / Float64(nt)
-        stride = max(Int64(1), cld(nt, Int64(1600)))
+        t_gyro = 2.0 * Float64(pi) * gamma0 / (abs(p.q2m) * b_eq)
+        t_gyro_min = t_gyro * sin(alpha)^2
+        dt_max = t_gyro_min / 25.0
+        grid = _plan_time_grid(
+            t_end, dt_max;
+            min_nt = Int64(200), max_nt = Int64(50_000), max_pts = Int64(1600),
+        )
 
-        prob = TraceProblem(u0, (0.0, t_end), p)
-        sol = _solve_boris(prob, params.solver, dt, stride)
+        prob = TraceProblem{RelativisticOrbit}(u0, (0.0, grid.t_eff), p)
+        sol = _solve_boris(prob, params.solver, grid.dt, grid.stride)
 
         inv_re = inv(TestParticle.Rₑ)
         data.length_unit = "Re"
@@ -394,14 +453,22 @@ function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
         data.energy_unit = "MeV"
         data.b_unit = "uT"
         data.t_gyro = t_gyro
+        data.t_requested = t_end
+        data.t_simulated = grid.t_eff
+        data.dt_used = grid.dt
+        data.time_capped = grid.capped
 
         energy_scale = inv(1.0e6 * abs(p.q))
         _populate_common!(
-            data, sol, bfunc, SA[0.0, 0.0, 0.0], p, inv_re, energy_scale, 1.0e6
+            data, sol, bfunc, SA[0.0, 0.0, 0.0], p, inv_re, energy_scale, 1.0e6;
+            relativistic = true,
         )
 
         if params.show_gc
-            _trace_gc_rk4!(data, u0, p, t_end, 0.005, inv_re)
+            gc_dt = min(0.005, max(grid.t_eff / 300.0, 1.0e-5))
+            _trace_gc_rk4!(
+                data, u0, p, grid.t_eff, gc_dt, inv_re; relativistic = true
+            )
         else
             data.has_gc = false
         end
@@ -439,25 +506,30 @@ function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
 
         b_mag = norm(b0)
         t_gyro = 2.0 * Float64(pi) / (abs(p.q2m) * b_mag)
-        dt_raw = min(0.02, t_gyro / 40.0)
-        nt = clamp(round(Int64, t_end / dt_raw), Int64(200), Int64(12_000))
-        dt = t_end / Float64(nt)
-        stride = max(Int64(1), cld(nt, Int64(1000)))
+        dt_max = min(0.05, t_gyro / 40.0)
+        grid = _plan_time_grid(
+            t_end, dt_max;
+            min_nt = Int64(200), max_nt = Int64(50_000), max_pts = Int64(1000),
+        )
 
-        prob = TraceProblem(u0, (0.0, t_end), p)
-        sol = _solve_boris(prob, params.solver, dt, stride)
+        prob = TraceProblem(u0, (0.0, grid.t_eff), p)
+        sol = _solve_boris(prob, params.solver, grid.dt, grid.stride)
 
         data.length_unit = "m"
         data.length_scale = 1.0
         data.energy_unit = "neV"
         data.b_unit = "nT"
         data.t_gyro = t_gyro
+        data.t_requested = t_end
+        data.t_simulated = grid.t_eff
+        data.dt_used = grid.dt
+        data.time_capped = grid.capped
 
         energy_scale = 1.0e9 / abs(p.q)
         _populate_common!(data, sol, bfunc, e0, p, 1.0, energy_scale, 1.0e9)
 
         if params.show_gc
-            xgc0 = TestParticle.get_gc(u0, p)
+            xgc0 = TestParticle.get_gc(u0, p; use_vE = true)
             bhat = b0 / b_mag
             v_gc = (e0 × b0) / (b_mag * b_mag) + (v0 ⋅ bhat) * bhat
             n = length(data.ts)
@@ -492,22 +564,21 @@ function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
             species = species
         )
 
-        ek_j = ek0_kev * 1.0e3 * abs(p.q)
-        gamma0 = 1.0 + ek_j / (p.m * TestParticle.c^2)
-        v_mag = TestParticle.c * sqrt(max(0.0, 1.0 - inv(gamma0 * gamma0)))
+        gamma0, u_mag = _energy_to_proper_speed(ek0_kev * 1.0e3, p)
         r0 = SA[-TestParticle.Rₑ, 0.0, 0.1 * TestParticle.Rₑ]
-        v0 = SA[v_mag, 0.0, 0.0]
-        u0 = SA[r0[1], r0[2], r0[3], v0[1], v0[2], v0[3]]
+        u0 = SA[r0[1], r0[2], r0[3], u_mag, 0.0, 0.0]
 
-        b_mag = max(norm(bfunc(r0)), 1.0e-12)
-        t_gyro = 2.0 * Float64(pi) / (abs(p.q2m) * b_mag)
-        dt_raw = min(0.05, t_gyro / 25.0)
-        nt = clamp(round(Int64, t_end / dt_raw), Int64(250), Int64(20_000))
-        dt = t_end / Float64(nt)
-        stride = max(Int64(1), cld(nt, Int64(1200)))
+        b_local = max(norm(bfunc(r0)), 1.0e-12)
+        t_gyro = 2.0 * Float64(pi) * gamma0 / (abs(p.q2m) * b_local)
+        b_ref = max(b_local, hypot(20.0e-9, bn_nt * 1.0e-9))
+        dt_max = 2.0 * Float64(pi) * gamma0 / (abs(p.q2m) * b_ref) / 25.0
+        grid = _plan_time_grid(
+            t_end, dt_max;
+            min_nt = Int64(250), max_nt = Int64(50_000), max_pts = Int64(1200),
+        )
 
-        prob = TraceProblem(u0, (0.0, t_end), p)
-        sol = _solve_boris(prob, params.solver, dt, stride)
+        prob = TraceProblem{RelativisticOrbit}(u0, (0.0, grid.t_eff), p)
+        sol = _solve_boris(prob, params.solver, grid.dt, grid.stride)
 
         inv_re = inv(TestParticle.Rₑ)
         data.length_unit = "Re"
@@ -515,9 +586,16 @@ function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
         data.energy_unit = "keV"
         data.b_unit = "nT"
         data.t_gyro = t_gyro
+        data.t_requested = t_end
+        data.t_simulated = grid.t_eff
+        data.dt_used = grid.dt
+        data.time_capped = grid.capped
 
         energy_scale = inv(1.0e3 * abs(p.q))
-        _populate_common!(data, sol, bfunc, e0, p, inv_re, energy_scale, 1.0e9)
+        _populate_common!(
+            data, sol, bfunc, e0, p, inv_re, energy_scale, 1.0e9;
+            relativistic = true,
+        )
         data.has_gc = false
     else
         b0_nt = clamp(params.p1, 5.0, 25.0)
@@ -534,26 +612,33 @@ function run_simulation!(data::TrajectoryData, params::SimParams)::Nothing
 
         b_mag = norm(bfunc(r0))
         t_gyro = 2.0 * Float64(pi) / (abs(p.q2m) * b_mag)
-        dt_raw = min(0.02, t_gyro / 40.0)
-        nt = clamp(round(Int64, t_end / dt_raw), Int64(200), Int64(12_000))
-        dt = t_end / Float64(nt)
-        stride = max(Int64(1), cld(nt, Int64(1000)))
+        dt_max = min(0.05, t_gyro / 40.0)
+        grid = _plan_time_grid(
+            t_end, dt_max;
+            min_nt = Int64(200), max_nt = Int64(50_000), max_pts = Int64(1000),
+        )
 
-        prob = TraceProblem(u0, (0.0, t_end), p)
-        sol = _solve_boris(prob, params.solver, dt, stride)
+        prob = TraceProblem(u0, (0.0, grid.t_eff), p)
+        sol = _solve_boris(prob, params.solver, grid.dt, grid.stride)
 
         data.length_unit = "m"
         data.length_scale = 1.0
         data.energy_unit = "neV"
         data.b_unit = "nT"
         data.t_gyro = t_gyro
+        data.t_requested = t_end
+        data.t_simulated = grid.t_eff
+        data.dt_used = grid.dt
+        data.time_capped = grid.capped
 
         energy_scale = 1.0e9 / abs(p.q)
         _populate_common!(data, sol, bfunc, SA[0.0, 0.0, 0.0], p, 1.0, energy_scale, 1.0e9)
 
         if params.show_gc
+            gc_dt = min(0.05, max(grid.t_eff / 200.0, 1.0e-5))
             _trace_gc_rk4!(
-                data, u0, p, t_end, 0.05, 1.0; max_nt = Int64(1200), max_pts = Int64(600)
+                data, u0, p, grid.t_eff, gc_dt, 1.0;
+                max_nt = Int64(1200), max_pts = Int64(600),
             )
             _expand_bounds_for_gc!(data)
         else
