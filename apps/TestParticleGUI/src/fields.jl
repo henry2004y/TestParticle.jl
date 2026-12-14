@@ -213,8 +213,8 @@ end
 const ActiveFieldBundle = FieldModel
 
 @inline function _dipole_b(r::Vec3)::Vec3
-    r2 = norm2(r)
-    r_mag = sqrt(max(r2, 1.0))
+    r2 = max(norm2(r), 1.0)
+    r_mag = sqrt(r2)
     inv_r3 = inv(r2 * r_mag)
     inv_r5 = inv_r3 / r2
     mdotr = dot3(BMOMENT_EARTH, r)
@@ -270,12 +270,39 @@ end
     im1 = max(i0 - 1, 1)
     ip1 = i0 + 1
     ip2 = min(i0 + 2, n)
+    @inbounds begin
+        h1 = coords[ip1] - coords[i0]
+        h0 = i0 > 1 ? coords[i0] - coords[im1] : 0.0
+        h2 = ip1 < n ? coords[ip2] - coords[ip1] : 0.0
+    end
     u2 = u * u
     u3 = u2 * u
-    w0 = -0.5 * u + u2 - 0.5 * u3
-    w1 = 1.0 - 2.5 * u2 + 1.5 * u3
-    w2 = 0.5 * u + 2.0 * u2 - 1.5 * u3
-    w3 = -0.5 * u2 + 0.5 * u3
+    h00 = 2.0 * u3 - 3.0 * u2 + 1.0
+    h10 = u3 - 2.0 * u2 + u
+    h01 = -2.0 * u3 + 3.0 * u2
+    h11 = u3 - u2
+    if i0 > 1
+        a0 = -h1 / (h0 * (h0 + h1))
+        a1 = (h1 - h0) / (h0 * h1)
+        a2 = h0 / (h1 * (h0 + h1))
+    else
+        a0 = 0.0
+        a1 = -1.0 / h1
+        a2 = 1.0 / h1
+    end
+    if ip1 < n
+        b1 = -h2 / (h1 * (h1 + h2))
+        b2 = (h2 - h1) / (h1 * h2)
+        b3 = h1 / (h2 * (h1 + h2))
+    else
+        b1 = -1.0 / h1
+        b2 = 1.0 / h1
+        b3 = 0.0
+    end
+    w0 = h10 * h1 * a0
+    w1 = h00 + h10 * h1 * a1 + h11 * h1 * b1
+    w2 = h01 + h10 * h1 * a2 + h11 * h1 * b2
+    w3 = h11 * h1 * b3
     return true, im1, i0, ip1, ip2, w0, w1, w2, w3
 end
 
@@ -850,7 +877,16 @@ function write_tpfield(
         ey::Vector{Float64} = Float64[],
         ez::Vector{Float64} = Float64[],
     )::String
-    has_e = !isempty(ex) && !isempty(ey) && !isempty(ez)
+    axis_err = _validate_grid_axes(xs, ys, zs)
+    isempty(axis_err) || throw(ArgumentError(axis_err))
+    npts = length(xs) * length(ys) * length(zs)
+    (length(bx) == npts && length(by) == npts && length(bz) == npts) ||
+        throw(ArgumentError("B field component lengths must equal nx*ny*nz ($npts)."))
+    any_e = !isempty(ex) || !isempty(ey) || !isempty(ez)
+    if any_e && !(length(ex) == npts && length(ey) == npts && length(ez) == npts)
+        throw(ArgumentError("E field component lengths must equal nx*ny*nz ($npts)."))
+    end
+    has_e = any_e
     dir = dirname(abspath(path))
     isdir(dir) || mkpath(dir)
     open(path, "w") do io

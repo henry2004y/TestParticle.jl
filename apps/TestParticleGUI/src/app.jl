@@ -653,7 +653,7 @@ function _render_boundary_controls!(ui::UIContext, app::AppState)::Nothing
         end
     elseif bc.kind == Int32(BC_ABSORBING_SPHERE)
         rm, ok = _spin_row!(
-            ui, "tp_b_rmax", "R max", sp.r_max, bc.r_max, 0.05, 1.0e9; step = 0.5,
+            ui, "tp_b_rmax", "R max", sp.r_max, bc.r_max, 1.0e-6, 1.0e9; step = 0.5,
         )
         ok && (bc.r_max = rm; app.dirty = true)
     elseif bc.kind == Int32(BC_ABSORBING_SHELL)
@@ -661,7 +661,7 @@ function _render_boundary_controls!(ui::UIContext, app::AppState)::Nothing
             ui, "tp_b_rmin", "R min", sp.r_min, bc.r_min, 0.0, 1.0e9; step = 0.25,
         )
         r2, ok2 = _spin_row!(
-            ui, "tp_b_rmax2", "R max", sp.r_max, bc.r_max, 0.05, 1.0e9; step = 0.5,
+            ui, "tp_b_rmax2", "R max", sp.r_max, bc.r_max, 1.0e-6, 1.0e9; step = 0.5,
         )
         if ok1 || ok2
             bc.r_min = r1
@@ -695,8 +695,20 @@ function _prepare_custom_for_external_field!(
     return nothing
 end
 
+function _rescale_active_bc!(
+        app::AppState, old_unit::Float64, new_unit::Float64,
+    )::Nothing
+    if old_unit != new_unit && new_unit > 0.0
+        _rescale_boundary!(app.bc, old_unit / new_unit)
+    end
+    return nothing
+end
+
 function _activate_custom_field!(app::AppState, bundle::ActiveFieldBundle)::Nothing
     was_preset = app.setup_mode == Int32(SETUP_PRESET)
+    if was_preset
+        _rescale_active_bc!(app, _preset_unit_to_si(app.params.scenario), 1.0)
+    end
     app.setup_mode = Int32(SETUP_CUSTOM)
     _prepare_custom_for_external_field!(app, bundle)
     was_preset && reset_camera!(app.cam, Int32(0))
@@ -1010,7 +1022,10 @@ function render_app!(
         width = 225.0f0, height = 30.0f0,
     )
     if new_scen != cur_header_scen
+        old_unit = app.setup_mode == Int32(SETUP_CUSTOM) ?
+            1.0 : _preset_unit_to_si(app.params.scenario)
         if new_scen == HEADER_SCENARIO_CUSTOM
+            _rescale_active_bc!(app, old_unit, 1.0)
             if app.field_source == Int32(FIELD_PRESET)
                 sync_custom_from_preset!(app.custom, app.params)
                 app.preset_field_idx = app.params.scenario
@@ -1019,6 +1034,7 @@ function render_app!(
             end
             app.setup_mode = Int32(SETUP_CUSTOM)
         else
+            _rescale_active_bc!(app, old_unit, _preset_unit_to_si(new_scen))
             default_params!(app.params, new_scen)
             _sync_sliders_from_params!(app)
             reset_camera!(app.cam, new_scen)
@@ -1066,7 +1082,9 @@ function render_app!(
             height = 28.0f0,
         )
         if new_mode != app.setup_mode
+            preset_unit = _preset_unit_to_si(app.params.scenario)
             if new_mode == Int32(SETUP_CUSTOM)
+                _rescale_active_bc!(app, preset_unit, 1.0)
                 if app.field_source == Int32(FIELD_PRESET)
                     sync_custom_from_preset!(app.custom, app.params)
                     app.preset_field_idx = app.params.scenario
@@ -1074,6 +1092,7 @@ function render_app!(
                     app.custom_user_edited = false
                 end
             else
+                _rescale_active_bc!(app, 1.0, preset_unit)
                 app.field_source = Int32(FIELD_PRESET)
                 app.field_bundle = preset_field_bundle(app.params.scenario, app.params)
             end

@@ -281,16 +281,16 @@ end
 
 function _parse_term!(p::_ExprParser)::Bool
     !isempty(p.err) && return false
-    _parse_power!(p) || return false
+    _parse_unary!(p) || return false
     while isempty(p.err)
         tk = _cur_tok(p).kind
         if tk == TOK_STAR
             p.pos += 1
-            _parse_power!(p) || return false
+            _parse_unary!(p) || return false
             _emit_op!(p, OP_MUL, Int32(0), -1)
         elseif tk == TOK_SLASH
             p.pos += 1
-            _parse_power!(p) || return false
+            _parse_unary!(p) || return false
             _emit_op!(p, OP_DIV, Int32(0), -1)
         else
             break
@@ -301,10 +301,10 @@ end
 
 function _parse_power!(p::_ExprParser)::Bool
     !isempty(p.err) && return false
-    _parse_unary!(p) || return false
+    _parse_primary!(p) || return false
     if isempty(p.err) && _cur_tok(p).kind == TOK_CARET
         p.pos += 1
-        _parse_power!(p) || return false
+        _parse_unary!(p) || return false
         _emit_op!(p, OP_POW, Int32(0), -1)
     end
     return isempty(p.err)
@@ -322,7 +322,7 @@ function _parse_unary!(p::_ExprParser)::Bool
         _emit_op!(p, OP_NEG, Int32(0), 0)
         return true
     end
-    return _parse_primary!(p)
+    return _parse_power!(p)
 end
 
 function _emit_func_call!(p::_ExprParser, fname::String, nargs::Int, line::Int32)::Bool
@@ -477,84 +477,116 @@ function _run_vm!(prog::ExprProgram, r::Vec3, t::Float64)::Nothing
                 stk[sp] = a^b
             end
         elseif c == OP_SIN
-            stk[sp] = sin(stk[sp])
+            a = stk[sp]
+            isfinite(a) || (prog.domain_err = true; return nothing)
+            stk[sp] = sin(a)
         elseif c == OP_COS
-            stk[sp] = cos(stk[sp])
+            a = stk[sp]
+            isfinite(a) || (prog.domain_err = true; return nothing)
+            stk[sp] = cos(a)
         elseif c == OP_TAN
-            stk[sp] = tan(stk[sp])
+            a = stk[sp]
+            isfinite(a) || (prog.domain_err = true; return nothing)
+            stk[sp] = tan(a)
         elseif c == OP_ASIN
             a = stk[sp]
             if !isfinite(a) || abs(a) > 1.0
                 prog.domain_err = true
-                stk[sp] = NaN
-            else
-                stk[sp] = asin(a)
+                return nothing
             end
+            stk[sp] = asin(a)
         elseif c == OP_ACOS
             a = stk[sp]
             if !isfinite(a) || abs(a) > 1.0
                 prog.domain_err = true
-                stk[sp] = NaN
-            else
-                stk[sp] = acos(a)
+                return nothing
             end
+            stk[sp] = acos(a)
         elseif c == OP_ATAN
-            stk[sp] = atan(stk[sp])
+            a = stk[sp]
+            isfinite(a) || (prog.domain_err = true; return nothing)
+            stk[sp] = atan(a)
         elseif c == OP_ATAN2
             sp -= 1
-            stk[sp] = atan(stk[sp], stk[sp + 1])
+            a = stk[sp]; b = stk[sp + 1]
+            (isfinite(a) && isfinite(b)) || (prog.domain_err = true; return nothing)
+            stk[sp] = atan(a, b)
         elseif c == OP_SINH
-            stk[sp] = sinh(stk[sp])
+            a = stk[sp]
+            isfinite(a) || (prog.domain_err = true; return nothing)
+            stk[sp] = sinh(a)
         elseif c == OP_COSH
-            stk[sp] = cosh(stk[sp])
+            a = stk[sp]
+            isfinite(a) || (prog.domain_err = true; return nothing)
+            stk[sp] = cosh(a)
         elseif c == OP_TANH
-            stk[sp] = tanh(stk[sp])
+            a = stk[sp]
+            isfinite(a) || (prog.domain_err = true; return nothing)
+            stk[sp] = tanh(a)
         elseif c == OP_EXP
-            stk[sp] = exp(stk[sp])
+            a = stk[sp]
+            isfinite(a) || (prog.domain_err = true; return nothing)
+            stk[sp] = exp(a)
         elseif c == OP_LOG
             a = stk[sp]
             if !isfinite(a) || a <= 0.0
                 prog.domain_err = true
-                stk[sp] = NaN
-            else
-                stk[sp] = log(a)
+                return nothing
             end
+            stk[sp] = log(a)
         elseif c == OP_LOG10
             a = stk[sp]
             if !isfinite(a) || a <= 0.0
                 prog.domain_err = true
-                stk[sp] = NaN
-            else
-                stk[sp] = log10(a)
+                return nothing
             end
+            stk[sp] = log10(a)
         elseif c == OP_SQRT
             a = stk[sp]
             if !isfinite(a) || a < 0.0
                 prog.domain_err = true
-                stk[sp] = NaN
-            else
-                stk[sp] = sqrt(a)
+                return nothing
             end
+            stk[sp] = sqrt(a)
         elseif c == OP_ABS
-            stk[sp] = abs(stk[sp])
+            a = stk[sp]
+            isfinite(a) || (prog.domain_err = true; return nothing)
+            stk[sp] = abs(a)
         elseif c == OP_SIGN
-            stk[sp] = sign(stk[sp])
+            a = stk[sp]
+            isfinite(a) || (prog.domain_err = true; return nothing)
+            stk[sp] = sign(a)
         elseif c == OP_STEP
-            stk[sp] = stk[sp] >= 0.0 ? 1.0 : 0.0
+            a = stk[sp]
+            isfinite(a) || (prog.domain_err = true; return nothing)
+            stk[sp] = a >= 0.0 ? 1.0 : 0.0
         elseif c == OP_HYPOT
             sp -= 1
-            stk[sp] = hypot(stk[sp], stk[sp + 1])
+            a = stk[sp]; b = stk[sp + 1]
+            (isfinite(a) && isfinite(b)) || (prog.domain_err = true; return nothing)
+            stk[sp] = hypot(a, b)
         elseif c == OP_MIN
             sp -= 1
-            stk[sp] = min(stk[sp], stk[sp + 1])
+            a = stk[sp]; b = stk[sp + 1]
+            (isfinite(a) && isfinite(b)) || (prog.domain_err = true; return nothing)
+            stk[sp] = min(a, b)
         elseif c == OP_MAX
             sp -= 1
-            stk[sp] = max(stk[sp], stk[sp + 1])
+            a = stk[sp]; b = stk[sp + 1]
+            (isfinite(a) && isfinite(b)) || (prog.domain_err = true; return nothing)
+            stk[sp] = max(a, b)
         elseif c == OP_CLAMP
             sp -= 2
-            lo = stk[sp + 1]
-            hi = stk[sp + 2]
-            stk[sp] = lo <= hi ? clamp(stk[sp], lo, hi) : NaN
+            a = stk[sp]; lo = stk[sp + 1]; hi = stk[sp + 2]
+            if !(isfinite(a) && isfinite(lo) && isfinite(hi) && lo <= hi)
+                prog.domain_err = true
+                return nothing
+            end
+            stk[sp] = clamp(a, lo, hi)
+        end
+        if sp > 0 && !isfinite(stk[sp])
+            prog.domain_err = true
+            return nothing
         end
     end
     return nothing
@@ -562,6 +594,9 @@ end
 
 @inline function eval_expr_eb!(prog::ExprProgram, r::Vec3, t::Float64)::Tuple{Vec3, Vec3}
     _run_vm!(prog, r, t)
+    if prog.domain_err
+        return Vec3(NaN, NaN, NaN), Vec3(NaN, NaN, NaN)
+    end
     vars = prog.vars
     bx = prog.bx_slot > Int32(0) ? @inbounds(vars[prog.bx_slot]) : 0.0
     by = prog.by_slot > Int32(0) ? @inbounds(vars[prog.by_slot]) : 0.0
@@ -615,10 +650,5 @@ function compile_expr_program(code::String)::Tuple{Bool, String, ExprProgram}
     end
     length(prog.stack) < max(p.max_depth + 4, 32) &&
         resize!(prog.stack, max(p.max_depth + 4, 32))
-
-    e0, b0 = eval_expr_eb!(prog, Vec3(1.0, 0.0, 0.0), 0.0)
-    if prog.domain_err || !isfinite3(b0) || !isfinite3(e0)
-        return false, "Expression produced non-finite/domain error at (1, 0, 0).", prog
-    end
     return true, "", prog
 end

@@ -485,6 +485,7 @@ function _trace_boris_loop!(
 
     wrapped_since_save = false
     u_cur = u_vel
+    have_u_cur = true
     t_cur = 0.0
 
     for it in Int64(1):nt
@@ -502,6 +503,11 @@ function _trace_boris_loop!(
         if is_abs
             f_out = _boundary_fate(r_new, bnd)
             if f_out != FATE_ACTIVE
+                if !have_u_cur
+                    u_cur = _update_vel(
+                        v_half, r, 0.5 * dt, t_cur, q2m, fm, solver, relativistic, inv_c2,
+                    )
+                end
                 if isempty(ts) || ts[end] != t_cur
                     push!(ts, t_cur)
                     push!(us, State6(r, u_cur))
@@ -518,6 +524,20 @@ function _trace_boris_loop!(
             wrapped && (wrapped_since_save = true)
         end
 
+        if fm.kind == FIELD_KIND_GRID && _outside_grid(r_next, fm.grid)
+            if !have_u_cur
+                u_cur = _update_vel(
+                    v_half, r, 0.5 * dt, t_cur, q2m, fm, solver, relativistic, inv_c2,
+                )
+            end
+            if isempty(ts) || ts[end] != t_cur
+                push!(ts, t_cur)
+                push!(us, State6(r, u_cur))
+                push!(breaks, wrapped_since_save)
+            end
+            return ts, us, breaks, FATE_OUTSIDE
+        end
+
         t_next = Float64(it) * dt
         need_save = rem(it, stride) == Int64(0) || it == nt
         if is_abs || need_save
@@ -531,12 +551,15 @@ function _trace_boris_loop!(
                 return ts, us, breaks, FATE_ACTIVE
             end
             u_cur = u_node
+            have_u_cur = true
             if need_save
                 push!(ts, t_next)
                 push!(us, State6(r_next, u_node))
                 push!(breaks, wrapped_since_save)
                 wrapped_since_save = false
             end
+        else
+            have_u_cur = false
         end
 
         r = r_next
@@ -545,6 +568,13 @@ function _trace_boris_loop!(
     end
 
     return ts, us, breaks, FATE_ACTIVE
+end
+
+@inline function _outside_grid(r::Vec3, g::GridField3D)::Bool
+    g.nx > Int32(1) && (r.x < g.lo.x || r.x > g.hi.x) && return true
+    g.ny > Int32(1) && (r.y < g.lo.y || r.y > g.hi.y) && return true
+    g.nz > Int32(1) && (r.z < g.lo.z || r.z > g.hi.z) && return true
+    return false
 end
 
 function _b_and_jacobian(
@@ -569,11 +599,14 @@ function _full_to_gc(
         r::Vec3, v::Vec3, q::Float64, m::Float64, fm::FieldModel, t::Float64,
         relativistic::Bool,
     )::GCState5
+    (q == 0.0 || m <= 0.0) && return GCState5(NaN, NaN, NaN, NaN, NaN)
     q2m = q / m
-    _, b0 = eval_eb!(fm, r, t)
+    e0, b0 = eval_eb!(fm, r, t)
     b0_2 = norm2(b0)
     b0_2 <= 0.0 && return GCState5(NaN, NaN, NaN, NaN, NaN)
-    X = r - cross3(b0, v) / (q2m * b0_2)
+    gamma = relativistic ? sqrt(1.0 + norm2(v) / C_SI^2) : 1.0
+    v_e0 = cross3(e0, b0) / b0_2
+    X = r - cross3(b0, v - gamma * v_e0) / (q2m * b0_2)
 
     e_x, b_x = eval_eb!(fm, X, t)
     bmag = norm3(b_x)
@@ -581,7 +614,6 @@ function _full_to_gc(
     inv_b = inv(bmag)
     bhat = b_x * inv_b
     vpar = dot3(bhat, v)
-    gamma = relativistic ? sqrt(1.0 + norm2(v) / C_SI^2) : 1.0
     w = v - vpar * bhat - gamma * (cross3(e_x, bhat) * inv_b)
     mu = 0.5 * m * norm2(w) * inv_b
     return GCState5(X.x, X.y, X.z, vpar, mu)
@@ -965,9 +997,11 @@ function run_simulation!(
         )
 
         if params.show_gc && bc.kind == Int32(BC_OPEN)
-            xgc0 = r0 - cross3(b0, v0) / (q2m * norm2(b0))
+            b2 = norm2(b0)
+            v_e = cross3(e0, b0) / b2
+            xgc0 = r0 - cross3(b0, v0 - v_e) / (q2m * b2)
             bhat = b0 / b_mag
-            v_gc = cross3(e0, b0) / (b_mag * b_mag) + dot3(v0, bhat) * bhat
+            v_gc = v_e + dot3(v0, bhat) * bhat
             n = length(data.ts)
             resize!(data.gc_ts, n)
             resize!(data.gc_xs, n)
@@ -1086,14 +1120,26 @@ function run_simulation!(
     return nothing
 end
 
+function _preset_unit_to_si(scenario::Int32)::Float64
+    return (scenario == Int32(SCENARIO_DIPOLE) || scenario == Int32(SCENARIO_XLINE)) ?
+        R_EARTH : 1.0
+end
+
+function _rescale_boundary!(bc::BoundaryConfig, scale::Float64)::Nothing
+    (scale == 1.0 || bc.kind == Int32(BC_OPEN)) && return nothing
+    bc.lo = bc.lo * scale
+    bc.hi = bc.hi * scale
+    bc.r_min = bc.r_min * scale
+    bc.r_max = bc.r_max * scale
+    return nothing
+end
+
 function _resolve_custom_qm(custom::CustomConfig)::Tuple{Float64, Float64}
     idx = custom.species_idx
     idx == Int32(1) && return Q_PROTON, M_PROTON
     idx == Int32(2) && return Q_ELECTRON, M_ELECTRON
     idx == Int32(3) && return Q_POSITRON, M_POSITRON
-    q = custom.q_c == 0.0 ? Q_PROTON : custom.q_c
-    m = custom.m_kg > 0.0 ? custom.m_kg : M_PROTON
-    return q, m
+    return custom.q_c, custom.m_kg
 end
 
 function _choose_energy_unit(ke_ev::Float64)::Tuple{String, Float64}
@@ -1208,9 +1254,21 @@ function run_custom_simulation!(
     end
 
     q_val, m_val = _resolve_custom_qm(custom)
+    if !isfinite(q_val)
+        data.error_msg = "Custom particle charge must be finite."
+        return nothing
+    end
+    if !(isfinite(m_val) && m_val > 0.0)
+        data.error_msg = "Custom particle mass must be positive."
+        return nothing
+    end
     q2m = q_val / m_val
 
     r0 = Vec3(custom.x0, custom.y0, custom.z0)
+    if fm.kind == FIELD_KIND_GRID && _outside_grid(r0, fm.grid)
+        data.error_msg = "Initial position lies outside loaded field grid."
+        return nothing
+    end
     e_vec0, b_vec0 = eval_eb!(fm, r0, 0.0)
     if fm.kind == FIELD_KIND_EXPR && fm.expr.domain_err
         data.error_msg = "EM field domain error at initial position."
@@ -1260,10 +1318,11 @@ function run_custom_simulation!(
     end
 
     t_end = max(custom.t_end, 1.0e-9)
-    t_gyro = b0_mag > 1.0e-18 ?
-        2.0 * Float64(pi) * gamma0 / (abs(q2m) * b0_mag) : t_end
+    omega_c = abs(q2m) * b0_mag
+    has_gyro = omega_c > 1.0e-18
+    t_gyro = has_gyro ? 2.0 * Float64(pi) * gamma0 / omega_c : t_end
     spg = max(Float64(custom.steps_per_gyro), 4.0)
-    dt_max = b0_mag > 1.0e-18 ? t_gyro / spg : t_end / 400.0
+    dt_max = has_gyro ? t_gyro / spg : t_end / 400.0
     grid = _plan_time_grid(
         t_end, dt_max;
         min_nt = Int64(200), max_nt = custom.max_nt, max_pts = Int64(1600),
@@ -1310,16 +1369,15 @@ function run_custom_simulation!(
     )
 
     energy_scale = e_mult / EV_SI
-    can_err = (fm.has_const_e || fm.zero_e) &&
-        !(bc.kind == Int32(BC_PERIODIC_BOX) && !iszero3(fm.e_const))
+    can_err = (fm.has_const_e || fm.zero_e || q_val == 0.0) &&
+        !(bc.kind == Int32(BC_PERIODIC_BOX) && !iszero3(fm.e_const) && q_val != 0.0)
     _populate_common!(
         data, ts, us, breaks, fm, fm.e_const, q_val, m_val,
         length_scale, energy_scale, b_scale;
         relativistic = custom.relativistic, compute_energy_err = can_err,
     )
 
-    if params.show_gc && b0_mag > 1.0e-18 && ts[end] > 0.0 &&
-            bc.kind == Int32(BC_OPEN)
+    if params.show_gc && has_gyro && ts[end] > 0.0 && bc.kind == Int32(BC_OPEN)
         gc_dt = min(max(t_gyro, ts[end] / 400.0), max(ts[end] / 150.0, 1.0e-6))
         _trace_gc_rk4!(
             data, r0, u_vec, q_val, m_val, fm, ts[end], gc_dt, length_scale;
