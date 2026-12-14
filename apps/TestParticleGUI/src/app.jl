@@ -45,12 +45,12 @@ function ControlSpinBoxes(c::CustomConfig, bc::BoundaryConfig)
         SpinBoxState(c.m_kg; scientific = true),
         SpinBoxState(c.t_end; scientific = false),
         SpinBoxState(Float64(c.steps_per_gyro); scientific = false),
-        SpinBoxState(bc.lo[1]; scientific = false),
-        SpinBoxState(bc.lo[2]; scientific = false),
-        SpinBoxState(bc.lo[3]; scientific = false),
-        SpinBoxState(bc.hi[1]; scientific = false),
-        SpinBoxState(bc.hi[2]; scientific = false),
-        SpinBoxState(bc.hi[3]; scientific = false),
+        SpinBoxState(bc.lo.x; scientific = false),
+        SpinBoxState(bc.lo.y; scientific = false),
+        SpinBoxState(bc.lo.z; scientific = false),
+        SpinBoxState(bc.hi.x; scientific = false),
+        SpinBoxState(bc.hi.y; scientific = false),
+        SpinBoxState(bc.hi.z; scientific = false),
         SpinBoxState(bc.r_min; scientific = false),
         SpinBoxState(bc.r_max; scientific = false),
     )
@@ -115,10 +115,10 @@ function _fmt_sci(v::Float64)::String
     return string(mant_r) * "e" * string(exp10)
 end
 
-function _fate_label(fate::TestParticle.ExitFate)::String
-    fate == TestParticle.FATE_INNER_BOUNDARY && return "Fate: Absorbed (Inner)"
-    fate == TestParticle.FATE_OUTER_BOUNDARY && return "Fate: Absorbed (Outer)"
-    fate == TestParticle.FATE_OUTSIDE && return "Fate: Outside Domain"
+function _fate_label(fate::ExitFate)::String
+    fate == FATE_INNER_BOUNDARY && return "Fate: Absorbed (Inner)"
+    fate == FATE_OUTER_BOUNDARY && return "Fate: Absorbed (Outer)"
+    fate == FATE_OUTSIDE && return "Fate: Outside Domain"
     return "Fate: Active"
 end
 
@@ -222,31 +222,24 @@ function update_plot_views!(app::AppState)::Nothing
 end
 
 function refresh_simulation!(app::AppState)::Nothing
-    try
-        if app.setup_mode == Int32(SETUP_CUSTOM)
-            if app.field_source == Int32(FIELD_PRESET)
-                app.field_bundle = preset_field_bundle(app.preset_field_idx, app.params)
-            end
-            if !isempty(app.field_bundle.error_msg)
-                app.data.error_msg = app.field_bundle.error_msg
-                app.dirty = false
-                return nothing
-            end
-            run_custom_simulation!(
-                app.data,
-                app.params,
-                app.custom,
-                app.bc,
-                app.field_bundle.E_field,
-                app.field_bundle.B_field;
-                e_const = app.field_bundle.e_const,
-                has_const_e = app.field_bundle.has_const_e,
-            )
-        else
-            run_simulation!(app.data, app.params, app.bc)
+    if app.setup_mode == Int32(SETUP_CUSTOM)
+        if app.field_source == Int32(FIELD_PRESET)
+            app.field_bundle = preset_field_bundle(app.preset_field_idx, app.params)
         end
-    catch e
-        app.data.error_msg = sprint(showerror, e)
+        if !isempty(app.field_bundle.error_msg)
+            app.data.error_msg = app.field_bundle.error_msg
+            app.dirty = false
+            return nothing
+        end
+        run_custom_simulation!(
+            app.data,
+            app.params,
+            app.custom,
+            app.bc,
+            app.field_bundle,
+        )
+    else
+        run_simulation!(app.data, app.params, app.bc)
     end
 
     app.err_str = app.data.has_energy_err ?
@@ -268,35 +261,30 @@ end
 
 function _refresh_slice!(app::AppState)::Nothing
     d = app.data
-    try
-        b_f, e_f = if app.setup_mode == Int32(SETUP_CUSTOM)
-            app.field_bundle.B_field, app.field_bundle.E_field
-        else
-            ef, bf, _, _ = _build_preset_eb(app.params.scenario, app.params)
-            bf, ef
-        end
-        val_scale = app.slice_qty == Int32(1) ? 1.0e9 : 1.0
-        sample_field_slice!(
-            app.slice_tmp,
-            b_f,
-            e_f,
-            d.bounds_min,
-            d.bounds_max,
-            inv(max(d.length_scale, 1.0e-30)),
-            app.slice_plane,
-            Float64(app.slice_frac),
-            app.slice_qty,
-            0.0,
-            val_scale,
-        )
+    fm = app.setup_mode == Int32(SETUP_CUSTOM) ?
+        app.field_bundle : preset_field_bundle(app.params.scenario, app.params)
+    val_scale = app.slice_qty == Int32(1) ? 1.0e9 : 1.0
+    ok = sample_field_slice!(
+        app.slice_tmp,
+        fm,
+        d.bounds_min,
+        d.bounds_max,
+        inv(max(d.length_scale, 1.0e-30)),
+        app.slice_plane,
+        Float64(app.slice_frac),
+        app.slice_qty,
+        0.0,
+        val_scale,
+    )
+    if ok
         copyto!(app.slice_data, app.slice_tmp)
         update_heatmap!(app.slice_hm, app.slice_data)
         app.slice_error_msg = ""
-    catch err
-        app.slice_error_msg = "Field slice error: " * sprint(showerror, err)
-    finally
-        app.slice_dirty = false
+    else
+        app.slice_error_msg =
+            "Field slice error: domain error (e.g. sqrt/log of non-positive input)."
     end
+    app.slice_dirty = false
     return nothing
 end
 
@@ -481,16 +469,16 @@ function _mark_custom_edited!(app::AppState)::Nothing
 end
 
 function _center_custom_if_outside!(
-        c::CustomConfig, lo::SVector{3, Float64}, hi::SVector{3, Float64},
+        c::CustomConfig, lo::Vec3, hi::Vec3,
     )::Nothing
-    outside = c.x0 < lo[1] || c.x0 > hi[1] ||
-        c.y0 < lo[2] || c.y0 > hi[2] ||
-        c.z0 < lo[3] || c.z0 > hi[3]
+    outside = c.x0 < lo.x || c.x0 > hi.x ||
+        c.y0 < lo.y || c.y0 > hi.y ||
+        c.z0 < lo.z || c.z0 > hi.z
     if outside
         mid = 0.5 * (lo + hi)
-        c.x0 = mid[1]
-        c.y0 = mid[2]
-        c.z0 = mid[3]
+        c.x0 = mid.x
+        c.y0 = mid.y
+        c.z0 = mid.z
     end
     return nothing
 end
@@ -641,26 +629,26 @@ function _render_boundary_controls!(ui::UIContext, app::AppState)::Nothing
             Int32(BC_PERIODIC_BOX),
         )
         lx, ok1 = _spin_row!(
-            ui, "tp_bx_lo", "x min", sp.bx_lo, bc.lo[1], -1.0e9, 1.0e9; step = 0.5,
+            ui, "tp_bx_lo", "x min", sp.bx_lo, bc.lo.x, -1.0e9, 1.0e9; step = 0.5,
         )
         hx, ok2 = _spin_row!(
-            ui, "tp_bx_hi", "x max", sp.bx_hi, bc.hi[1], -1.0e9, 1.0e9; step = 0.5,
+            ui, "tp_bx_hi", "x max", sp.bx_hi, bc.hi.x, -1.0e9, 1.0e9; step = 0.5,
         )
         ly, ok3 = _spin_row!(
-            ui, "tp_by_lo", "y min", sp.by_lo, bc.lo[2], -1.0e9, 1.0e9; step = 0.5,
+            ui, "tp_by_lo", "y min", sp.by_lo, bc.lo.y, -1.0e9, 1.0e9; step = 0.5,
         )
         hy, ok4 = _spin_row!(
-            ui, "tp_by_hi", "y max", sp.by_hi, bc.hi[2], -1.0e9, 1.0e9; step = 0.5,
+            ui, "tp_by_hi", "y max", sp.by_hi, bc.hi.y, -1.0e9, 1.0e9; step = 0.5,
         )
         lz, ok5 = _spin_row!(
-            ui, "tp_bz_lo", "z min", sp.bz_lo, bc.lo[3], -1.0e9, 1.0e9; step = 0.5,
+            ui, "tp_bz_lo", "z min", sp.bz_lo, bc.lo.z, -1.0e9, 1.0e9; step = 0.5,
         )
         hz, ok6 = _spin_row!(
-            ui, "tp_bz_hi", "z max", sp.bz_hi, bc.hi[3], -1.0e9, 1.0e9; step = 0.5,
+            ui, "tp_bz_hi", "z max", sp.bz_hi, bc.hi.z, -1.0e9, 1.0e9; step = 0.5,
         )
         if ok1 || ok2 || ok3 || ok4 || ok5 || ok6
-            bc.lo = SA[lx, ly, lz]
-            bc.hi = SA[hx, hy, hz]
+            bc.lo = Vec3(lx, ly, lz)
+            bc.hi = Vec3(hx, hy, hz)
             app.dirty = true
         end
     elseif bc.kind == Int32(BC_ABSORBING_SPHERE)
@@ -804,7 +792,7 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
         end_container!(ui)
 
         ui_label!(
-            ui, "Define B(r[, t]) & optional E(r[, t])";
+            ui, "Assign Bx/By/Bz & optional Ex/Ey/Ez (x, y, z, t)";
             size_px = 11.0f0, color = th.text_muted,
         )
         ui_code_editor!(
@@ -831,12 +819,13 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
         end
     else
         ui_label!(
-            ui, "Load .jld2 Grid or .jl Field Script";
+            ui, "Load .tpfield, .vtk, or .field Field";
             size_px = 12.0f0, color = th.text_muted,
         )
         ui_text_input!(
             ui, widget_id("tp_fpath"), app.file_path_buf;
-            placeholder = "Path to .jld2 or .jl...", width = 230.0f0, height = 28.0f0,
+            placeholder = "Path to .tpfield, .vtk, or .field...",
+            width = 230.0f0, height = 28.0f0,
         )
         begin_hstack!(ui; gap = 6.0f0, weight = 0.0f0)
         if ui_button!(
@@ -846,7 +835,7 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
             open_file_dialog!(
                 app.file_dialog;
                 mode = FILE_DIALOG_OPEN,
-                title = "Load EM Field (.jld2 or .jl)",
+                title = "Load EM Field (.tpfield, .vtk, .field)",
                 start_dir = pwd(),
             )
         end
@@ -858,7 +847,7 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
         end
         end_container!(ui)
 
-        ui_label!(ui, "JLD2 Interpolation"; size_px = 11.0f0, color = th.text_muted)
+        ui_label!(ui, "Grid Interpolation"; size_px = 11.0f0, color = th.text_muted)
         new_ord = ui_segmented!(
             ui, widget_id("tp_interp"), INTERP_ORDER_NAMES, app.interp_order;
             height = 24.0f0,
@@ -894,7 +883,7 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
             )
         end
         ui_label!(
-            ui, "JLD2: x, y, z (or grid) + B (or Bx,By,Bz), optional E";
+            ui, "Formats: .tpfield (binary), .vtk (grid), or .field";
             size_px = 10.0f0, color = th.text_muted,
         )
     end
@@ -980,18 +969,10 @@ function render_app!(
         metrics::AppMetrics,
     )::Nothing
     if app.dirty
-        if app.field_source != Int32(FIELD_PRESET)
-            Base.invokelatest(refresh_simulation!, app)
-        else
-            refresh_simulation!(app)
-        end
+        refresh_simulation!(app)
     end
     if app.plot_mode == Int32(4) && app.slice_dirty
-        if app.field_source != Int32(FIELD_PRESET)
-            Base.invokelatest(_refresh_slice!, app)
-        else
-            _refresh_slice!(app)
-        end
+        _refresh_slice!(app)
     end
 
     dt = metrics.fps > 1.0f0 ? clamp(1.0f0 / metrics.fps, 0.001f0, 0.05f0) : 0.016f0
@@ -1252,6 +1233,23 @@ function render_app!(
     return nothing
 end
 
+function _load_gui_atlas()::SDFFontAtlas
+    fpath = default_system_font_path()
+    mpath = default_system_mono_font_path()
+    if !isfile(fpath)
+        cand1 = joinpath(dirname(Sys.BINDIR), "assets", "fonts", "DejaVuSans.ttf")
+        cand2 = joinpath(@__DIR__, "..", "assets", "fonts", "DejaVuSans.ttf")
+        fpath = isfile(cand1) ? cand1 : (isfile(cand2) ? cand2 : "")
+    end
+    if !isfile(mpath)
+        cand1 = joinpath(dirname(Sys.BINDIR), "assets", "fonts", "DejaVuSansMono.ttf")
+        cand2 = joinpath(@__DIR__, "..", "assets", "fonts", "DejaVuSansMono.ttf")
+        mpath = isfile(cand1) ? cand1 : (isfile(cand2) ? cand2 : "")
+    end
+    isempty(fpath) && return empty_sdf_atlas()
+    return load_sdf_font(fpath; mono_path = mpath)
+end
+
 function render_screenshot(
         path::String;
         scenario::Int32 = Int32(SCENARIO_DIPOLE),
@@ -1265,12 +1263,7 @@ function render_screenshot(
         plot_mode::Int32 = Int32(1),
         file_path::String = "",
     )::Bool
-    fdir = joinpath(pkgdir(Strata), "assets", "fonts")
-    font_path = joinpath(fdir, "DejaVuSans.ttf")
-    mono_path = joinpath(fdir, "DejaVuSansMono.ttf")
-    atlas = isfile(font_path) ?
-        load_sdf_font(font_path; mono_path = isfile(mono_path) ? mono_path : "") :
-        empty_sdf_atlas()
+    atlas = _load_gui_atlas()
 
     inp = InputState()
     ui = UIContext(atlas, inp)
@@ -1299,6 +1292,31 @@ function render_screenshot(
     return export_png(path, fb)
 end
 
+function _parse_cli_int64(s::String, start_pos::Int, default_val::Int64)::Int64
+    n = ncodeunits(s)
+    start_pos > n && return default_val
+    val = Int64(0)
+    @inbounds for i in start_pos:n
+        b = codeunit(s, i)
+        if b >= UInt8('0') && b <= UInt8('9')
+            val = val * Int64(10) + Int64(b - UInt8('0'))
+        else
+            return default_val
+        end
+    end
+    return val
+end
+
+function _substr_after(s::String, prefix_len::Int)::String
+    n = ncodeunits(s)
+    n <= prefix_len && return ""
+    buf = Vector{UInt8}(undef, n - prefix_len)
+    @inbounds for i in 1:(n - prefix_len)
+        buf[i] = codeunit(s, prefix_len + i)
+    end
+    return String(buf)
+end
+
 function _parse_cli_args(args::Vector{String})
     headless = false
     cpu = false
@@ -1315,11 +1333,12 @@ function _parse_cli_args(args::Vector{String})
         elseif arg == "--light"
             light_mode = true
         elseif startswith(arg, "--frames=")
-            frames = parse(Int64, split(arg, "="; limit = 2)[2])
+            frames = _parse_cli_int64(arg, 10, frames)
         elseif startswith(arg, "--scenario=")
-            scenario = Int32(clamp(parse(Int, split(arg, "="; limit = 2)[2]), 1, 4))
+            v = _parse_cli_int64(arg, 12, Int64(scenario))
+            scenario = Int32(clamp(v, Int64(1), Int64(4)))
         elseif startswith(arg, "--screenshot=")
-            screenshot = String(split(arg, "="; limit = 2)[2])
+            screenshot = _substr_after(arg, 13)
         end
     end
     return (; headless, cpu, frames, scenario, screenshot, light_mode)

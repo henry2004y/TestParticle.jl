@@ -1,20 +1,18 @@
 module TestParticleGUI
 
-using BorisPushers
-using JLD2
-using LinearAlgebra: norm, ⋅, ×
-using StaticArrays: SVector, SA
 using Strata
-using TestParticle
 
-export AppState, SimParams, CustomConfig, BoundaryConfig, ActiveFieldBundle, TrajectoryData
+export AppState, SimParams, CustomConfig, BoundaryConfig, FieldModel, ActiveFieldBundle,
+    TrajectoryData, ExitFate, Vec3, Vec3f, State6, GCState5
 export run_gui, render_screenshot, run_simulation!, run_custom_simulation!,
-    sync_custom_from_preset!
+    sync_custom_from_preset!, reset_custom_defaults!
 export compile_analytical_fields, preset_field_bundle, load_field_file,
-    write_sample_field_jld2, sample_field_slice!
+    write_tpfield, write_sample_field, sample_field_slice!, compile_expr_program, eval_eb!
 
-include("physics.jl")
+include("vec3.jl")
+include("expr_vm.jl")
 include("fields.jl")
+include("physics.jl")
 include("viewport3d.jl")
 include("app.jl")
 

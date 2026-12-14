@@ -34,7 +34,7 @@ julia --project=apps/TestParticleGUI apps/TestParticleGUI/run.jl
 - **Preset**: Explore 4 built-in physical configurations (**Earth Dipole**, **ExB Drift**, **Reconnection X-Line**, **Curvature Drift**) with live parameter sliders, **Boris Solver** selection (`Boris`, `MB4`, `MB6`), and particle species (`Proton` / `Electron`).
 - **Custom**: Switch via the header **Scenario** dropdown (`Custom`) or the **Setup** tab segmented toggle to control:
   - **Orbit Model**: `FullOrbit` or `Relativistic` (`TraceProblem{RelativisticOrbit}`).
-  - **Boris Solver**: `Boris`, `MB4` (`MultistepBoris4(; n = 2)`), or `MB6` (`MultistepBoris6(; n = 4)`).
+  - **Boris Solver**: `Boris`, `MB4` (4th-order multistep Boris), or `MB6` (6th-order multistep Boris).
   - **Species**: `Proton`, `Electron`, `Positron`, or `Custom` (`q [C]` and `m [kg]`).
   - **Initial State**: `Cartesian` (`x0`, `y0`, `z0`, `vx0`, `vy0`, `vz0`) or field-aligned `Pitch/Energy` (`Ek [eV]`, `Pitch [deg]`, `Phase [deg]`).
   - **Integration**: Simulation `Time [s]`, `Steps/gyro`, and `Auto` live rerun vs. manual `Run`.
@@ -45,9 +45,9 @@ julia --project=apps/TestParticleGUI apps/TestParticleGUI/run.jl
 In the **EM Field** sidebar tab, you can supply the electromagnetic field from three sources:
 
 - **Preset**: Reuse any of the 4 built-in scenario EM fields inside `Custom` mode.
-- **Analytical**: Edit Julia functions `B(r)` or `B(r, t)` (and optional `E(r)` or `E(r, t)`) returning 3-element SI vectors, starting from 4 templates (`Uniform ExB`, `Grad-B`, `Time Wave`, `Mag Bottle`). `StaticArrays.SA`/`SVector`, `LinearAlgebra.norm`/`⋅`/`×`, and constants `Rₑ`, `c`, `BMoment_Earth` are available in scope. Switching to **Analytical** or clicking **Compile & Run** automatically switches the active scenario to `Custom` and resets stale preset-synced initial conditions to laboratory defaults (unless already edited in `Custom`).
-- **Load File**: Browse or enter a path to a `.jl` field script or a `.jld2` 1D/2D/3D gridded dataset, interpolated via `TestParticle.build_interpolator` (`Linear` or `Cubic` order). Activating a file switches the scenario to `Custom`, centers out-of-bounds initial positions inside the grid domain (unless user-edited), and exposes a **Use Grid Bounds** button to fit an `Absorbing Box` to the grid extrema.
-  - **`.jld2` schema**: Coordinate axes as `x`[, `y`, `z`] or `grid`; magnetic field as `B` (size `(3, nx[, ny, nz])` or `Array{SVector{3}}`) or `Bx`, `By`, `Bz`; optional electric field as `E` or `Ex`, `Ey`, `Ez`.
+- **Analytical**: Edit math expressions assigning `Bx`, `By`, `Bz` (and optional `Ex`, `Ey`, `Ez`) in SI units using coordinates `(x, y, z, t, r, rho)`, constants (`pi`, `e`, `Re`, `c`), local helper assignments, and standard math functions (`sin`, `cos`, `tanh`, `exp`, `log`, `sqrt`, `atan`, `hypot`, `clamp`, `step`, etc.) evaluated by a trim-safe bytecode VM—starting from 4 templates (`Uniform ExB`, `Grad-B`, `Time Wave`, `Mag Bottle`). Switching to **Analytical** or clicking **Compile & Run** automatically switches the active scenario to `Custom` and resets stale preset-synced initial conditions to laboratory defaults (unless already edited in `Custom`).
+- **Load File**: Browse or enter a path to a `.tpfield` binary grid, legacy `.vtk` grid (`STRUCTURED_POINTS` or `RECTILINEAR_GRID`, ASCII or binary), or `.field`/`.txt` expression script, interpolated with `Linear` or Catmull-Rom `Cubic` order. Activating a file switches the scenario to `Custom`, centers out-of-bounds initial positions inside the grid domain (unless user-edited), and exposes a **Use Grid Bounds** button to fit an `Absorbing Box` to the grid extrema.
+  - **`.tpfield` schema**: Little-endian `"TPFD"` magic + `UInt32` version (`1`) + `UInt32` flags (`bit 0`: `E` present) + `Int32` `(nx, ny, nz)` + `Float64` axes `x`, `y`, `z` + interleaved `B[3, nx, ny, nz]` (and optional `E`). Call `TestParticleGUI.write_sample_field(path)` to generate a sample file.
 
 ### 3D Viewport, Playback & Telemetry
 

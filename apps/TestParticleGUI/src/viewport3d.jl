@@ -42,16 +42,16 @@ end
 
 @inline function project_point(
         cam::Camera3D,
-        center::SVector{3, Float32},
+        center::Vec3f,
         inv_span::Float32,
         r::Rect,
         x::Float64,
         y::Float64,
         z::Float64,
     )::NTuple{3, Float32}
-    nx = (Float32(x) - center[1]) * inv_span
-    ny = (Float32(y) - center[2]) * inv_span
-    nz = (Float32(z) - center[3]) * inv_span
+    nx = (Float32(x) - center.x) * inv_span
+    ny = (Float32(y) - center.y) * inv_span
+    nz = (Float32(z) - center.z) * inv_span
 
     right, up, fwd = _camera_basis(cam.az, cam.el)
     u = nx * right[1] + ny * right[2] + nz * right[3]
@@ -118,7 +118,7 @@ end
 function _draw_wire_polyline_circle!(
         list::DrawList,
         cam::Camera3D,
-        center::SVector{3, Float32},
+        center::Vec3f,
         inv_span::Float32,
         r::Rect,
         col::ColorRGBA,
@@ -152,7 +152,7 @@ end
 function _draw_dipole_guides!(
         list::DrawList,
         cam::Camera3D,
-        center::SVector{3, Float32},
+        center::Vec3f,
         inv_span::Float32,
         r::Rect,
         l_shell::Float64,
@@ -199,19 +199,19 @@ end
 function _draw_plane_grid!(
         list::DrawList,
         cam::Camera3D,
-        center::SVector{3, Float32},
+        center::Vec3f,
         inv_span::Float32,
         r::Rect,
-        bmin::SVector{3, Float64},
-        bmax::SVector{3, Float64},
+        bmin::Vec3,
+        bmax::Vec3,
         z_plane::Float64,
         grid_col::ColorRGBA,
         xline_highlight::Bool,
     )::Nothing
-    x0 = bmin[1] - 0.1 * max(bmax[1] - bmin[1], 1.0)
-    x1 = bmax[1] + 0.1 * max(bmax[1] - bmin[1], 1.0)
-    y0 = bmin[2] - 0.1 * max(bmax[2] - bmin[2], 1.0)
-    y1 = bmax[2] + 0.1 * max(bmax[2] - bmin[2], 1.0)
+    x0 = bmin.x - 0.1 * max(bmax.x - bmin.x, 1.0)
+    x1 = bmax.x + 0.1 * max(bmax.x - bmin.x, 1.0)
+    y0 = bmin.y - 0.1 * max(bmax.y - bmin.y, 1.0)
+    y1 = bmax.y + 0.1 * max(bmax.y - bmin.y, 1.0)
     n_lines = 6
     for i in 0:n_lines
         f = Float64(i) / Float64(n_lines)
@@ -275,7 +275,7 @@ end
 function _draw_boundary_wireframe!(
         list::DrawList,
         cam::Camera3D,
-        center::SVector{3, Float32},
+        center::Vec3f,
         inv_span::Float32,
         r::Rect,
         bc::BoundaryConfig,
@@ -291,13 +291,11 @@ function _draw_boundary_wireframe!(
         light_mode ? rgba(217, 119, 6, 155) : rgba(251, 191, 36, 140)
     end
 
-    if bc.kind in (
-            Int32(BC_ABSORBING_BOX),
-            Int32(BC_REFLECTING_BOX),
-            Int32(BC_PERIODIC_BOX),
-        )
-        x0, y0, z0 = bc.lo[1], bc.lo[2], bc.lo[3]
-        x1, y1, z1 = bc.hi[1], bc.hi[2], bc.hi[3]
+    if bc.kind == Int32(BC_ABSORBING_BOX) ||
+            bc.kind == Int32(BC_REFLECTING_BOX) ||
+            bc.kind == Int32(BC_PERIODIC_BOX)
+        x0, y0, z0 = bc.lo.x, bc.lo.y, bc.lo.z
+        x1, y1, z1 = bc.hi.x, bc.hi.y, bc.hi.z
         corners = (
             (x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
             (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1),
@@ -358,14 +356,14 @@ function draw_viewport3d!(
 
     bmin = data.bounds_min
     bmax = data.bounds_max
-    cx = Float32(0.5 * (bmin[1] + bmax[1]))
-    cy = Float32(0.5 * (bmin[2] + bmax[2]))
-    cz = Float32(0.5 * (bmin[3] + bmax[3]))
-    center = SA[cx, cy, cz]
+    cx = Float32(0.5 * (bmin.x + bmax.x))
+    cy = Float32(0.5 * (bmin.y + bmax.y))
+    cz = Float32(0.5 * (bmin.z + bmax.z))
+    center = Vec3f(cx, cy, cz)
     span = max(
-        Float32(bmax[1] - bmin[1]),
-        Float32(bmax[2] - bmin[2]),
-        Float32(bmax[3] - bmin[3]),
+        Float32(bmax.x - bmin.x),
+        Float32(bmax.y - bmin.y),
+        Float32(bmax.z - bmin.z),
         1.0f-3,
     )
     inv_span = 1.0f0 / (0.55f0 * span)
@@ -380,7 +378,7 @@ function draw_viewport3d!(
             )
         else
             _draw_plane_grid!(
-                list, cam, center, inv_span, r, bmin, bmax, bmin[3], grid_col, false
+                list, cam, center, inv_span, r, bmin, bmax, bmin.z, grid_col, false
             )
         end
     end
