@@ -100,7 +100,11 @@ function plot_B!(ax)
     B = map(p -> Vec3f(getB(p .* Rₑ) ./ B₀), ps)
     Bmag = norm.(B)
 
-    return arrows!(ax, ps, B, fxaa = true, color = Bmag, lengthscale = 0.4, arrowsize = 0.05)
+    return arrows3d!(
+        ax, ps, B;
+        fxaa = true, color = Bmag, lengthscale = 0.4,
+        tipradius = 0.05, tiplength = 0.15, shaftradius = 0.02,
+    )
 end
 
 plot_B!(ax1)

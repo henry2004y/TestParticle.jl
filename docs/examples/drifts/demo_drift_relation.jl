@@ -3,8 +3,8 @@
 # A charged particle in a non-uniform magnetic field has two distinct drift
 # contributions that are usually discussed separately:
 #
-# - **grad-B drift** `\propto v_\perp^2`, driven by the field magnitude gradient `∇B`;
-# - **curvature drift** `\propto v_\parallel^2`, driven by the field-line curvature `κ = (b·∇)b`.
+# - **grad-B drift** ``\propto v_\perp^2``, driven by the field magnitude gradient ``\nabla B``;
+# - **curvature drift** ``\propto v_\parallel^2``, driven by the field-line curvature ``\boldsymbol{\kappa} = (\mathbf{b}\cdot\nabla)\mathbf{b}``.
 #
 # Their vector sum is the **total magnetic drift**. The standalone demos
 # [Curvature and Grad-B Drifts](@ref) and [Magnetic Drift and Energy Partition](@ref) show each
@@ -12,8 +12,8 @@
 # **compares** the drifts side by side and shows their **relation** from three angles:
 #
 # - *Single particle*: the two drifts are really one drift split by the kinetic-energy
-#   partition `v_\perp^2` vs `v_\parallel^2` — they add vectorially to the total.
-# - *Fluid average*: averaged over an ensemble the total depends only on `p_\parallel + p_\perp`,
+#   partition ``v_\perp^2`` vs ``v_\parallel^2`` — they add vectorially to the total.
+# - *Fluid average*: averaged over an ensemble the total depends only on ``p_\parallel + p_\perp``,
 #   so the grad-B and curvature pieces are not separately resolvable.
 # - *Magnetization current*: in a fluid the grad-B drift is exactly the diamagnetic current,
 #   while the curvature drift survives as a residual. This is the resolution of issue
@@ -21,8 +21,8 @@
 #
 # ## Shared field
 #
-# Both parts use the coupled 2D azimuthal field `B = B₀(x₂,-x₁,0)/r²`, where grad-B and
-# curvature are linked through `B·R_c = B₀`, so the relation is clean. We add a pure
+# Both parts use the coupled 2D azimuthal field ``\mathbf{B} = B_0(x_2, -x_1, 0)/r^2``, where grad-B and
+# curvature are linked through ``B R_c = B_0``, so the relation is clean. We add a pure
 # grad-B straight field for the fluid-level current identity.
 
 import DisplayAs #hide
@@ -46,9 +46,9 @@ coef = m / (q * Bmag0)           # |v_drift| = coef·(v_∥² + v_⊥²/2)
 # ## Single-particle drift: one drift split by energy
 #
 # For a given particle the guiding-center magnetic drift is the vector sum of a grad-B
-# part (`\propto v_\perp^2`) and a curvature part (`\propto v_\parallel^2`). In this field both `b×∇B` and
-# `b×κ` point along `-ẑ`, so the two parts are collinear and we can compare them
-# directly. We evaluate them from the field using the same quantities (`∇B`, `κ`) as
+# part (``\propto v_\perp^2``) and a curvature part (``\propto v_\parallel^2``). In this field both ``\mathbf{b}\times\nabla B`` and
+# ``\mathbf{b}\times\boldsymbol{\kappa}`` point along ``-\hat{\mathbf{z}}``, so the two parts are collinear and we can compare them
+# directly. We evaluate them from the field using the same quantities (``\nabla B``, ``\boldsymbol{\kappa}``) as
 # the package's [`trace_gc_drifts!`](@ref).
 
 function magnetic_drift_parts(x, v, q, m)
@@ -63,8 +63,8 @@ function magnetic_drift_parts(x, v, q, m)
     return v_gB, v_curv, v_gB + v_curv
 end
 
-# Three representative particles of the same speed `v0`: curvature-dominated
-# (`v_\parallel = v0`), isotropic (`v_\parallel = v_\perp`), and grad-B-dominated (`v_\perp = v0`).
+# Three representative particles of the same speed ``v_0``: curvature-dominated
+# (``v_\parallel = v_0``), isotropic (``v_\parallel = v_\perp``), and grad-B-dominated (``v_\perp = v_0``).
 const v0 = 1.0
 cases_sp = Dict(
     "curvature-dominated (v∥=v0)" => v0 * b0,
@@ -106,15 +106,15 @@ axislegend(axA, position = :lt)
 # The two single-particle drifts are one magnetic drift whose components add up to the
 # total: the curvature-dominated particle carries only the curvature bar, the grad-B-
 # dominated one only the grad-B bar, and the isotropic one carries both; in every case
-# `v_total = v_gB + v_curv`. Their energy weighting is shown by the pitch-angle fit in
+# ``\mathbf{v}_\mathrm{total} = \mathbf{v}_{\nabla B} + \mathbf{v}_\mathrm{curv}``. Their energy weighting is shown by the pitch-angle fit in
 # [Magnetic Drift and Energy Partition](@ref).
 fig1 = DisplayAs.PNG(fig1) #hide
 
 # ## Fluid average: why only one drift appears
 #
 # Averaged over a (bi-Maxwellian) ensemble the two contributions collapse into one
-# magnetic drift whose *magnitude* is `⟨v_z⟩ = -coef·(⟨v_∥²⟩ + ⟨v_⊥²⟩/2)`, so it depends
-# only on `p_∥ + p_⊥`. Swapping `p_∥` and `p_⊥` reweights the two pieces but leaves the
+# magnetic drift whose *magnitude* is ``\langle v_z\rangle = -\frac{m}{qB_0}(\langle v_\parallel^2\rangle + \langle v_\perp^2\rangle/2)``, so it depends
+# only on ``p_\parallel + p_\perp``. Swapping ``p_\parallel`` and ``p_\perp`` reweights the two pieces but leaves the
 # measured total unchanged, so the fluid moment cannot resolve them separately.
 
 function sample_ensemble(Tpar, Tperp, N; seed = 20240720)
@@ -129,7 +129,7 @@ function sample_ensemble(Tpar, Tperp, N; seed = 20240720)
     return vs
 end
 
-# Measured guiding-center drift: slope of `z_gc(t)` over the orbit (averages out the
+# Measured guiding-center drift: slope of ``z_\mathrm{gc}(t)`` over the orbit (averages out the
 # gyration phase).
 function ensemble_drift(vs)
     drifts = Float64[]
@@ -204,7 +204,7 @@ for (lab, v) in [("isotropic", vs_iso[1]), ("bi-Max (T∥>T⊥)", vs_an[1])]
 end
 axislegend(ax3, framevisible = true, backgroundcolor = (:white, 0.6));
 
-# The total fluid-level drift depends on `Tpar + Tperp` (the pressure), not separately on
+# The total fluid-level drift depends on ``T_\parallel + T_\perp`` (the pressure), not separately on
 # grad-B or curvature: the two bi-Maxwellian cases have the same measured drift (left),
 # even though their internal curvature/grad-B split is swapped (middle). The averaged
 # magnetic drift is a single quantity at the fluid level.
@@ -212,17 +212,17 @@ fig2 = DisplayAs.PNG(fig2) #hide
 
 # ## The magnetization current: where the grad-B drift goes
 #
-# A gyrating particle carries a magnetic moment `μ = m v_⊥²/(2B)`, whose inhomogeneity
-# produces a magnetization current `J_mag = ∇×(nμb)`. For a *pure* grad-B field the
+# A gyrating particle carries a magnetic moment ``\mu = m v_\perp^2/(2B)``, whose inhomogeneity
+# produces a magnetization current ``\mathbf{J}_\mathrm{mag} = \nabla\times(n\mu\mathbf{b})``. For a *pure* grad-B field the
 # grad-B drift current is **exactly** the magnetization (diamagnetic) current:
-# `J_∇B = J_mag = J_diam`. So grad-B is not an independent fluid current — it already
-# *is* the diamagnetic current. Because `μ` depends only on `v_⊥²`, `J_mag` carries the
-# grad-B piece and nothing else; the curvature drift (`∝ v_∥²`) has no magnetization
+# ``\mathbf{J}_{\nabla B} = \mathbf{J}_\mathrm{mag} = \mathbf{J}_\mathrm{diam}``. So grad-B is not an independent fluid current — it already
+# *is* the diamagnetic current. Because ``\mu`` depends only on ``v_\perp^2``, ``\mathbf{J}_\mathrm{mag}`` carries the
+# grad-B piece and nothing else; the curvature drift (``\propto v_\parallel^2``) has no magnetization
 # twin and survives as the residual centrifugal current.
 #
-# We compute these directly from the field, using the same drift quantities (`∇B`, `κ`,
-# `b`) the package evaluates in [`trace_gc_drifts!`](@ref). Units are normalized
-# (`m = q = n = 1`); the current identities are scale-independent.
+# We compute these directly from the field, using the same drift quantities (``\nabla B``, ``\boldsymbol{\kappa}``,
+# ``\mathbf{b}``) the package evaluates in [`trace_gc_drifts!`](@ref). Units are normalized
+# (``m = q = n = 1``); the current identities are scale-independent.
 
 function Bprops(x, Bfunc)
     B = Bfunc(x); Bmag = norm(B); b = B / Bmag
@@ -243,9 +243,11 @@ function curl(F, x0, δ = 1.0e-4)
     return C
 end
 
-# Drift currents from the guiding-center formula (perpendicular, ensemble-averaged).
-#   J_∇B  = n·m·⟨v_⊥²⟩  (b×∇B) / (2B²)        (∝ v_⊥²)
-#   J_curv = n·m·⟨v_∥²⟩  (b×κ)  / B            (∝ v_∥²)
+# Drift currents from the guiding-center formula (perpendicular, ensemble-averaged):
+# ```math
+# \mathbf{J}_{\nabla B} = n m \langle v_\perp^2\rangle \frac{\mathbf{b}\times\nabla B}{2 B^2} \quad (\propto v_\perp^2), \qquad
+# \mathbf{J}_\mathrm{curv} = n m \langle v_\parallel^2\rangle \frac{\mathbf{b}\times\boldsymbol{\kappa}}{B} \quad (\propto v_\parallel^2).
+# ```
 function drift_currents(x, Bfunc; Tpar, Tperp, n = 1.0, m = 1.0)
     (Bmag, b, ∇B, κ) = Bprops(x, Bfunc)
     vperp2 = 2Tperp; vpar2 = Tpar
@@ -254,8 +256,8 @@ function drift_currents(x, Bfunc; Tpar, Tperp, n = 1.0, m = 1.0)
     return Jg, Jc, Bmag, b
 end;
 
-# Magnetization current from μ = m⟨v_⊥²⟩/(2B), and the diamagnetic current from the
-# perpendicular pressure p_⊥ = n·m·⟨v_⊥²⟩/2.
+# Magnetization current from ``\mu = m\langle v_\perp^2\rangle/(2B)``, and the diamagnetic current from the
+# perpendicular pressure ``p_\perp = n m \langle v_\perp^2\rangle/2``.
 function mag_current(x0, Bfunc; Tperp, n = 1.0, m = 1.0)
     vperp2 = 2Tperp
     Mfun(x) = (Bx = Bfunc(x); Bn = norm(Bx); n * (m * vperp2 / (2 * Bn)) * Bx / Bn)
@@ -270,7 +272,7 @@ end
 
 # ### Pure grad-B straight field (κ = 0)
 #
-# `B = B₀(1 + g·x₂) ẑ`. There is no curvature, so only the grad-B drift exists. The
+# ``\mathbf{B} = B_0(1 + g x_2)\hat{\mathbf{z}}``. There is no curvature, so only the grad-B drift exists. The
 # ensemble-averaged grad-B drift current must equal the magnetization (and diamagnetic)
 # current.
 
@@ -286,9 +288,9 @@ println("  |J_diam| = ", norm(JdA), "   |J_∇B - J_diam| = ", norm(JgA - JdA))
 
 # ### Coupled curved field: isotropic vs anisotropic
 #
-# Here both drifts exist. The magnetization current depends only on `v_⊥²`, so raising
-# `T_∥` (which only feeds the curvature drift) must leave `J_mag` unchanged while
-# `J_curv` grows — the curvature part is the un-absorbed residual.
+# Here both drifts exist. The magnetization current depends only on ``v_\perp^2``, so raising
+# ``T_\parallel`` (which only feeds the curvature drift) must leave ``\mathbf{J}_\mathrm{mag}`` unchanged while
+# ``\mathbf{J}_\mathrm{curv}`` grows — the curvature part is the un-absorbed residual.
 
 Jg_iso, Jc_iso, _, _ = drift_currents(x0, curve_B; Tpar = 1.0, Tperp = 1.0)
 Jm_iso = mag_current(x0, curve_B; Tperp = 1.0)
@@ -333,9 +335,9 @@ barplot!(axB, 2 + 0.2, norm(Jm_an); width = 0.25, color = :green)
 axislegend(axB, position = :lt, ncols = 3);
 
 # In the pure grad-B field the three currents coincide — the grad-B drift is the
-# diamagnetic current (left). In the curved field, raising `T_∥` grows the curvature
-# current `J_curv` but not the magnetization current `J_mag` (which only carries the
-# grad-B/`v_⊥²` piece); the curvature drift is the surviving residual (right). The grad-B
+# diamagnetic current (left). In the curved field, raising ``T_\parallel`` grows the curvature
+# current ``\mathbf{J}_\mathrm{curv}`` but not the magnetization current ``\mathbf{J}_\mathrm{mag}`` (which only carries the
+# grad-B/``v_\perp^2`` piece); the curvature drift is the surviving residual (right). The grad-B
 # drift is absorbed into the diamagnetic current (it is the magnetization current), while
 # the curvature drift survives as the centrifugal current in the single-fluid momentum balance.
 fig3 = DisplayAs.PNG(fig3) #hide
