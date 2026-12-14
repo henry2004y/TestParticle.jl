@@ -976,6 +976,11 @@ function render_app!(
             height = 28.0f0,
         )
         if new_mode != app.setup_mode
+            if new_mode == Int32(SETUP_CUSTOM) &&
+                    app.field_source == Int32(FIELD_PRESET)
+                sync_custom_from_preset!(app.custom, app.params)
+                app.preset_field_idx = app.params.scenario
+            end
             app.setup_mode = new_mode
             app.dirty = true
         end
