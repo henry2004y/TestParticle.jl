@@ -1241,6 +1241,27 @@ end
     return _dispatch_boundary_solve(prob, solver, dt, nt, stride, bc, 1.0, false)
 end
 
+function reset_custom_defaults!(custom::CustomConfig)::Nothing
+    custom.relativistic = false
+    custom.ic_mode = Int32(IC_CARTESIAN)
+    custom.x0 = 1.0
+    custom.y0 = 0.0
+    custom.z0 = 0.0
+    custom.vx0 = 0.0
+    custom.vy0 = 1.0
+    custom.vz0 = 0.15
+    custom.ek_ev = 1000.0
+    custom.pitch_deg = 45.0
+    custom.azim_deg = 0.0
+    custom.species_idx = Int32(1)
+    custom.q_c = TestParticle.Proton.q
+    custom.m_kg = TestParticle.Proton.m
+    custom.t_end = 40.0
+    custom.steps_per_gyro = Int32(40)
+    custom.max_nt = Int64(50_000)
+    return nothing
+end
+
 function sync_custom_from_preset!(custom::CustomConfig, params::SimParams)::Nothing
     scen = params.scenario
     custom.species_idx = params.species == Int32(2) ? Int32(2) : Int32(1)

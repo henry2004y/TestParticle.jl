@@ -340,6 +340,7 @@ function draw_viewport3d!(
         play_frac::Float32,
         light_mode::Bool;
         hud_label::String = "",
+        is_custom::Bool = !isempty(hud_label),
     )::Nothing
     (r.w <= 8.0f0 || r.h <= 8.0f0) && return nothing
     th = ui.theme
@@ -371,9 +372,9 @@ function draw_viewport3d!(
 
     if params.show_guides
         grid_col = light_mode ? rgba(15, 23, 42, 24) : rgba(56, 189, 248, 28)
-        if isempty(hud_label) && params.scenario == Int32(SCENARIO_DIPOLE)
+        if !is_custom && params.scenario == Int32(SCENARIO_DIPOLE)
             _draw_dipole_guides!(list, cam, center, inv_span, r, params.p3, light_mode)
-        elseif isempty(hud_label) && params.scenario == Int32(SCENARIO_XLINE)
+        elseif !is_custom && params.scenario == Int32(SCENARIO_XLINE)
             _draw_plane_grid!(
                 list, cam, center, inv_span, r, bmin, bmax, 0.0, grid_col, true
             )
@@ -453,7 +454,9 @@ function draw_viewport3d!(
     base_title = isempty(hud_label) ? SCENARIO_NAMES[scen_idx] : hud_label
     hud_title = base_title * " (" * data.length_unit * ")"
     hud_sub = "Drag: Rotate  |  Scroll: Zoom"
-    pill_w = 248.0f0
+    pill_w = max(
+        248.0f0, min(r.w * 0.55f0, 24.0f0 + 7.2f0 * Float32(length(hud_title))),
+    )
     pill_h = 42.0f0
     px = r.x + 12.0f0
     py = r.y + 10.0f0

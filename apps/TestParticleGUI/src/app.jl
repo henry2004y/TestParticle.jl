@@ -3,6 +3,8 @@ const SIDEBAR_TABS = String["Setup", "EM Field", "Display"]
 const INTERP_ORDER_NAMES = String["Linear", "Cubic"]
 const SLICE_PLANE_NAMES = String["X-Y", "X-Z", "Y-Z"]
 const SLICE_QTY_NAMES = String["|B|", "|E|"]
+const HEADER_SCENARIO_CUSTOM = Int32(length(SCENARIO_NAMES) + 1)
+const HEADER_SCENARIO_NAMES = String[SCENARIO_NAMES..., "Custom"]
 
 mutable struct ControlSpinBoxes
     x0::SpinBoxState
@@ -80,6 +82,8 @@ mutable struct AppState
     slice_error_msg::String
     auto_run::Bool
     dirty::Bool
+    custom_synced_preset::Bool
+    custom_user_edited::Bool
     light_mode::Bool
     playing::Bool
     play_frac::Float32
@@ -306,6 +310,7 @@ function AppState(;
         plot_mode::Int32 = Int32(1),
         file_path::String = "",
     )
+    eff_setup = field_source != Int32(FIELD_PRESET) ? Int32(SETUP_CUSTOM) : setup_mode
     params = SimParams(; scenario = scenario)
     custom = CustomConfig()
     bc = BoundaryConfig()
@@ -313,7 +318,7 @@ function AppState(;
     spins = ControlSpinBoxes(custom, bc)
     data = TrajectoryData()
     cam = Camera3D()
-    reset_camera!(cam, scenario)
+    reset_camera!(cam, eff_setup == Int32(SETUP_CUSTOM) ? Int32(0) : scenario)
     code_buf = CodeBuffer(ANALYTICAL_TEMPLATES[2]; capacity = 16384)
     file_path_buf = TextBuffer(file_path; capacity = 1024)
     file_dialog = FileDialogState()
@@ -327,6 +332,9 @@ function AppState(;
     else
         preset_field_bundle(scenario, params)
     end
+    if bundle.has_grid_bounds
+        _center_custom_if_outside!(custom, bundle.grid_lo, bundle.grid_hi)
+    end
     dom = PlotDomain(0.0, 1.0, 0.0, 1.0)
     pcfg = PlotConfig(; default_domain = dom)
     app = AppState(
@@ -336,7 +344,7 @@ function AppState(;
         spins,
         data,
         cam,
-        setup_mode,
+        eff_setup,
         sidebar_tab,
         field_source,
         scenario,
@@ -355,6 +363,8 @@ function AppState(;
         "",
         true,
         true,
+        false,
+        false,
         light_mode,
         false,
         1.0f0,
@@ -463,6 +473,28 @@ function _render_preset_controls!(ui::UIContext, app::AppState)::Nothing
     return nothing
 end
 
+function _mark_custom_edited!(app::AppState)::Nothing
+    app.custom_user_edited = true
+    app.custom_synced_preset = false
+    app.auto_run && (app.dirty = true)
+    return nothing
+end
+
+function _center_custom_if_outside!(
+        c::CustomConfig, lo::SVector{3, Float64}, hi::SVector{3, Float64},
+    )::Nothing
+    outside = c.x0 < lo[1] || c.x0 > hi[1] ||
+        c.y0 < lo[2] || c.y0 > hi[2] ||
+        c.z0 < lo[3] || c.z0 > hi[3]
+    if outside
+        mid = 0.5 * (lo + hi)
+        c.x0 = mid[1]
+        c.y0 = mid[2]
+        c.z0 = mid[3]
+    end
+    return nothing
+end
+
 function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
     th = ui.theme
     c = app.custom
@@ -473,7 +505,7 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
     new_m = ui_segmented!(ui, widget_id("tp_c_model"), MODEL_NAMES, m_idx; height = 26.0f0)
     if new_m != m_idx
         c.relativistic = (new_m == Int32(2))
-        app.auto_run && (app.dirty = true)
+        _mark_custom_edited!(app)
     end
 
     ui_label!(ui, "Boris Solver"; size_px = 12.0f0, color = th.text_muted)
@@ -493,7 +525,7 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
     )
     if new_sp != c.species_idx
         c.species_idx = new_sp
-        app.auto_run && (app.dirty = true)
+        _mark_custom_edited!(app)
     end
 
     if c.species_idx == Int32(4)
@@ -501,34 +533,34 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
             ui, "tp_c_q", "q [C]", sp.q_c, c.q_c, -1.0e-15, 1.0e-15;
             step = 1.602e-19, scientific = true,
         )
-        ok && (c.q_c = nv; app.auto_run && (app.dirty = true))
+        ok && (c.q_c = nv; _mark_custom_edited!(app))
         nv, ok = _spin_row!(
             ui, "tp_c_m", "m [kg]", sp.m_kg, c.m_kg, 1.0e-33, 1.0e-22;
             step = 1.0e-28, scientific = true,
         )
-        ok && (c.m_kg = nv; app.auto_run && (app.dirty = true))
+        ok && (c.m_kg = nv; _mark_custom_edited!(app))
     end
 
     ui_separator!(ui; label = "Initial State")
     nv, ok = _spin_row!(
         ui, "tp_c_x0", "x0 [m]", sp.x0, c.x0, -1.0e9, 1.0e9; step = 0.5,
     )
-    ok && (c.x0 = nv; app.auto_run && (app.dirty = true))
+    ok && (c.x0 = nv; _mark_custom_edited!(app))
     nv, ok = _spin_row!(
         ui, "tp_c_y0", "y0 [m]", sp.y0, c.y0, -1.0e9, 1.0e9; step = 0.5,
     )
-    ok && (c.y0 = nv; app.auto_run && (app.dirty = true))
+    ok && (c.y0 = nv; _mark_custom_edited!(app))
     nv, ok = _spin_row!(
         ui, "tp_c_z0", "z0 [m]", sp.z0, c.z0, -1.0e9, 1.0e9; step = 0.5,
     )
-    ok && (c.z0 = nv; app.auto_run && (app.dirty = true))
+    ok && (c.z0 = nv; _mark_custom_edited!(app))
 
     new_ic = ui_segmented!(
         ui, widget_id("tp_c_icmode"), IC_MODE_NAMES, c.ic_mode; height = 26.0f0,
     )
     if new_ic != c.ic_mode
         c.ic_mode = new_ic
-        app.auto_run && (app.dirty = true)
+        _mark_custom_edited!(app)
     end
 
     if c.ic_mode == Int32(IC_CARTESIAN)
@@ -536,44 +568,44 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
             ui, "tp_c_vx0", "vx0 [m/s]", sp.vx0, c.vx0, -3.0e8, 3.0e8;
             step = 0.5, scientific = true,
         )
-        ok && (c.vx0 = nv; app.auto_run && (app.dirty = true))
+        ok && (c.vx0 = nv; _mark_custom_edited!(app))
         nv, ok = _spin_row!(
             ui, "tp_c_vy0", "vy0 [m/s]", sp.vy0, c.vy0, -3.0e8, 3.0e8;
             step = 0.5, scientific = true,
         )
-        ok && (c.vy0 = nv; app.auto_run && (app.dirty = true))
+        ok && (c.vy0 = nv; _mark_custom_edited!(app))
         nv, ok = _spin_row!(
             ui, "tp_c_vz0", "vz0 [m/s]", sp.vz0, c.vz0, -3.0e8, 3.0e8;
             step = 0.5, scientific = true,
         )
-        ok && (c.vz0 = nv; app.auto_run && (app.dirty = true))
+        ok && (c.vz0 = nv; _mark_custom_edited!(app))
     else
         nv, ok = _spin_row!(
             ui, "tp_c_ek", "Ek [eV]", sp.ek_ev, c.ek_ev, 1.0e-9, 1.0e9;
             step = 100.0, scientific = true,
         )
-        ok && (c.ek_ev = nv; app.auto_run && (app.dirty = true))
+        ok && (c.ek_ev = nv; _mark_custom_edited!(app))
         nv, ok = _spin_row!(
             ui, "tp_c_pitch", "Pitch [deg]", sp.pitch_deg, c.pitch_deg, 0.0, 180.0;
             step = 5.0,
         )
-        ok && (c.pitch_deg = nv; app.auto_run && (app.dirty = true))
+        ok && (c.pitch_deg = nv; _mark_custom_edited!(app))
         nv, ok = _spin_row!(
             ui, "tp_c_azim", "Phase [deg]", sp.azim_deg, c.azim_deg, 0.0, 360.0;
             step = 15.0,
         )
-        ok && (c.azim_deg = nv; app.auto_run && (app.dirty = true))
+        ok && (c.azim_deg = nv; _mark_custom_edited!(app))
     end
 
     nv, ok = _spin_row!(
         ui, "tp_c_tend", "Time [s]", sp.t_end, c.t_end, 1.0e-6, 1.0e4; step = 5.0,
     )
-    ok && (c.t_end = nv; app.auto_run && (app.dirty = true))
+    ok && (c.t_end = nv; _mark_custom_edited!(app))
     nv, ok = _spin_row!(
         ui, "tp_c_spg", "Steps/gyro", sp.steps_per_gyro, Float64(c.steps_per_gyro),
         8.0, 200.0; step = 5.0,
     )
-    ok && (c.steps_per_gyro = Int32(round(Int, nv)); app.auto_run && (app.dirty = true))
+    ok && (c.steps_per_gyro = Int32(round(Int, nv)); _mark_custom_edited!(app))
 
     begin_hstack!(ui; gap = 6.0f0, weight = 0.0f0)
     app.auto_run = ui_toggle!(
@@ -662,18 +694,57 @@ function _render_boundary_controls!(ui::UIContext, app::AppState)::Nothing
     return nothing
 end
 
-function _apply_loaded_file!(app::AppState, path::String)::Nothing
-    ord = app.interp_order == Int32(2) ? 3 : 1
-    bundle = load_field_file(path; order = ord)
+function _prepare_custom_for_external_field!(
+        app::AppState, bundle::ActiveFieldBundle,
+    )::Nothing
+    if app.custom_synced_preset
+        reset_custom_defaults!(app.custom)
+        app.custom_synced_preset = false
+    end
+    if bundle.has_grid_bounds && !app.custom_user_edited
+        _center_custom_if_outside!(app.custom, bundle.grid_lo, bundle.grid_hi)
+    end
+    return nothing
+end
+
+function _activate_custom_field!(app::AppState, bundle::ActiveFieldBundle)::Nothing
+    was_preset = app.setup_mode == Int32(SETUP_PRESET)
+    app.setup_mode = Int32(SETUP_CUSTOM)
+    _prepare_custom_for_external_field!(app, bundle)
+    was_preset && reset_camera!(app.cam, Int32(0))
+    app.play_frac = 1.0f0
+    app.playing = false
+    app.dirty = true
+    return nothing
+end
+
+function _apply_analytical_code!(app::AppState)::Nothing
+    bundle = compile_analytical_fields(code_buffer_string(app.code_buf))
     app.field_bundle = bundle
+    app.field_source = Int32(FIELD_ANALYTICAL)
     if isempty(bundle.error_msg)
-        app.setup_mode = Int32(SETUP_CUSTOM)
-        app.dirty = true
+        _activate_custom_field!(app, bundle)
     else
+        app.setup_mode = Int32(SETUP_CUSTOM)
         app.data.error_msg = bundle.error_msg
     end
     return nothing
 end
+
+function _apply_loaded_file!(app::AppState, path::String)::Nothing
+    ord = app.interp_order == Int32(2) ? 3 : 1
+    bundle = load_field_file(path; order = ord)
+    app.field_bundle = bundle
+    app.field_source = Int32(FIELD_FILE)
+    if isempty(bundle.error_msg)
+        _activate_custom_field!(app, bundle)
+    else
+        app.setup_mode = Int32(SETUP_CUSTOM)
+        app.data.error_msg = bundle.error_msg
+    end
+    return nothing
+end
+
 function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
     th = ui.theme
     new_src = ui_segmented!(
@@ -684,6 +755,13 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
         if new_src == Int32(FIELD_PRESET)
             app.field_bundle = preset_field_bundle(app.preset_field_idx, app.params)
             app.setup_mode == Int32(SETUP_CUSTOM) && (app.dirty = true)
+        elseif new_src == Int32(FIELD_ANALYTICAL)
+            _apply_analytical_code!(app)
+        else
+            fpath = strip(text_buffer_string(app.file_path_buf))
+            if isfile(fpath)
+                _apply_loaded_file!(app, String(fpath))
+            end
         end
     end
 
@@ -738,14 +816,7 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
                 ui, widget_id("tp_compile_run"), "Compile & Run";
                 min_w = 140.0f0, height = 28.0f0,
             )
-            bundle = compile_analytical_fields(code_buffer_string(app.code_buf))
-            app.field_bundle = bundle
-            if isempty(bundle.error_msg)
-                app.setup_mode = Int32(SETUP_CUSTOM)
-                app.dirty = true
-            else
-                app.data.error_msg = bundle.error_msg
-            end
+            _apply_analytical_code!(app)
         end
         if isempty(app.field_bundle.error_msg)
             ui_label!(
@@ -788,10 +859,16 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
         end_container!(ui)
 
         ui_label!(ui, "JLD2 Interpolation"; size_px = 11.0f0, color = th.text_muted)
-        app.interp_order = ui_segmented!(
+        new_ord = ui_segmented!(
             ui, widget_id("tp_interp"), INTERP_ORDER_NAMES, app.interp_order;
             height = 24.0f0,
         )
+        if new_ord != app.interp_order
+            app.interp_order = new_ord
+            if app.field_bundle.has_grid_bounds
+                _apply_loaded_file!(app, text_buffer_string(app.file_path_buf))
+            end
+        end
 
         if app.field_bundle.has_grid_bounds
             if ui_button!(
@@ -945,15 +1022,30 @@ function render_app!(
     )
     ui_spacer!(ui; weight = 1.0f0)
     ui_label!(ui, "Scenario:"; size_px = 13.0f0)
+    cur_header_scen = app.setup_mode == Int32(SETUP_CUSTOM) ?
+        HEADER_SCENARIO_CUSTOM : app.params.scenario
     new_scen = ui_dropdown!(
-        ui, widget_id("tp_scenario"), app.params.scenario, SCENARIO_NAMES;
+        ui, widget_id("tp_scenario"), cur_header_scen, HEADER_SCENARIO_NAMES;
         width = 225.0f0, height = 30.0f0,
     )
-    if new_scen != app.params.scenario
-        default_params!(app.params, new_scen)
-        _sync_sliders_from_params!(app)
-        reset_camera!(app.cam, new_scen)
-        app.preset_field_idx = new_scen
+    if new_scen != cur_header_scen
+        if new_scen == HEADER_SCENARIO_CUSTOM
+            if app.field_source == Int32(FIELD_PRESET)
+                sync_custom_from_preset!(app.custom, app.params)
+                app.preset_field_idx = app.params.scenario
+                app.custom_synced_preset = true
+                app.custom_user_edited = false
+            end
+            app.setup_mode = Int32(SETUP_CUSTOM)
+        else
+            default_params!(app.params, new_scen)
+            _sync_sliders_from_params!(app)
+            reset_camera!(app.cam, new_scen)
+            app.setup_mode = Int32(SETUP_PRESET)
+            app.field_source = Int32(FIELD_PRESET)
+            app.preset_field_idx = new_scen
+            app.field_bundle = preset_field_bundle(new_scen, app.params)
+        end
         app.play_frac = 1.0f0
         app.playing = false
         app.dirty = true
@@ -969,7 +1061,8 @@ function render_app!(
         ui, widget_id("tp_reset_cam"), "Reset View"; min_w = 94.0f0, height = 30.0f0,
     )
     if reset_btn
-        reset_camera!(app.cam, app.params.scenario)
+        cam_scen = app.setup_mode == Int32(SETUP_CUSTOM) ? Int32(0) : app.params.scenario
+        reset_camera!(app.cam, cam_scen)
     end
     end_container!(ui)
 
@@ -992,10 +1085,16 @@ function render_app!(
             height = 28.0f0,
         )
         if new_mode != app.setup_mode
-            if new_mode == Int32(SETUP_CUSTOM) &&
-                    app.field_source == Int32(FIELD_PRESET)
-                sync_custom_from_preset!(app.custom, app.params)
-                app.preset_field_idx = app.params.scenario
+            if new_mode == Int32(SETUP_CUSTOM)
+                if app.field_source == Int32(FIELD_PRESET)
+                    sync_custom_from_preset!(app.custom, app.params)
+                    app.preset_field_idx = app.params.scenario
+                    app.custom_synced_preset = true
+                    app.custom_user_edited = false
+                end
+            else
+                app.field_source = Int32(FIELD_PRESET)
+                app.field_bundle = preset_field_bundle(app.params.scenario, app.params)
             end
             app.setup_mode = new_mode
             app.dirty = true
@@ -1146,6 +1245,7 @@ function render_app!(
     draw_viewport3d!(
         list, ui, vr, app.cam, app.data, app.params, app.play_frac, app.light_mode;
         hud_label = hud_lbl,
+        is_custom = app.setup_mode == Int32(SETUP_CUSTOM),
     )
     end_canvas!(ui, list)
     end_overlays!(ui, list)
