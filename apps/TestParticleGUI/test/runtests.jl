@@ -1,5 +1,35 @@
+using Aqua
+using Strata
+using TOML
 using Test
 using TestParticleGUI
+
+function _check_eval_alloc(fm::FieldModel, r::Vec3, t::Float64)
+    @inferred eval_eb!(fm, r, t)
+    eval_eb!(fm, r, t)
+    return @allocated eval_eb!(fm, r, t)
+end
+
+function _bench_steady_frame!(
+        list::DrawList, app::AppState, ui::UIContext, metrics::AppMetrics,
+    )::Int
+    for _ in 1:5
+        TestParticleGUI.render_app!(list, app, ui, 1280.0f0, 800.0f0, metrics)
+    end
+    return @allocated TestParticleGUI.render_app!(
+        list, app, ui, 1280.0f0, 800.0f0, metrics,
+    )
+end
+
+function _bench_simulation(scenario::Int32)::Tuple{Int, Int, Float64}
+    app = AppState(; scenario = scenario)
+    run_simulation!(app.data, app.params, app.bc)
+    allocs = @allocated run_simulation!(app.data, app.params, app.bc)
+    t0 = time_ns()
+    run_simulation!(app.data, app.params, app.bc)
+    elapsed_s = (time_ns() - t0) / 1.0e9
+    return length(app.data.ts), allocs, elapsed_s
+end
 
 @testset "TestParticleGUI" begin
     @testset "Headless run and screenshot" begin
@@ -80,8 +110,9 @@ using TestParticleGUI
             end
 
             vtk_path = joinpath(tmp, "linear_grid.vtk")
-            @test write_vtk(vtk_path, xs, ys, zs, bx, by, bz; ex = ex, ey = ey, ez = ez) ==
-                vtk_path
+            @test write_vtk(
+                vtk_path, xs, ys, zs, bx, by, bz; ex = ex, ey = ey, ez = ez,
+            ) == vtk_path
 
             p = Vec3(0.35, -0.25, 0.4)
             for order in (1, 3)
@@ -113,16 +144,28 @@ using TestParticleGUI
             vti_path = joinpath(tmp, "uniform.vti")
             open(vti_path, "w") do io
                 println(io, "<?xml version=\"1.0\"?>")
-                println(io, "<VTKFile type=\"ImageData\" version=\"0.1\" byte_order=\"LittleEndian\">")
-                println(io, "  <ImageData WholeExtent=\"0 1 0 1 0 1\" Origin=\"-1 -1 -1\" Spacing=\"2 2 2\">")
+                println(
+                    io,
+                    "<VTKFile type=\"ImageData\" version=\"0.1\" byte_order=\"LittleEndian\">",
+                )
+                println(
+                    io,
+                    "  <ImageData WholeExtent=\"0 1 0 1 0 1\" Origin=\"-1 -1 -1\" Spacing=\"2 2 2\">",
+                )
                 println(io, "    <Piece Extent=\"0 1 0 1 0 1\">")
                 println(io, "      <PointData>")
-                println(io, "        <DataArray type=\"Float64\" Name=\"B\" NumberOfComponents=\"3\" format=\"ascii\">")
+                println(
+                    io,
+                    "        <DataArray type=\"Float64\" Name=\"B\" NumberOfComponents=\"3\" format=\"ascii\">",
+                )
                 for _ in 1:8
                     println(io, "          0.0 0.0 1.5")
                 end
                 println(io, "        </DataArray>")
-                println(io, "        <DataArray type=\"Float64\" Name=\"E\" NumberOfComponents=\"3\" format=\"ascii\">")
+                println(
+                    io,
+                    "        <DataArray type=\"Float64\" Name=\"E\" NumberOfComponents=\"3\" format=\"ascii\">",
+                )
                 for _ in 1:8
                     println(io, "          0.25 -0.5 0.0")
                 end
@@ -141,6 +184,88 @@ using TestParticleGUI
             @test vb.x ≈ 0.0
             @test vb.y ≈ 0.0
             @test vb.z ≈ 1.5
+        end
+    end
+
+    @testset "Aqua" begin
+        Aqua.test_all(TestParticleGUI)
+    end
+
+    @testset "Package hygiene" begin
+        pkg_root = pkgdir(TestParticleGUI)
+        @test pkg_root !== nothing
+
+        license_path = joinpath(pkg_root, "LICENSE")
+        @test isfile(license_path)
+        @test occursin("MIT License", read(license_path, String))
+
+        readme_path = joinpath(pkg_root, "README.md")
+        @test isfile(readme_path)
+        @test filesize(readme_path) > 100
+
+        @test !isfile(joinpath(pkg_root, "LocalPreferences.toml"))
+
+        proj = TOML.parsefile(joinpath(pkg_root, "Project.toml"))
+        @test proj["name"] == "TestParticleGUI"
+        @test !isempty(proj["uuid"])
+        @test !isempty(proj["version"])
+        @test !isempty(proj["authors"])
+        @test haskey(proj, "apps") && haskey(proj["apps"], "testparticle-gui")
+
+        deps = proj["deps"]
+        compat = proj["compat"]
+        @test haskey(compat, "julia")
+        @test !haskey(deps, "SciMLBase")
+        for dep in keys(deps)
+            @test haskey(compat, dep)
+        end
+
+        @test all(n -> isdefined(TestParticleGUI, n), names(TestParticleGUI))
+        @test isdefined(TestParticleGUI, :main)
+
+        src_dir = joinpath(pkg_root, "src")
+        for fn in readdir(src_dir)
+            endswith(fn, ".jl") || continue
+            src = read(joinpath(src_dir, fn), String)
+            @test !occursin("eval(", src)
+            @test !occursin("@eval", src)
+        end
+    end
+
+    @testset "Performance" begin
+        r = Vec3(1.0, 2.0, 3.0)
+        for sc in Int32(1):Int32(4)
+            fm = preset_field_bundle(sc, SimParams(; scenario = sc))
+            @test _check_eval_alloc(fm, r, 0.0) == 0
+        end
+
+        fm_vm = compile_analytical_fields("Bz = 1.0e-8 * (1.0 + 0.1 * x); Ex = 0.5 * t")
+        @test isempty(fm_vm.error_msg)
+        @test _check_eval_alloc(fm_vm, r, 1.0) == 0
+
+        mktempdir() do tmp
+            vtk_path = joinpath(tmp, "sample.vtk")
+            write_sample_field(vtk_path)
+            for order in (1, 3)
+                fm_vtk = load_field_file(vtk_path; order = order)
+                @test isempty(fm_vtk.error_msg)
+                @test _check_eval_alloc(fm_vtk, Vec3(0.3, -0.4, 0.5), 0.0) == 0
+            end
+        end
+
+        atlas = TestParticleGUI._load_gui_atlas()
+        ui = UIContext(atlas, InputState())
+        list = DrawList(65536)
+        app = AppState(; scenario = Int32(1))
+        metrics = AppMetrics()
+        metrics.fps = 60.0f0
+        @test _bench_steady_frame!(list, app, ui, metrics) <= 256
+
+        for sc in Int32(1):Int32(4)
+            npts, sim_alloc, elapsed_s = _bench_simulation(sc)
+            @test npts > 10
+            @test sim_alloc <= 256 * 1024
+            @test elapsed_s < 2.0
         end
     end
 end

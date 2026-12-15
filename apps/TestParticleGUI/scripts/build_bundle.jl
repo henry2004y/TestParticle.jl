@@ -422,6 +422,8 @@ function main(args::Vector{String})
         _stage_macos_dylibs!(bundle_dir, assets.ft_path, assets.sdl_path, assets.lib_dirs)
     end
     _write_bundle_readme!(bundle_dir, opts.exe_name)
+    license_src = joinpath(GUI_ROOT, "LICENSE")
+    isfile(license_src) && cp(license_src, joinpath(bundle_dir, "LICENSE"); force = true)
 
     if !opts.skip_smoke
         _run_smoke_tests(bundle_dir, opts.exe_name)
