@@ -10,9 +10,22 @@ The standalone GUI project under `apps/TestParticleGUI/` lets you configure, int
 
 ![Custom scenario with Analytical EM field editor and 2D Field Slice heatmap](figures/gui_custom_field.png)
 
-### Launching
+### Installing & Launching (Julia 1.12+)
 
-From the `TestParticle.jl` repository root, instantiate the GUI environment once and launch the desktop window:
+Install as a `Pkg.Apps` command directly from the repository (or via `Pkg.Apps.add("TestParticleGUI")` once registered):
+
+```julia
+using Pkg
+Pkg.Apps.add(; url = "https://github.com/henry2004y/TestParticle.jl", subdir = "apps/TestParticleGUI")
+```
+
+With `~/.julia/bin` on your `PATH`, launch from any terminal:
+
+```bash
+testparticle-gui
+```
+
+Or run directly from a `TestParticle.jl` checkout:
 
 ```bash
 julia --project=apps/TestParticleGUI -e 'using Pkg; Pkg.instantiate()'
@@ -29,61 +42,23 @@ julia --project=apps/TestParticleGUI apps/TestParticleGUI/run.jl
 | `--headless --frames=N` | Run `N` headless frames (defaults to `5` when `--headless` is set) and exit |
 | `--screenshot=PATH` | Render a single headless PNG screenshot and exit |
 
-### Building a Standalone Executable
+### Creating a Standalone Executable (No Julia Required)
 
-`apps/TestParticleGUI/` depends solely on `Strata.jl` (with no `Core.eval`, `JLD2`, `SciMLBase`, or BLAS) and provides a `@main` entrypoint at `apps/TestParticleGUI/bin/main.jl`, enabling two ways to distribute a standalone executable that runs without Julia installed:
-
-- **Prebuilt downloads**: Precompiled binaries for end users can be linked here from GitHub Releases once shipped.
-
-#### Small Trimmed Binary (`JuliaC.jl` + `--trim=safe`)
-
-Requires Julia `1.12+` with `JuliaC.jl` and a C compiler/linker (`gcc`/`clang` on Linux/macOS, MSVC/Clang on Windows), plus system/runtime `SDL2` and `FreeType2` libraries (`lib_source = "system"` avoids loading JLLs inside trimmed binaries):
+`apps/TestParticleGUI/` depends solely on `Strata.jl` and `Inflate.jl` (zero runtime `eval` or SciML dependencies) and defines a package-level `@main` entrypoint in `apps/TestParticleGUI/src/TestParticleGUI.jl`, so it compiles with `JuliaC.jl --trim=safe` into a standalone native bundle:
 
 ```bash
-# In an isolated build directory, set [Strata] lib_source = "system" in LocalPreferences.toml,
-# develop ./apps/TestParticleGUI, and compile with --trim=safe via JuliaC.jl:
-julia --project=/tmp/tpgui_build -e '
-    using Pkg, JuliaC
-    Pkg.develop(PackageSpec(path = abspath("apps/TestParticleGUI")))
-    Pkg.instantiate()
-'
+julia --startup-file=no --project=apps/TestParticleGUI/scripts -e 'using Pkg; Pkg.instantiate()'
+julia --startup-file=no --project=apps/TestParticleGUI/scripts apps/TestParticleGUI/scripts/build_bundle.jl --archive
 ```
 
-Bundle the compiled binary together with `libjulia` runtime libraries, system `SDL2`/`FreeType2` shared libraries, and `assets/fonts/` (`DejaVuSans.ttf`, `DejaVuSansMono.ttf`).
+The bundle and archive are written to `apps/TestParticleGUI/build/dist/testparticle-gui-<os>-<arch>` (plus `.zip` on Windows or `.tar.gz` on Linux/macOS); launch `bin/testparticle-gui` (`bin\testparticle-gui.exe` on Windows). The build script compiles in an isolated `lib_source = "system"` stage, bundles the Julia runtime libraries, `Strata` fallback fonts, and `SDL2`/`FreeType2` on Windows/macOS (Linux uses system `libsdl2-2.0-0` and `libfreetype6`), and runs isolated headless and screenshot smoke tests automatically. Prebuilt archives are also attached to `TestParticleGUI-v*` entries on [GitHub Releases](https://github.com/henry2004y/TestParticle.jl/releases).
 
-#### Self-Contained Bundle (`PackageCompiler.create_app`)
+### Key Capabilities
 
-If you prefer a single zero-system-dependency directory (larger download, bundling `SDL2_jll` and `FreeType2_jll` automatically):
-
-```julia
-using PackageCompiler
-PackageCompiler.create_app("apps/TestParticleGUI", "build/TestParticleGUIApp")
-```
-
-### Setup Modes & Parameters
-
-- **Preset**: Explore 4 built-in physical configurations (**Earth Dipole**, **ExB Drift**, **Reconnection X-Line**, **Curvature Drift**) with live parameter sliders, **Boris Solver** selection (`Boris`, `MB4`, `MB6`), and particle species (`Proton` / `Electron`).
-- **Custom**: Switch via the header **Scenario** dropdown (`Custom`) or the **Setup** tab segmented toggle to control:
-  - **Orbit Model**: `FullOrbit` or `Relativistic` (`TraceProblem{RelativisticOrbit}`).
-  - **Boris Solver**: `Boris`, `MB4` (4th-order multistep Boris), or `MB6` (6th-order multistep Boris).
-  - **Species**: `Proton`, `Electron`, `Positron`, or `Custom` (`q [C]` and `m [kg]`).
-  - **Initial State**: `Cartesian` (`x0`, `y0`, `z0`, `vx0`, `vy0`, `vz0`) or field-aligned `Pitch/Energy` (`Ek [eV]`, `Pitch [deg]`, `Phase [deg]`).
-  - **Integration**: Simulation `Time [s]`, `Steps/gyro`, and `Auto` live rerun vs. manual `Run`.
-- **Boundary Conditions** (`TestParticle.AbstractBoundary`): Choose `Open`, `Absorbing Box`, `Reflecting Box`, `Periodic Box`, `Absorbing Sphere`, or `Absorbing Shell`, with optional 3D boundary wireframes (`Show Boundary`) and live `ExitFate` reporting in the status bar (`Active`, `Absorbed (Inner)`, `Absorbed (Outer)`, `Outside Domain`).
-
-### EM Field Tab (`Preset`, `Analytical`, `Load File`)
-
-In the **EM Field** sidebar tab, you can supply the electromagnetic field from three sources:
-
-- **Preset**: Reuse any of the 4 built-in scenario EM fields inside `Custom` mode.
-- **Analytical**: Edit math expressions assigning `Bx`, `By`, `Bz` (and optional `Ex`, `Ey`, `Ez`) in SI units using coordinates `(x, y, z, t, r, rho)`, constants (`pi`, `e`, `Re`, `c`), local helper assignments, and standard math functions (`sin`, `cos`, `tanh`, `exp`, `log`, `sqrt`, `atan`, `hypot`, `clamp`, `step`, etc.) evaluated by a trim-safe bytecode VM—starting from 4 templates (`Uniform ExB`, `Grad-B`, `Time Wave`, `Mag Bottle`). Switching to **Analytical** or clicking **Compile & Run** automatically switches the active scenario to `Custom` and resets stale preset-synced initial conditions to laboratory defaults (unless already edited in `Custom`).
-- **Load File**: Browse or enter a path to a legacy `.vtk` grid (`STRUCTURED_POINTS` or `RECTILINEAR_GRID`, ASCII or binary), a VTK XML `.vti` (`ImageData`) or `.vtr` (`RectilinearGrid`) file (`ascii`, `binary`, or `appended` with `raw` or `base64` encoding, uncompressed or `vtkZLibDataCompressor`-compressed — directly compatible with `WriteVTK.jl` and ParaView), or a `.field`/`.txt` expression script, interpolated with `Linear` or Catmull-Rom `Cubic` order. Activating a file switches the scenario to `Custom`, centers out-of-bounds initial positions inside the grid domain (unless user-edited), and exposes a **Use Grid Bounds** button to fit an `Absorbing Box` to the grid extrema.
-  - **VTK schema & helper**: `PointData` accepts 3-component `B`/`E` vectors or `Bx`/`By`/`Bz` (`Ex`/`Ey`/`Ez`) scalar arrays (`Float32` or `Float64`). Call `TestParticleGUI.write_sample_field(path)` or `TestParticleGUI.write_vtk(path, xs, ys, zs, bx, by, bz; ex, ey, ez)` to generate standard binary `.vtk` grids.
-
-### 3D Viewport, Playback & Telemetry
-
-- **3D Viewport**: Drag to rotate, scroll to zoom, click **Reset View**, toggle **Full Orbit**, **Guiding Center**, and **Field Guides**, or scrub/animate the orbit with **Play**, **Full**, and **Progress** in the **Display** tab (alongside solve time, sample count, FPS, `|dE/E0|` energy error when invariant is defined, gyroperiod `T_gyro`, and `ExitFate`).
-- **Telemetry & Field Slice**: Inspect interactive plots for `Energy(t)`, `|B|(t)`, and `X-Z Phase` (supporting zoom, pan, **Reset Zoom**, and right-click **Export CSV**), or switch to **`Field Slice`** to view a 2D heatmap of `|B|` or `|E|` across `X-Y`, `X-Z`, and `Y-Z` planes at any slice fraction.
+- **Presets & Custom Setup**: Explore 4 built-in scenarios (**Earth Dipole**, **ExB Drift**, **Reconnection X-Line**, **Curvature Drift**) with live sliders, or switch to **Custom** mode to configure `FullOrbit`/`Relativistic` dynamics, `Boris`/`MB4`/`MB6` solvers, species (`Proton`, `Electron`, `Positron`, or custom `q`/`m`), Cartesian or `Pitch/Energy` initial conditions, and 3D boundary conditions (`Open`, `Absorbing`/`Reflecting`/`Periodic Box`, `Absorbing Sphere`/`Shell`) with live `ExitFate` reporting.
+- **EM Fields**: Choose a preset field, write analytical SI expressions (`Bx`, `By`, `Bz`, optional `E`) evaluated by a trim-safe bytecode VM, or load external `.vtk` (legacy ASCII/binary), `.vti`/`.vtr` (VTK XML, including zlib-compressed `WriteVTK.jl`/ParaView outputs), or `.field`/`.txt` files with `Linear` or `Cubic` interpolation (`TestParticleGUI.write_vtk` and `TestParticleGUI.write_sample_field` helpers included).
+- **3D Viewport & Telemetry**: Interactive 3D orbit and guiding-center rendering with playback controls, zoomable `Energy(t)`, `|B|(t)`, and `X-Z Phase` plots (with CSV export), plus a 2D `Field Slice` heatmap of `|B|` or `|E|` across `X-Y`, `X-Z`, and `Y-Z` planes.
+- See [apps/TestParticleGUI/README.md](https://github.com/henry2004y/TestParticle.jl/blob/master/apps/TestParticleGUI/README.md) for detailed external field format specifications.
 
 ## Plotting Recipes (Makie & Plots.jl)
 

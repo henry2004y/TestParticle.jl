@@ -1,0 +1,171 @@
+name: Release GUI Bundles
+
+on:
+  push:
+    tags:
+      - 'TestParticleGUI-v*'
+  pull_request:
+    paths:
+      - 'apps/TestParticleGUI/**'
+      - '.github/workflows/release-gui.yml'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional TestParticleGUI release tag to upload to (e.g. TestParticleGUI-v0.1.0)'
+        required: false
+        default: ''
+        type: string
+      create_release:
+        description: 'Create the GitHub Release if it does not exist yet (workflow_dispatch only)'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build GUI bundle (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-24.04
+          - macos-15
+          - windows-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag != '' && format('refs/tags/{0}', inputs.tag) || '' }}
+
+      - name: Verify tag matches TestParticleGUI version
+        if: startsWith(github.ref, 'refs/tags/TestParticleGUI-v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' apps/TestParticleGUI/Project.toml | head -n 1)"
+          expected="TestParticleGUI-v${version}"
+          if [ "${expected}" != "${RELEASE_TAG}" ]; then
+            echo "::error::apps/TestParticleGUI/Project.toml version (${expected}) does not match tag (${RELEASE_TAG})."
+            exit 1
+          fi
+
+      - name: Install native SDL2 and FreeType (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential libsdl2-dev libfreetype6-dev fonts-dejavu-core
+
+      - uses: julia-actions/setup-julia@v3
+        with:
+          version: '1'
+
+      - uses: julia-actions/cache@v3
+
+      - name: Instantiate TestParticleGUI and bundle scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          julia --startup-file=no --project=apps/TestParticleGUI -e 'using Pkg; Pkg.instantiate()'
+          julia --startup-file=no --project=apps/TestParticleGUI/scripts -e 'using Pkg; Pkg.instantiate()'
+
+      - name: Run TestParticleGUI tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          julia --startup-file=no --project=apps/TestParticleGUI -e 'using Pkg; Pkg.test()'
+
+      - name: Verify Pkg.Apps installation (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          app_depot="${RUNNER_TEMP}/tp_gui_depot"
+          mkdir -p "${app_depot}"
+          JULIA_DEPOT_PATH="${app_depot}:${HOME}/.julia" \
+            julia --startup-file=no -e 'using Pkg; Pkg.Apps.develop(; path = "apps/TestParticleGUI")'
+          "${app_depot}/bin/testparticle-gui" --cpu --headless --frames=5
+
+      - name: Build standalone bundle and run isolated smoke tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          julia --startup-file=no --project=apps/TestParticleGUI/scripts \
+            apps/TestParticleGUI/scripts/build_bundle.jl --archive
+
+      - name: Upload bundle archive
+        uses: actions/upload-artifact@v7
+        with:
+          name: testparticle-gui-${{ matrix.os }}
+          path: |
+            apps/TestParticleGUI/build/dist/*.tar.gz
+            apps/TestParticleGUI/build/dist/*.zip
+          if-no-files-found: error
+
+  upload:
+    needs: [build]
+    if: startsWith(github.ref, 'refs/tags/TestParticleGUI-v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - name: Download bundle artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: testparticle-gui-*
+          merge-multiple: true
+          path: dist
+
+      - name: Upload bundles to published GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          CREATE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.create_release || false }}
+        run: |
+          set -euo pipefail
+          echo "Checking GitHub Release ${RELEASE_TAG}."
+          deadline=$((SECONDS + 900))
+          while true; do
+            outfile=$(mktemp)
+            errfile=$(mktemp)
+            if gh api --silent --include "repos/${GITHUB_REPOSITORY}/releases/tags/${RELEASE_TAG}" >"${outfile}" 2>"${errfile}"; then
+              :
+            fi
+            status=$(awk 'NR==1 { print $2; exit }' "${outfile}")
+            detail=$(cat "${errfile}")
+            rm -f "${outfile}" "${errfile}"
+            case "${status}" in
+              200)
+                echo "Published release ${RELEASE_TAG} exists."
+                break
+                ;;
+              404)
+                if [ "${CREATE_RELEASE}" = "true" ]; then
+                  echo "Creating GitHub Release ${RELEASE_TAG}."
+                  gh release create "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --title "${RELEASE_TAG}" --generate-notes
+                  break
+                fi
+                ;;
+              401|403)
+                echo "::error::GitHub rejected the token for release ${RELEASE_TAG} (HTTP ${status}). ${detail}"
+                exit 1
+                ;;
+            esac
+            if [ "${SECONDS}" -ge "${deadline}" ]; then
+              echo "::error::Published release ${RELEASE_TAG} was not available within 15 minutes (last HTTP status: ${status:-none})."
+              exit 1
+            fi
+            echo "Published release ${RELEASE_TAG} is not ready (HTTP ${status:-none}); retrying in 30s."
+            sleep 30
+          done
+          gh release upload --clobber --repo "${GITHUB_REPOSITORY}" -- "${RELEASE_TAG}" dist/*
