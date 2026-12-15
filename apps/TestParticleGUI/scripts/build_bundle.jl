@@ -1,6 +1,9 @@
 using JuliaC
+using TOML
 
 const GUI_ROOT = normpath(joinpath(@__DIR__, ".."))
+const APP_DISPLAY_NAME = "TestParticleGUI"
+const APP_BUNDLE_ID = "io.github.henry2004y.testparticlegui"
 
 function _parse_args(args::Vector{String})
     output_dir = joinpath(GUI_ROOT, "build", "dist")
@@ -223,14 +226,256 @@ function _stage_macos_dylibs!(
     return nothing
 end
 
+function _package_version()::String
+    proj = TOML.parsefile(joinpath(GUI_ROOT, "Project.toml"))
+    return String(proj["version"])
+end
+
+_xml_escape(s::AbstractString)::String =
+    replace(s, "&" => "&amp;", "<" => "&lt;", ">" => "&gt;", "\"" => "&quot;", "'" => "&apos;")
+
+function _write_macos_info_plist!(contents_dir::String, exe_name::String, version::String)
+    plist_path = joinpath(contents_dir, "Info.plist")
+    open(plist_path, "w") do io
+        println(io, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+        println(
+            io,
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">",
+        )
+        println(io, "<plist version=\"1.0\">")
+        println(io, "<dict>")
+        println(io, "    <key>CFBundleName</key>")
+        println(io, "    <string>$(_xml_escape(APP_DISPLAY_NAME))</string>")
+        println(io, "    <key>CFBundleDisplayName</key>")
+        println(io, "    <string>$(_xml_escape(APP_DISPLAY_NAME))</string>")
+        println(io, "    <key>CFBundleIdentifier</key>")
+        println(io, "    <string>$(_xml_escape(APP_BUNDLE_ID))</string>")
+        println(io, "    <key>CFBundleExecutable</key>")
+        println(io, "    <string>$(_xml_escape(exe_name))</string>")
+        println(io, "    <key>CFBundlePackageType</key>")
+        println(io, "    <string>APPL</string>")
+        println(io, "    <key>CFBundleShortVersionString</key>")
+        println(io, "    <string>$(_xml_escape(version))</string>")
+        println(io, "    <key>CFBundleVersion</key>")
+        println(io, "    <string>$(_xml_escape(version))</string>")
+        println(io, "    <key>LSMinimumSystemVersion</key>")
+        println(io, "    <string>12.0</string>")
+        println(io, "    <key>NSHighResolutionCapable</key>")
+        println(io, "    <true/>")
+        println(io, "    <key>NSPrincipalClass</key>")
+        println(io, "    <string>NSApplication</string>")
+        println(io, "</dict>")
+        println(io, "</plist>")
+    end
+    return nothing
+end
+
+function _sign_and_verify_macos_app!(
+        app_dir::String,
+        exe_path::String,
+        contents_dir::String,
+    )
+    run(`codesign --force --sign - --timestamp=none $exe_path`)
+    run(`codesign --force --sign - --timestamp=none $app_dir`)
+    run(`codesign --verify --strict --verbose=2 $app_dir`)
+
+    lib_dir = joinpath(contents_dir, "lib")
+    inspect_targets = String[
+        exe_path,
+        joinpath(lib_dir, "libSDL2-2.0.0.dylib"),
+        joinpath(lib_dir, "libfreetype.6.dylib"),
+    ]
+    for path in inspect_targets
+        isfile(path) || error("Expected macOS binary missing for otool verification: $path")
+        for dep in _macos_otool_deps(path)
+            _macos_is_system_dylib(dep) && continue
+            bad = startswith(dep, "/Users/") ||
+                startswith(dep, "/opt/homebrew/") ||
+                startswith(dep, "/usr/local/") ||
+                occursin("/artifacts/", dep)
+            bad && error("Non-portable macOS library dependency in $path: $dep")
+        end
+    end
+    return nothing
+end
+
+function _build_windows_launcher!(bundle_dir::String, exe_name::String)
+    launcher_path = joinpath(bundle_dir, "$(APP_DISPLAY_NAME).exe")
+    c_src = """
+    #define WIN32_LEAN_AND_MEAN
+    #include <windows.h>
+    #include <stdlib.h>
+    #include <string.h>
+    #include <wchar.h>
+
+    static void show_error(const wchar_t *msg) {
+        MessageBoxW(NULL, msg, L"TestParticleGUI", MB_OK | MB_ICONERROR);
+    }
+
+    int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
+                        PWSTR pCmdLine, int nCmdShow) {
+        (void)hInstance;
+        (void)hPrevInstance;
+        (void)nCmdShow;
+
+        const DWORD buf_len = 32768;
+        wchar_t *dir = (wchar_t *)malloc((size_t)buf_len * sizeof(wchar_t));
+        if (!dir) {
+            show_error(L"Out of memory while locating TestParticleGUI.");
+            return 1;
+        }
+
+        DWORD len = GetModuleFileNameW(NULL, dir, buf_len);
+        if (len == 0 || len >= buf_len) {
+            free(dir);
+            show_error(L"Failed to resolve TestParticleGUI executable path.");
+            return 1;
+        }
+
+        while (len > 0 && dir[len - 1] != L'\\\\' && dir[len - 1] != L'/') {
+            len--;
+        }
+        dir[len] = L'\\0';
+
+        const wchar_t *rel = L"bin\\\\$(exe_name).exe";
+        size_t dir_len = wcslen(dir);
+        size_t rel_len = wcslen(rel);
+        wchar_t *target = (wchar_t *)malloc((dir_len + rel_len + 1) * sizeof(wchar_t));
+        if (!target) {
+            free(dir);
+            show_error(L"Out of memory while building launcher path.");
+            return 1;
+        }
+        memcpy(target, dir, dir_len * sizeof(wchar_t));
+        memcpy(target + dir_len, rel, (rel_len + 1) * sizeof(wchar_t));
+        free(dir);
+
+        DWORD attrs = GetFileAttributesW(target);
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+            free(target);
+            show_error(L"Could not find bin\\\\$(exe_name).exe.\\n\\nPlease extract the entire .zip archive before running TestParticleGUI.exe.");
+            return 1;
+        }
+
+        size_t target_len = wcslen(target);
+        size_t extra_len = (pCmdLine && pCmdLine[0] != L'\\0') ? (1 + wcslen(pCmdLine)) : 0;
+        size_t cmd_cap = 1 + target_len + 1 + extra_len + 1;
+        wchar_t *cmdline = (wchar_t *)malloc(cmd_cap * sizeof(wchar_t));
+        if (!cmdline) {
+            free(target);
+            show_error(L"Out of memory while building command line.");
+            return 1;
+        }
+
+        size_t pos = 0;
+        cmdline[pos++] = L'"';
+        memcpy(cmdline + pos, target, target_len * sizeof(wchar_t));
+        pos += target_len;
+        cmdline[pos++] = L'"';
+        if (extra_len > 0) {
+            cmdline[pos++] = L' ';
+            memcpy(cmdline + pos, pCmdLine, (extra_len - 1) * sizeof(wchar_t));
+            pos += extra_len - 1;
+        }
+        cmdline[pos] = L'\\0';
+
+        STARTUPINFOW si;
+        ZeroMemory(&si, sizeof(si));
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi;
+        ZeroMemory(&pi, sizeof(pi));
+
+        if (!CreateProcessW(target, cmdline, NULL, NULL, FALSE,
+                            CREATE_NO_WINDOW, NULL, NULL, &si, &pi)) {
+            free(cmdline);
+            free(target);
+            show_error(L"Failed to start bin\\\\$(exe_name).exe.\\n\\nPlease extract the entire .zip archive before running TestParticleGUI.exe.");
+            return 1;
+        }
+
+        free(cmdline);
+        free(target);
+
+        WaitForSingleObject(pi.hProcess, INFINITE);
+        DWORD exit_code = 1;
+        GetExitCodeProcess(pi.hProcess, &exit_code);
+        CloseHandle(pi.hProcess);
+        CloseHandle(pi.hThread);
+        return (int)exit_code;
+    }
+    """
+
+    mktempdir() do tmp
+        src_path = joinpath(tmp, "launcher.c")
+        open(src_path, "w") do io
+            write(io, c_src)
+        end
+        cc = JuliaC.get_compiler_cmd()
+        run(`$cc -O2 -Wall -Wextra -mwindows -municode $src_path -o $launcher_path`)
+    end
+    isfile(launcher_path) || error("Failed to build Windows GUI launcher: $launcher_path")
+    return nothing
+end
+
+function _write_linux_launcher!(bundle_dir::String, exe_name::String)
+    launcher = joinpath(bundle_dir, APP_DISPLAY_NAME)
+    open(launcher, "w") do io
+        println(io, "#!/usr/bin/env bash")
+        println(io, "set -euo pipefail")
+        println(io, "SOURCE=\"\${BASH_SOURCE[0]}\"")
+        println(io, "while [ -L \"\$SOURCE\" ]; do")
+        println(io, "    DIR=\"\$(cd -P \"\$(dirname \"\$SOURCE\")\" && pwd)\"")
+        println(io, "    SOURCE=\"\$(readlink \"\$SOURCE\")\"")
+        println(io, "    [[ \"\$SOURCE\" != /* ]] && SOURCE=\"\$DIR/\$SOURCE\"")
+        println(io, "done")
+        println(io, "DIR=\"\$(cd -P \"\$(dirname \"\$SOURCE\")\" && pwd)\"")
+        println(
+            io,
+            "ldconfig_bin=\"\$(command -v ldconfig 2>/dev/null || ([ -x /sbin/ldconfig ] && echo /sbin/ldconfig) || true)\"",
+        )
+        println(io, "if [ -n \"\$ldconfig_bin\" ]; then")
+        println(io, "    ldcache=\"\$(\"\$ldconfig_bin\" -p 2>/dev/null || true)\"")
+        println(io, "    missing=()")
+        println(
+            io,
+            "    printf '%s\\n' \"\$ldcache\" | grep -q 'libSDL2-2.0.so.0' || missing+=(\"libsdl2-2.0-0\")",
+        )
+        println(
+            io,
+            "    printf '%s\\n' \"\$ldcache\" | grep -q 'libfreetype.so.6' || missing+=(\"libfreetype6\")",
+        )
+        println(io, "    if [ \${#missing[@]} -gt 0 ]; then")
+        println(
+            io,
+            "        echo \"Warning: missing system libraries in ldconfig cache: \${missing[*]}.\" >&2",
+        )
+        println(
+            io,
+            "        echo \"Install on Debian/Ubuntu: sudo apt-get install -y \${missing[*]}\" >&2",
+        )
+        println(io, "    fi")
+        println(io, "fi")
+        println(io, "exec \"\$DIR/bin/$(exe_name)\" \"\$@\"")
+    end
+    chmod(launcher, 0o755)
+    return nothing
+end
+
 function _write_bundle_readme!(bundle_dir::String, exe_name::String)
-    exe_file = Sys.iswindows() ? "$(exe_name).exe" : exe_name
     open(joinpath(bundle_dir, "README.txt"), "w") do io
         println(io, "TestParticleGUI (Standalone Bundle)")
         println(io, "===================================")
         println(io)
         println(io, "Launch:")
-        println(io, "  bin/$(exe_file)")
+        if Sys.iswindows()
+            println(io, "  Extract the entire archive, then double-click TestParticleGUI.exe.")
+            println(io, "  CLI flags are also supported directly via bin\\$(exe_name).exe.")
+        elseif Sys.isapple()
+            println(io, "  Drag TestParticleGUI.app to Applications and open it.")
+            println(io, "  CLI flags: /Applications/TestParticleGUI.app/Contents/MacOS/$(exe_name)")
+        else
+            println(io, "  ./TestParticleGUI")
+        end
         println(io)
         println(io, "Optional flags:")
         println(io, "  --cpu             Use CPU software rasterizer (fallback if OpenGL 3.3 is unavailable)")
@@ -238,9 +483,9 @@ function _write_bundle_readme!(bundle_dir::String, exe_name::String)
         println(io, "  --scenario=1..4   Select initial preset scenario")
         println(io)
         println(io, "Platform notes:")
-        println(io, "  - Linux: requires system SDL2 and FreeType (e.g. `sudo apt install libsdl2-2.0-0 libfreetype6`).")
-        println(io, "  - macOS: if Gatekeeper blocks an unsigned build, run `xattr -cr <bundle_dir>`.")
+        println(io, "  - macOS: if Gatekeeper blocks an unsigned build, run `xattr -cr /Applications/TestParticleGUI.app`.")
         println(io, "  - Windows: if SmartScreen prompts on first launch, choose More info -> Run anyway.")
+        println(io, "  - Linux: requires system SDL2 and FreeType (e.g. `sudo apt install libsdl2-2.0-0 libfreetype6`).")
     end
     return nothing
 end
@@ -257,12 +502,8 @@ function _isolated_path()::String
     return join(parts, sep)
 end
 
-function _run_smoke_tests(bundle_dir::String, exe_name::String)
-    exe_file = Sys.iswindows() ? "$(exe_name).exe" : exe_name
-    exe_path = joinpath(bundle_dir, "bin", exe_file)
-    isfile(exe_path) || error("Missing bundled executable: $exe_path")
-
-    iso_path = _isolated_path()
+function _smoke_test_executable(exe_path::String, iso_path::String, tag::String)
+    isfile(exe_path) || error("Missing bundled executable ($tag): $exe_path")
     mktempdir() do tmp
         screenshot_path = joinpath(tmp, "smoke.png")
         cmd_headless = addenv(
@@ -283,12 +524,31 @@ function _run_smoke_tests(bundle_dir::String, exe_name::String)
         )
         run(cmd_shot)
 
-        isfile(screenshot_path) || error("Smoke screenshot was not created: $screenshot_path")
+        isfile(screenshot_path) || error("Smoke screenshot was not created ($tag): $screenshot_path")
         sz = filesize(screenshot_path)
-        sz > 1000 || error("Smoke screenshot unexpectedly small ($sz bytes)")
+        sz > 1000 || error("Smoke screenshot unexpectedly small ($tag: $sz bytes)")
         hdr = open(io -> read(io, 4), screenshot_path)
-        hdr == UInt8[0x89, 0x50, 0x4e, 0x47] || error("Smoke screenshot does not have a valid PNG header")
-        println("Smoke tests passed (headless + screenshot $(sz) bytes).")
+        hdr == UInt8[0x89, 0x50, 0x4e, 0x47] || error("Smoke screenshot does not have a valid PNG header ($tag)")
+        println("Smoke tests passed [$tag] (headless + screenshot $(sz) bytes).")
+    end
+    return nothing
+end
+
+function _run_smoke_tests(bundle_dir::String, exe_name::String)
+    iso_path = _isolated_path()
+    if Sys.isapple()
+        exe_path = joinpath(bundle_dir, "$(APP_DISPLAY_NAME).app", "Contents", "MacOS", exe_name)
+        _smoke_test_executable(exe_path, iso_path, "app-bundle")
+    elseif Sys.iswindows()
+        bin_exe = joinpath(bundle_dir, "bin", "$(exe_name).exe")
+        top_exe = joinpath(bundle_dir, "$(APP_DISPLAY_NAME).exe")
+        _smoke_test_executable(bin_exe, iso_path, "bin")
+        _smoke_test_executable(top_exe, iso_path, "launcher")
+    else
+        bin_exe = joinpath(bundle_dir, "bin", exe_name)
+        top_exe = joinpath(bundle_dir, APP_DISPLAY_NAME)
+        _smoke_test_executable(bin_exe, iso_path, "bin")
+        _smoke_test_executable(top_exe, iso_path, "launcher")
     end
     return nothing
 end
@@ -301,6 +561,31 @@ function _create_archive(output_dir::String, bundle_name::String)::String
         ps_cmd = "Compress-Archive -Path '$bundle_dir' -DestinationPath '$archive_path' -Force"
         run(`powershell -NoProfile -Command $ps_cmd`)
         return archive_path
+    elseif Sys.isapple()
+        archive_path = joinpath(output_dir, "$(bundle_name).dmg")
+        rm(archive_path; force = true)
+        mktempdir() do dmg_stage
+            run(`cp -a $(joinpath(bundle_dir, "$(APP_DISPLAY_NAME).app")) $(joinpath(dmg_stage, "$(APP_DISPLAY_NAME).app"))`)
+            symlink("/Applications", joinpath(dmg_stage, "Applications"))
+            for fn in ("README.txt", "LICENSE")
+                src = joinpath(bundle_dir, fn)
+                isfile(src) && cp(src, joinpath(dmg_stage, fn); force = true)
+            end
+            last_err = nothing
+            for attempt in 1:3
+                try
+                    rm(archive_path; force = true)
+                    run(`hdiutil create -volname $APP_DISPLAY_NAME -srcfolder $dmg_stage -ov -format UDZO $archive_path`)
+                    last_err = nothing
+                    break
+                catch e
+                    last_err = e
+                    attempt < 3 && sleep(2)
+                end
+            end
+            last_err === nothing || throw(last_err)
+        end
+        return archive_path
     else
         archive_path = joinpath(output_dir, "$(bundle_name).tar.gz")
         rm(archive_path; force = true)
@@ -309,7 +594,10 @@ function _create_archive(output_dir::String, bundle_name::String)::String
     end
 end
 
-function _bundle_runtime_only!(recipe::BundleRecipe)
+function _bundle_runtime_only!(
+        recipe::BundleRecipe;
+        exe_subdir::Union{Nothing, String} = nothing,
+    )
     bundle_dir = recipe.output_dir::String
     mkpath(bundle_dir)
     image_recipe = recipe.link_recipe.image_recipe
@@ -352,7 +640,7 @@ function _bundle_runtime_only!(recipe::BundleRecipe)
 
     outname = recipe.link_recipe.outname
     is_exe = image_recipe.output_type == "--output-exe"
-    bindir = Sys.iswindows() ? libdir : "bin"
+    bindir = exe_subdir !== nothing ? exe_subdir : (Sys.iswindows() ? libdir : "bin")
     dest_dir = is_exe ? joinpath(bundle_dir, bindir) : joinpath(bundle_dir, libdir)
     mkpath(dest_dir)
     dest = joinpath(dest_dir, basename(outname))
@@ -383,6 +671,10 @@ function main(args::Vector{String})
     rm(bundle_dir; recursive = true, force = true)
     mkpath(opts.output_dir)
 
+    app_dir = Sys.isapple() ? joinpath(bundle_dir, "$(APP_DISPLAY_NAME).app") : ""
+    bundle_root = Sys.isapple() ? joinpath(app_dir, "Contents") : bundle_dir
+    exe_subdir = Sys.isapple() ? "MacOS" : nothing
+
     tmp_app = mktempdir()
     tmp_link = mktempdir()
     try
@@ -403,27 +695,41 @@ function main(args::Vector{String})
         )
         bun = BundleRecipe(;
             link_recipe = link,
-            output_dir = bundle_dir,
+            output_dir = bundle_root,
         )
 
         compile_products(img)
         link_products(link)
-        _bundle_runtime_only!(bun)
+        _bundle_runtime_only!(bun; exe_subdir = exe_subdir)
     finally
         rm(tmp_app; recursive = true, force = true)
         rm(tmp_link; recursive = true, force = true)
     end
 
     assets = _probe_strata_assets()
-    _stage_fonts!(bundle_dir, assets.strata_dir)
+    _stage_fonts!(bundle_root, assets.strata_dir)
     if Sys.iswindows()
-        _stage_windows_jll_dlls!(bundle_dir, assets.ft_path, assets.sdl_path, assets.lib_dirs)
+        _stage_windows_jll_dlls!(bundle_root, assets.ft_path, assets.sdl_path, assets.lib_dirs)
+        _build_windows_launcher!(bundle_dir, opts.exe_name)
     elseif Sys.isapple()
-        _stage_macos_dylibs!(bundle_dir, assets.ft_path, assets.sdl_path, assets.lib_dirs)
+        _stage_macos_dylibs!(bundle_root, assets.ft_path, assets.sdl_path, assets.lib_dirs)
+    else
+        _write_linux_launcher!(bundle_dir, opts.exe_name)
     end
+
     _write_bundle_readme!(bundle_dir, opts.exe_name)
     license_src = joinpath(GUI_ROOT, "LICENSE")
     isfile(license_src) && cp(license_src, joinpath(bundle_dir, "LICENSE"); force = true)
+
+    if Sys.isapple()
+        resources_dir = joinpath(bundle_root, "Resources")
+        mkpath(resources_dir)
+        cp(joinpath(bundle_dir, "README.txt"), joinpath(resources_dir, "README.txt"); force = true)
+        isfile(license_src) && cp(license_src, joinpath(resources_dir, "LICENSE"); force = true)
+        _write_macos_info_plist!(bundle_root, opts.exe_name, _package_version())
+        exe_path = joinpath(bundle_root, "MacOS", opts.exe_name)
+        _sign_and_verify_macos_app!(app_dir, exe_path, bundle_root)
+    end
 
     if !opts.skip_smoke
         _run_smoke_tests(bundle_dir, opts.exe_name)

@@ -35,6 +35,11 @@ end
     @testset "Headless run and screenshot" begin
         @test run_gui(; args = ["--cpu", "--headless", "--frames=3"]) == Cint(0)
 
+        default_dir = TestParticleGUI._default_user_dir()
+        @test default_dir isa String
+        @test !isempty(default_dir)
+        @test isdir(default_dir)
+
         mktempdir() do tmp
             png_path = joinpath(tmp, "dipole.png")
             @test render_screenshot(png_path; scenario = Int32(1))

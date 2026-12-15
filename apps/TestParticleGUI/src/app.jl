@@ -122,6 +122,15 @@ function _fate_label(fate::ExitFate)::String
     return "Fate: Active"
 end
 
+function _default_user_dir()::String
+    d = pwd()
+    if !isempty(d) && d != "/" && isdir(d)
+        return d
+    end
+    h = get(ENV, "HOME", get(ENV, "USERPROFILE", ""))
+    return (!isempty(h) && isdir(h)) ? h : d
+end
+
 function _sync_sliders_from_params!(app::AppState)::Nothing
     app.s1 = Float32(app.params.p1)
     app.s2 = Float32(app.params.p2)
@@ -848,7 +857,7 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
                 app.file_dialog;
                 mode = FILE_DIALOG_OPEN,
                 title = "Load EM Field (.vtk, .vti, .vtr, .field)",
-                start_dir = pwd(),
+                start_dir = _default_user_dir(),
             )
         end
         if ui_button!(
@@ -1228,8 +1237,9 @@ function render_app!(
             reset_plot_zoom!(app.plot_state)
         end
         if ui_menu_item!(ui, widget_id("tp_ctx_csv"), "Export CSV")
-            ok = export_plot_csv("testparticle_plot.csv", app.series_views)
-            app.status_msg = ok ? "Exported testparticle_plot.csv" : "CSV export failed"
+            csv_path = joinpath(_default_user_dir(), "testparticle_plot.csv")
+            ok = export_plot_csv(csv_path, app.series_views)
+            app.status_msg = ok ? ("Exported " * csv_path) : "CSV export failed"
         end
         end_context_menu!(ui)
     end

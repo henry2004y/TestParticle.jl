@@ -107,6 +107,7 @@ jobs:
         with:
           name: testparticle-gui-${{ matrix.os }}
           path: |
+            apps/TestParticleGUI/build/dist/*.dmg
             apps/TestParticleGUI/build/dist/*.tar.gz
             apps/TestParticleGUI/build/dist/*.zip
           if-no-files-found: error
