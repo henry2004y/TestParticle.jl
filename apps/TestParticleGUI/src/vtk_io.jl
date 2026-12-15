@@ -175,6 +175,16 @@ function _vtk_read_floats!(
     return _vtk_read_floats_ascii!(out, bytes, pos, count)
 end
 
+function _axis_coords(
+        origin::Float64, spacing::Float64, start_idx::Int, count::Int,
+    )::Vector{Float64}
+    out = Vector{Float64}(undef, count)
+    @inbounds for i in 1:count
+        out[i] = origin + Float64(start_idx + i - 1) * spacing
+    end
+    return out
+end
+
 function _load_vtk_bytes(bytes::Vector{UInt8}, fname::String, order::Int)::FieldModel
     pos = 1
     n = length(bytes)
@@ -346,9 +356,9 @@ function _load_vtk_bytes(bytes::Vector{UInt8}, fname::String, order::Int)::Field
         (has_origin && has_spacing) || return _error_field_bundle(
             Int32(FIELD_FILE), "STRUCTURED_POINTS missing ORIGIN/SPACING.",
         )
-        xs = [origin.x + Float64(i - 1) * spacing.x for i in 1:nx]
-        ys = [origin.y + Float64(j - 1) * spacing.y for j in 1:ny]
-        zs = [origin.z + Float64(k - 1) * spacing.z for k in 1:nz]
+        xs = _axis_coords(origin.x, spacing.x, 0, nx)
+        ys = _axis_coords(origin.y, spacing.y, 0, ny)
+        zs = _axis_coords(origin.z, spacing.z, 0, nz)
     end
 
     if !has_b && !isempty(bx_s) && !isempty(by_s) && !isempty(bz_s)
@@ -1056,9 +1066,9 @@ function _load_vtx_bytes(bytes::Vector{UInt8}, fname::String, order::Int)::Field
         (has_origin && has_spacing) || return _error_field_bundle(
             Int32(FIELD_FILE), "ImageData missing Origin or Spacing.",
         )
-        xs = [origin.x + Float64(ext[1] + i - 1) * spacing.x for i in 1:nx]
-        ys = [origin.y + Float64(ext[3] + j - 1) * spacing.y for j in 1:ny]
-        zs = [origin.z + Float64(ext[5] + k - 1) * spacing.z for k in 1:nz]
+        xs = _axis_coords(origin.x, spacing.x, ext[1], nx)
+        ys = _axis_coords(origin.y, spacing.y, ext[3], ny)
+        zs = _axis_coords(origin.z, spacing.z, ext[5], nz)
     else
         (got_x && got_y && got_z) || return _error_field_bundle(
             Int32(FIELD_FILE), "RectilinearGrid missing Coordinates.",

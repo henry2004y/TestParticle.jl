@@ -18,4 +18,8 @@ include("physics.jl")
 include("viewport3d.jl")
 include("app.jl")
 
+function (@main)(args::Vector{String})::Cint
+    return run_gui(; args = args)
+end
+
 end

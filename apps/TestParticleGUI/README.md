@@ -23,16 +23,50 @@ Standalone pure-Julia interactive desktop GUI for charged particle tracing, buil
 - **`.vtk` legacy grid**: `ASCII` or `BINARY` `STRUCTURED_POINTS` or `RECTILINEAR_GRID` with `VECTORS B`/`E` or `SCALARS Bx/By/Bz` (`Ex/Ey/Ez`). Generate a sample `.vtk` file with `TestParticleGUI.write_sample_field(path)` or write custom arrays with `TestParticleGUI.write_vtk(path, xs, ys, zs, bx, by, bz; ex, ey, ez)`.
 - **`.vti` / `.vtr` VTK XML grid**: `ImageData` (`.vti`) or `RectilinearGrid` (`.vtr`) in `ascii`, `binary`, or `appended` (`raw` or `base64`) format, uncompressed or `vtkZLibDataCompressor`-compressed, with `B`/`E` vector or `Bx/By/Bz` (`Ex/Ey/Ez`) `PointData` arrays (`Float32`/`Float64`).
 
-## Running
+## Running & Installing
 
-From the `TestParticle.jl` repository root:
+### For Julia users (`Pkg.Apps`, Julia 1.12+)
+
+Install the standalone `testparticle-gui` command via Julia's package manager (once registered, or directly from GitHub):
+
+```julia
+using Pkg
+Pkg.Apps.add("TestParticleGUI")
+# Or directly from the repository before registration:
+Pkg.Apps.add(; url = "https://github.com/henry2004y/TestParticle.jl", subdir = "apps/TestParticleGUI")
+```
+
+With `~/.julia/bin` on your `PATH`, launch from any terminal:
+
+```bash
+testparticle-gui
+```
+
+Or run directly from a `TestParticle.jl` repository checkout:
 
 ```bash
 julia --project=apps/TestParticleGUI -e 'using Pkg; Pkg.instantiate()'
 julia --project=apps/TestParticleGUI apps/TestParticleGUI/run.jl
 ```
 
-Optional CLI flags:
+### For non-Julia users (Standalone Bundles)
+
+Prebuilt native bundles (compiled with `JuliaC.jl --trim=safe`, no Julia installation required) are attached to `TestParticleGUI-v*` entries on [GitHub Releases](https://github.com/henry2004y/TestParticle.jl/releases):
+
+- **Windows (`x86_64`)**: extract `testparticle-gui-windows-x86_64.zip` and run `bin\testparticle-gui.exe` (if SmartScreen prompts on first launch, choose **More info → Run anyway**).
+- **macOS (`arm64`)**: extract `testparticle-gui-macos-aarch64.tar.gz` and run `bin/testparticle-gui` (if Gatekeeper blocks an unsigned build, run `xattr -cr testparticle-gui-macos-aarch64`).
+- **Linux (`x86_64`)**: install system SDL2 and FreeType (`sudo apt install libsdl2-2.0-0 libfreetype6`), extract `testparticle-gui-linux-x86_64.tar.gz`, and run `bin/testparticle-gui`.
+
+### Building a Standalone Bundle Locally
+
+```bash
+julia --startup-file=no --project=apps/TestParticleGUI/scripts -e 'using Pkg; Pkg.instantiate()'
+julia --startup-file=no --project=apps/TestParticleGUI/scripts apps/TestParticleGUI/scripts/build_bundle.jl --archive
+```
+
+The bundle and archive are written to `apps/TestParticleGUI/build/dist/`.
+
+### Optional CLI flags:
 
 - `--scenario=1..4` (initial scenario)
 - `--cpu` (software CPU rasterizer instead of OpenGL 3.3)
