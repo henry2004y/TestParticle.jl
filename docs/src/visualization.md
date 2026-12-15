@@ -51,7 +51,7 @@ julia --startup-file=no --project=apps/TestParticleGUI/scripts -e 'using Pkg; Pk
 julia --startup-file=no --project=apps/TestParticleGUI/scripts apps/TestParticleGUI/scripts/build_bundle.jl --archive
 ```
 
-The bundle and archive are written to `apps/TestParticleGUI/build/dist/testparticle-gui-<os>-<arch>` (plus `.zip` on Windows or `.tar.gz` on Linux/macOS); launch `bin/testparticle-gui` (`bin\testparticle-gui.exe` on Windows). The build script compiles in an isolated `lib_source = "system"` stage, bundles the Julia runtime libraries, `Strata` fallback fonts, and `SDL2`/`FreeType2` on Windows/macOS (Linux uses system `libsdl2-2.0-0` and `libfreetype6`), and runs isolated headless and screenshot smoke tests automatically. Prebuilt archives are also attached to `TestParticleGUI-v*` entries on [GitHub Releases](https://github.com/henry2004y/TestParticle.jl/releases).
+The bundle and archive are written to `apps/TestParticleGUI/build/dist/` (`.zip` with top-level `TestParticleGUI.exe` on Windows, `.dmg` containing `TestParticleGUI.app` on macOS, and `.tar.gz` with top-level `./TestParticleGUI` on Linux). The build script compiles in an isolated `lib_source = "system"` stage, bundles the Julia runtime libraries, `Strata` fallback fonts, and `SDL2`/`FreeType2` on Windows/macOS (Linux uses system `libsdl2-2.0-0` and `libfreetype6`), and runs isolated headless and screenshot smoke tests automatically. Prebuilt archives are also attached to `TestParticleGUI-v*` entries on [GitHub Releases](https://github.com/henry2004y/TestParticle.jl/releases).
 
 ### Key Capabilities
 

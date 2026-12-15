@@ -122,6 +122,51 @@ function _fate_label(fate::ExitFate)::String
     return "Fate: Active"
 end
 
+function _safe_isdir(dir::String)::Bool
+    isempty(dir) && return false
+    return try
+        isdir(dir)
+    catch
+        false
+    end
+end
+
+function _is_dir_writable(dir::String)::Bool
+    _safe_isdir(dir) || return false
+    probe = joinpath(dir, ".testparticle_gui_write_probe_" * string(getpid()))
+    created = false
+    try
+        open(probe, "w") do _
+        end
+        created = true
+    catch
+        return false
+    end
+    if created
+        try
+            rm(probe; force = true)
+        catch
+        end
+    end
+    return true
+end
+
+function _default_user_dir(
+        cwd::String = pwd(),
+        home::String = get(ENV, "HOME", get(ENV, "USERPROFILE", ""));
+        require_writable::Bool = true,
+    )::String
+    if !isempty(cwd) && cwd != "/" && _safe_isdir(cwd) &&
+            (!require_writable || _is_dir_writable(cwd))
+        return cwd
+    end
+    if !isempty(home) && _safe_isdir(home) &&
+            (!require_writable || _is_dir_writable(home))
+        return home
+    end
+    return _safe_isdir(home) ? home : cwd
+end
+
 function _sync_sliders_from_params!(app::AppState)::Nothing
     app.s1 = Float32(app.params.p1)
     app.s2 = Float32(app.params.p2)
@@ -848,7 +893,7 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
                 app.file_dialog;
                 mode = FILE_DIALOG_OPEN,
                 title = "Load EM Field (.vtk, .vti, .vtr, .field)",
-                start_dir = pwd(),
+                start_dir = _default_user_dir(),
             )
         end
         if ui_button!(
@@ -1228,8 +1273,9 @@ function render_app!(
             reset_plot_zoom!(app.plot_state)
         end
         if ui_menu_item!(ui, widget_id("tp_ctx_csv"), "Export CSV")
-            ok = export_plot_csv("testparticle_plot.csv", app.series_views)
-            app.status_msg = ok ? "Exported testparticle_plot.csv" : "CSV export failed"
+            csv_path = joinpath(_default_user_dir(), "testparticle_plot.csv")
+            ok = export_plot_csv(csv_path, app.series_views)
+            app.status_msg = ok ? ("Exported " * csv_path) : "CSV export failed"
         end
         end_context_menu!(ui)
     end
