@@ -4,7 +4,8 @@ permissions:
   contents: write
 
 on:
-  pull_request_target:
+  pull_request:
+    branches: [master]
     types: [closed]
   workflow_dispatch:
   schedule:
@@ -16,7 +17,7 @@ concurrency:
 
 jobs:
   cleanup-closed-pr:
-    if: github.event_name == 'pull_request_target'
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     steps:
       - name: Checkout gh-pages branch
@@ -56,7 +57,7 @@ jobs:
           exit 1
 
   cleanup-stale-previews:
-    if: github.event_name != 'pull_request_target'
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout gh-pages branch
