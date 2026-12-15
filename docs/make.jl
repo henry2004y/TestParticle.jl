@@ -160,7 +160,7 @@ base_pages = [
     "Performance" => "performance.md",
     "Python Wrapper" => "python_wrapper.md",
     "API" => "api.md",
-    "Plot Functions" => "plotfunctions.md",
+    "Visualization" => "visualization.md",
 ]
 
 pages = if DOCTEST_ONLY
