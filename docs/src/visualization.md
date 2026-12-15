@@ -14,9 +14,17 @@ The standalone GUI project under `apps/TestParticleGUI/` lets you configure, int
 
 Download the archive for your platform from the latest `TestParticleGUI-v*` entry on [GitHub Releases](https://github.com/henry2004y/TestParticle.jl/releases):
 
-- **macOS (`arm64`)**: open `testparticle-gui-macos-aarch64.dmg`, drag `TestParticleGUI.app` to **Applications**, and launch it. Because the release is currently unsigned/unnotarized, macOS Gatekeeper will prompt on first launch — bypass it via **System Settings → Privacy & Security → Open Anyway**, or run `xattr -cr /Applications/TestParticleGUI.app` in Terminal (CLI flags work via `/Applications/TestParticleGUI.app/Contents/MacOS/testparticle-gui`).
+- **macOS (`arm64`)**: open `testparticle-gui-macos-aarch64.dmg`, drag `TestParticleGUI.app` to **Applications**, and launch it. Because the release is currently unsigned/unnotarized, macOS Gatekeeper will prompt on first launch — bypass it via **System Settings → Privacy & Security → Open Anyway**, or run `xattr -cr /Applications/TestParticleGUI.app` in Terminal (CLI flags work via `/Applications/TestParticleGUI.app/Contents/MacOS/testparticle-gui`). To install without browser quarantine prompts, download and copy via Terminal (replace `<TAG>` with a release tag such as `TestParticleGUI-v0.1.0`):
+
+  ```bash
+  curl -fLO https://github.com/henry2004y/TestParticle.jl/releases/download/<TAG>/testparticle-gui-macos-aarch64.dmg
+  hdiutil attach testparticle-gui-macos-aarch64.dmg
+  cp -R /Volumes/TestParticleGUI/TestParticleGUI.app /Applications/
+  hdiutil detach /Volumes/TestParticleGUI
+  ```
+
 - **Windows (`x86_64`)**: extract the entire `testparticle-gui-windows-x86_64.zip` archive and double-click `TestParticleGUI.exe` (if SmartScreen prompts, choose **More info → Run anyway**; CLI flags also work via `bin\testparticle-gui.exe`).
-- **Linux (`x86_64`)**: install system SDL2 and FreeType (`sudo apt install libsdl2-2.0-0 libfreetype6`), extract `testparticle-gui-linux-x86_64.tar.gz`, and run `./TestParticleGUI`.
+- **Linux (`x86_64`)**: install system SDL2 and FreeType (`sudo apt install libsdl2-2.0-0 libfreetype6`), extract `testparticle-gui-linux-x86_64.tar.gz`, and run `./TestParticleGUI` (run `./TestParticleGUI --install-desktop` to add a desktop menu entry and icon).
 
 ### Installing & Launching (Julia 1.12+)
 

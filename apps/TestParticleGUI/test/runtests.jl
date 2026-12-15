@@ -241,6 +241,9 @@ end
         @test isfile(readme_path)
         @test filesize(readme_path) > 100
 
+        @test isfile(joinpath(pkg_root, "assets", "icon.png"))
+        @test isfile(joinpath(pkg_root, "assets", "icon.ico"))
+
         @test !isfile(joinpath(pkg_root, "LocalPreferences.toml"))
 
         proj = TOML.parsefile(joinpath(pkg_root, "Project.toml"))
