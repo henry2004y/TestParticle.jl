@@ -4,6 +4,8 @@ using TOML
 const GUI_ROOT = normpath(joinpath(@__DIR__, ".."))
 const APP_DISPLAY_NAME = "TestParticleGUI"
 const APP_BUNDLE_ID = "io.github.henry2004y.testparticlegui"
+const ICON_PNG_PATH = joinpath(GUI_ROOT, "assets", "icon.png")
+const ICON_ICO_PATH = joinpath(GUI_ROOT, "assets", "icon.ico")
 
 function _parse_args(args::Vector{String})
     output_dir = joinpath(GUI_ROOT, "build", "dist")
@@ -252,6 +254,8 @@ function _write_macos_info_plist!(contents_dir::String, exe_name::String, versio
         println(io, "    <string>$(_xml_escape(APP_BUNDLE_ID))</string>")
         println(io, "    <key>CFBundleExecutable</key>")
         println(io, "    <string>$(_xml_escape(exe_name))</string>")
+        println(io, "    <key>CFBundleIconFile</key>")
+        println(io, "    <string>$(_xml_escape(APP_DISPLAY_NAME))</string>")
         println(io, "    <key>CFBundlePackageType</key>")
         println(io, "    <string>APPL</string>")
         println(io, "    <key>CFBundleShortVersionString</key>")
@@ -270,11 +274,43 @@ function _write_macos_info_plist!(contents_dir::String, exe_name::String, versio
     return nothing
 end
 
+function _build_macos_icns!(resources_dir::String)
+    isfile(ICON_PNG_PATH) || error("Missing macOS icon source PNG: $ICON_PNG_PATH")
+    mkpath(resources_dir)
+    icns_path = joinpath(resources_dir, "$(APP_DISPLAY_NAME).icns")
+    mktempdir() do tmp
+        iconset_dir = joinpath(tmp, "$(APP_DISPLAY_NAME).iconset")
+        mkpath(iconset_dir)
+        specs = (
+            (16, "icon_16x16.png"),
+            (32, "icon_16x16@2x.png"),
+            (32, "icon_32x32.png"),
+            (64, "icon_32x32@2x.png"),
+            (128, "icon_128x128.png"),
+            (256, "icon_128x128@2x.png"),
+            (256, "icon_256x256.png"),
+            (512, "icon_256x256@2x.png"),
+            (512, "icon_512x512.png"),
+            (1024, "icon_512x512@2x.png"),
+        )
+        for (px, fname) in specs
+            out_png = joinpath(iconset_dir, fname)
+            run(pipeline(`sips -z $px $px -s format png $ICON_PNG_PATH --out $out_png`; stdout = devnull))
+        end
+        run(`iconutil -c icns $iconset_dir -o $icns_path`)
+    end
+    isfile(icns_path) || error("Failed to generate macOS .icns icon: $icns_path")
+    return nothing
+end
+
 function _sign_and_verify_macos_app!(
         app_dir::String,
         exe_path::String,
         contents_dir::String,
     )
+    icns_path = joinpath(contents_dir, "Resources", "$(APP_DISPLAY_NAME).icns")
+    isfile(icns_path) || error("Expected macOS icon missing before signing: $icns_path")
+
     run(`codesign --force --sign - --timestamp=none $exe_path`)
     run(`codesign --force --sign - --timestamp=none $app_dir`)
     run(`codesign --verify --strict --verbose=2 $app_dir`)
@@ -299,7 +335,27 @@ function _sign_and_verify_macos_app!(
     return nothing
 end
 
-function _build_windows_launcher!(bundle_dir::String, exe_name::String)
+function _compile_windows_icon_resource(tmp_dir::String)::String
+    isfile(ICON_ICO_PATH) || error("Missing Windows icon ICO: $ICON_ICO_PATH")
+    cc = JuliaC.get_compiler_cmd()
+    cc_bin = dirname(cc.exec[1])
+    windres = joinpath(cc_bin, "windres.exe")
+    isfile(windres) || (windres = something(Sys.which("windres"), ""))
+    isempty(windres) && error("Could not locate windres.exe for Windows icon embedding")
+
+    cp(ICON_ICO_PATH, joinpath(tmp_dir, "app.ico"); force = true)
+    open(joinpath(tmp_dir, "app.rc"), "w") do io
+        println(io, "1 ICON \"app.ico\"")
+    end
+    res_obj = joinpath(tmp_dir, "app.res")
+    path_env = cc_bin * ";" * get(ENV, "PATH", "")
+    cmd = addenv(Cmd(`$windres -O coff -i app.rc -o app.res`; dir = tmp_dir), "PATH" => path_env)
+    run(cmd)
+    isfile(res_obj) || error("windres failed to produce icon resource: $res_obj")
+    return res_obj
+end
+
+function _build_windows_launcher!(bundle_dir::String, exe_name::String, icon_res::String)
     launcher_path = joinpath(bundle_dir, "$(APP_DISPLAY_NAME).exe")
     c_src = """
     #define WIN32_LEAN_AND_MEAN
@@ -411,9 +467,17 @@ function _build_windows_launcher!(bundle_dir::String, exe_name::String)
             write(io, c_src)
         end
         cc = JuliaC.get_compiler_cmd()
-        run(`$cc -O2 -Wall -Wextra -mwindows -municode $src_path -o $launcher_path`)
+        run(`$cc -O2 -Wall -Wextra -mwindows -municode $src_path $icon_res -o $launcher_path`)
     end
     isfile(launcher_path) || error("Failed to build Windows GUI launcher: $launcher_path")
+    return nothing
+end
+
+function _stage_linux_icon!(bundle_dir::String)
+    isfile(ICON_PNG_PATH) || error("Missing Linux icon PNG: $ICON_PNG_PATH")
+    assets_dir = joinpath(bundle_dir, "assets")
+    mkpath(assets_dir)
+    cp(ICON_PNG_PATH, joinpath(assets_dir, "icon.png"); force = true)
     return nothing
 end
 
@@ -429,6 +493,37 @@ function _write_linux_launcher!(bundle_dir::String, exe_name::String)
         println(io, "    [[ \"\$SOURCE\" != /* ]] && SOURCE=\"\$DIR/\$SOURCE\"")
         println(io, "done")
         println(io, "DIR=\"\$(cd -P \"\$(dirname \"\$SOURCE\")\" && pwd)\"")
+        println(io, "data_dir=\"\${XDG_DATA_HOME:-\$HOME/.local/share}\"")
+        println(io, "desktop_file=\"\$data_dir/applications/$(exe_name).desktop\"")
+        println(io, "icon_dest=\"\$data_dir/icons/hicolor/512x512/apps/$(exe_name).png\"")
+        println(io, "if [ \"\${1:-}\" = \"--install-desktop\" ]; then")
+        println(io, "    mkdir -p \"\$(dirname \"\$desktop_file\")\" \"\$(dirname \"\$icon_dest\")\"")
+        println(io, "    cp -f \"\$DIR/assets/icon.png\" \"\$icon_dest\"")
+        println(io, "    cat > \"\$desktop_file\" <<EOF")
+        println(io, "[Desktop Entry]")
+        println(io, "Type=Application")
+        println(io, "Name=$(APP_DISPLAY_NAME)")
+        println(io, "Comment=Interactive charged particle tracing GUI (TestParticle.jl)")
+        println(io, "Exec=\"\$DIR/$(APP_DISPLAY_NAME)\"")
+        println(io, "Icon=$(exe_name)")
+        println(io, "Terminal=false")
+        println(io, "Categories=Science;Physics;Education;")
+        println(io, "StartupWMClass=$(APP_DISPLAY_NAME)")
+        println(io, "EOF")
+        println(io, "    if command -v update-desktop-database >/dev/null 2>&1; then")
+        println(io, "        update-desktop-database \"\$(dirname \"\$desktop_file\")\" >/dev/null 2>&1 || true")
+        println(io, "    fi")
+        println(io, "    echo \"Installed desktop entry: \$desktop_file\"")
+        println(io, "    exit 0")
+        println(io, "fi")
+        println(io, "if [ \"\${1:-}\" = \"--uninstall-desktop\" ]; then")
+        println(io, "    rm -f \"\$desktop_file\" \"\$icon_dest\"")
+        println(io, "    if command -v update-desktop-database >/dev/null 2>&1; then")
+        println(io, "        update-desktop-database \"\$(dirname \"\$desktop_file\")\" >/dev/null 2>&1 || true")
+        println(io, "    fi")
+        println(io, "    echo \"Removed desktop entry: \$desktop_file\"")
+        println(io, "    exit 0")
+        println(io, "fi")
         println(
             io,
             "ldconfig_bin=\"\$(command -v ldconfig 2>/dev/null || ([ -x /sbin/ldconfig ] && echo /sbin/ldconfig) || true)\"",
@@ -475,6 +570,7 @@ function _write_bundle_readme!(bundle_dir::String, exe_name::String)
             println(io, "  CLI flags: /Applications/TestParticleGUI.app/Contents/MacOS/$(exe_name)")
         else
             println(io, "  ./TestParticleGUI")
+            println(io, "  ./TestParticleGUI --install-desktop   (register desktop menu entry & icon)")
         end
         println(io)
         println(io, "Optional flags:")
@@ -544,11 +640,26 @@ function _run_smoke_tests(bundle_dir::String, exe_name::String)
         top_exe = joinpath(bundle_dir, "$(APP_DISPLAY_NAME).exe")
         _smoke_test_executable(bin_exe, iso_path, "bin")
         _smoke_test_executable(top_exe, iso_path, "launcher")
+        for p in (top_exe, bin_exe)
+            ps_check = "Add-Type -AssemblyName System.Drawing; if (\$null -eq [System.Drawing.Icon]::ExtractAssociatedIcon('$p')) { exit 1 }"
+            run(`powershell -NoProfile -Command $ps_check`)
+        end
     else
         bin_exe = joinpath(bundle_dir, "bin", exe_name)
         top_exe = joinpath(bundle_dir, APP_DISPLAY_NAME)
+        isfile(joinpath(bundle_dir, "assets", "icon.png")) || error("Missing bundled Linux icon")
         _smoke_test_executable(bin_exe, iso_path, "bin")
         _smoke_test_executable(top_exe, iso_path, "launcher")
+        mktempdir() do xdg
+            desktop_file = joinpath(xdg, "applications", "$(exe_name).desktop")
+            icon_dest = joinpath(xdg, "icons", "hicolor", "512x512", "apps", "$(exe_name).png")
+            run(addenv(`$top_exe --install-desktop`, "XDG_DATA_HOME" => xdg))
+            (isfile(desktop_file) && isfile(icon_dest)) ||
+                error("Desktop entry install failed under $xdg")
+            run(addenv(`$top_exe --uninstall-desktop`, "XDG_DATA_HOME" => xdg))
+            (!isfile(desktop_file) && !isfile(icon_dest)) ||
+                error("Desktop entry uninstall failed under $xdg")
+        end
     end
     return nothing
 end
@@ -677,8 +788,13 @@ function main(args::Vector{String})
 
     tmp_app = mktempdir()
     tmp_link = mktempdir()
+    tmp_icon = Sys.iswindows() ? mktempdir() : ""
+    win_icon_res = ""
     try
         _stage_app_copy!(tmp_app)
+        if Sys.iswindows()
+            win_icon_res = _compile_windows_icon_resource(tmp_icon)
+        end
 
         img = ImageRecipe(;
             output_type = "--output-exe",
@@ -692,6 +808,7 @@ function main(args::Vector{String})
             image_recipe = img,
             outname = joinpath(tmp_link, opts.exe_name),
             rpath = "@bundle",
+            ld_flags = Sys.iswindows() ? [win_icon_res] : String[],
         )
         bun = BundleRecipe(;
             link_recipe = link,
@@ -701,19 +818,23 @@ function main(args::Vector{String})
         compile_products(img)
         link_products(link)
         _bundle_runtime_only!(bun; exe_subdir = exe_subdir)
+        if Sys.iswindows()
+            _build_windows_launcher!(bundle_dir, opts.exe_name, win_icon_res)
+        end
     finally
         rm(tmp_app; recursive = true, force = true)
         rm(tmp_link; recursive = true, force = true)
+        isempty(tmp_icon) || rm(tmp_icon; recursive = true, force = true)
     end
 
     assets = _probe_strata_assets()
     _stage_fonts!(bundle_root, assets.strata_dir)
     if Sys.iswindows()
         _stage_windows_jll_dlls!(bundle_root, assets.ft_path, assets.sdl_path, assets.lib_dirs)
-        _build_windows_launcher!(bundle_dir, opts.exe_name)
     elseif Sys.isapple()
         _stage_macos_dylibs!(bundle_root, assets.ft_path, assets.sdl_path, assets.lib_dirs)
     else
+        _stage_linux_icon!(bundle_dir)
         _write_linux_launcher!(bundle_dir, opts.exe_name)
     end
 
@@ -726,6 +847,7 @@ function main(args::Vector{String})
         mkpath(resources_dir)
         cp(joinpath(bundle_dir, "README.txt"), joinpath(resources_dir, "README.txt"); force = true)
         isfile(license_src) && cp(license_src, joinpath(resources_dir, "LICENSE"); force = true)
+        _build_macos_icns!(resources_dir)
         _write_macos_info_plist!(bundle_root, opts.exe_name, _package_version())
         exe_path = joinpath(bundle_root, "MacOS", opts.exe_name)
         _sign_and_verify_macos_app!(app_dir, exe_path, bundle_root)

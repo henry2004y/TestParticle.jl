@@ -10,6 +10,22 @@ The standalone GUI project under `apps/TestParticleGUI/` lets you configure, int
 
 ![Custom scenario with Analytical EM field editor and 2D Field Slice heatmap](figures/gui_custom_field.png)
 
+### Prebuilt Standalone Apps (No Julia Required)
+
+Download the archive for your platform from the latest `TestParticleGUI-v*` entry on [GitHub Releases](https://github.com/henry2004y/TestParticle.jl/releases):
+
+- **macOS (`arm64`)**: open `testparticle-gui-macos-aarch64.dmg`, drag `TestParticleGUI.app` to **Applications**, and launch it. Because the release is currently unsigned/unnotarized, macOS Gatekeeper will prompt on first launch — bypass it via **System Settings → Privacy & Security → Open Anyway**, or run `xattr -cr /Applications/TestParticleGUI.app` in Terminal (CLI flags work via `/Applications/TestParticleGUI.app/Contents/MacOS/testparticle-gui`). To install without browser quarantine prompts, download and copy via Terminal (replace `<TAG>` with a release tag such as `TestParticleGUI-v0.1.0`):
+
+  ```bash
+  curl -fLO https://github.com/henry2004y/TestParticle.jl/releases/download/<TAG>/testparticle-gui-macos-aarch64.dmg
+  hdiutil attach testparticle-gui-macos-aarch64.dmg
+  cp -R /Volumes/TestParticleGUI/TestParticleGUI.app /Applications/
+  hdiutil detach /Volumes/TestParticleGUI
+  ```
+
+- **Windows (`x86_64`)**: extract the entire `testparticle-gui-windows-x86_64.zip` archive and double-click `TestParticleGUI.exe` (if SmartScreen prompts, choose **More info → Run anyway**; CLI flags also work via `bin\testparticle-gui.exe`).
+- **Linux (`x86_64`)**: install system SDL2 and FreeType (`sudo apt install libsdl2-2.0-0 libfreetype6`), extract `testparticle-gui-linux-x86_64.tar.gz`, and run `./TestParticleGUI` (run `./TestParticleGUI --install-desktop` to add a desktop menu entry and icon).
+
 ### Installing & Launching (Julia 1.12+)
 
 Install as a `Pkg.Apps` command directly from the repository (or via `Pkg.Apps.add("TestParticleGUI")` once registered):
@@ -42,7 +58,7 @@ julia --project=apps/TestParticleGUI apps/TestParticleGUI/run.jl
 | `--headless --frames=N` | Run `N` headless frames (defaults to `5` when `--headless` is set) and exit |
 | `--screenshot=PATH` | Render a single headless PNG screenshot and exit |
 
-### Creating a Standalone Executable (No Julia Required)
+### Building a Standalone Bundle Locally
 
 `apps/TestParticleGUI/` depends solely on `Strata.jl` and `Inflate.jl` (zero runtime `eval` or SciML dependencies) and defines a package-level `@main` entrypoint in `apps/TestParticleGUI/src/TestParticleGUI.jl`, so it compiles with `JuliaC.jl --trim=safe` into a standalone native bundle:
 
@@ -51,7 +67,7 @@ julia --startup-file=no --project=apps/TestParticleGUI/scripts -e 'using Pkg; Pk
 julia --startup-file=no --project=apps/TestParticleGUI/scripts apps/TestParticleGUI/scripts/build_bundle.jl --archive
 ```
 
-The bundle and archive are written to `apps/TestParticleGUI/build/dist/` (`.zip` with top-level `TestParticleGUI.exe` on Windows, `.dmg` containing `TestParticleGUI.app` on macOS, and `.tar.gz` with top-level `./TestParticleGUI` on Linux). The build script compiles in an isolated `lib_source = "system"` stage, bundles the Julia runtime libraries, `Strata` fallback fonts, and `SDL2`/`FreeType2` on Windows/macOS (Linux uses system `libsdl2-2.0-0` and `libfreetype6`), and runs isolated headless and screenshot smoke tests automatically. Prebuilt archives are also attached to `TestParticleGUI-v*` entries on [GitHub Releases](https://github.com/henry2004y/TestParticle.jl/releases).
+The bundle and archive are written to `apps/TestParticleGUI/build/dist/` (`.zip` with top-level `TestParticleGUI.exe` on Windows, `.dmg` containing `TestParticleGUI.app` on macOS, and `.tar.gz` with top-level `./TestParticleGUI` on Linux). The build script compiles in an isolated `lib_source = "system"` stage, bundles the Julia runtime libraries, `Strata` fallback fonts, and `SDL2`/`FreeType2` on Windows/macOS (Linux uses system `libsdl2-2.0-0` and `libfreetype6`), and runs isolated headless and screenshot smoke tests automatically.
 
 ### Key Capabilities
 
