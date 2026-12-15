@@ -54,7 +54,7 @@ julia --project=apps/TestParticleGUI apps/TestParticleGUI/run.jl
 Prebuilt native bundles (compiled with `JuliaC.jl --trim=safe`, no Julia installation required) are attached to `TestParticleGUI-v*` entries on [GitHub Releases](https://github.com/henry2004y/TestParticle.jl/releases):
 
 - **Windows (`x86_64`)**: extract `testparticle-gui-windows-x86_64.zip` and double-click `TestParticleGUI.exe` (if SmartScreen prompts on first launch, choose **More info → Run anyway**; CLI flags also work via `bin\testparticle-gui.exe`).
-- **macOS (`arm64`)**: open `testparticle-gui-macos-aarch64.dmg`, drag `TestParticleGUI.app` to **Applications**, and launch it (if Gatekeeper blocks an unsigned build, run `xattr -cr /Applications/TestParticleGUI.app`; CLI path: `/Applications/TestParticleGUI.app/Contents/MacOS/testparticle-gui`).
+- **macOS (`arm64`)**: open `testparticle-gui-macos-aarch64.dmg`, drag `TestParticleGUI.app` to **Applications**, and launch it (if Gatekeeper blocks an unsigned build, click **Open Anyway** in **System Settings → Privacy & Security**, or run `xattr -cr /Applications/TestParticleGUI.app`; CLI path: `/Applications/TestParticleGUI.app/Contents/MacOS/testparticle-gui`).
 - **Linux (`x86_64`)**: install system SDL2 and FreeType (`sudo apt install libsdl2-2.0-0 libfreetype6`), extract `testparticle-gui-linux-x86_64.tar.gz`, and run `./TestParticleGUI`.
 
 ### Building a Standalone Bundle Locally
