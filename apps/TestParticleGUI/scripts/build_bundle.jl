@@ -45,6 +45,8 @@ end
 
 function _probe_strata_assets()
     probe_expr = """
+    using Pkg
+    Pkg.instantiate(; io = devnull)
     using Strata
     println("STRATA_DIR=", pkgdir(Strata))
     println("FT_PATH=", Strata.FreeType2_jll.libfreetype_path)
