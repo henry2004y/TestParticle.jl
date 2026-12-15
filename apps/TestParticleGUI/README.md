@@ -12,7 +12,7 @@ Standalone pure-Julia interactive desktop GUI for charged particle tracing, buil
 - **EM Field Tab**:
   - **Preset**: Choose from the built-in analytical fields.
   - **Analytical**: Syntax-highlighted expression editor with a sandboxed zero-`eval` bytecode VM and 4 templates (supporting `x, y, z, t, r, rho`, `pi, e, Re, c`, `+ - * / ^`, `sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, exp, log, log10, sqrt, abs, sign, step, hypot, min, max, clamp`).
-  - **Load File**: Browse and load external `.tpfield` (binary), `.vtk` (legacy `STRUCTURED_POINTS` / `RECTILINEAR_GRID`, ASCII or binary), or `.field`/`.txt` analytical expression files, with linear or Catmull-Rom cubic interpolation and one-click **Use Grid Bounds**.
+  - **Load File**: Browse and load external `.vtk` (legacy `STRUCTURED_POINTS` / `RECTILINEAR_GRID`, ASCII or binary), `.vti` / `.vtr` (VTK XML `ImageData` / `RectilinearGrid`, ASCII/binary/appended, uncompressed or zlib-compressed — directly compatible with `WriteVTK.jl` and ParaView), or `.field`/`.txt` analytical expression files, with linear or Catmull-Rom cubic interpolation and one-click **Use Grid Bounds**.
 - **Interactive 3D Viewport & Telemetry**:
   - Drag to orbit, scroll to zoom, playback animation, coordinate triad, and field guides.
   - `ui_plot!` charts for `Energy(t)`, `|B|(t)`, and `X-Z Phase` (with zoom/pan and CSV export), plus a 2D **`Field Slice`** heatmap (`ui_heatmap!`) for $|B|$ and $|E|$ across `X-Y`, `X-Z`, and `Y-Z` planes.
@@ -20,8 +20,8 @@ Standalone pure-Julia interactive desktop GUI for charged particle tracing, buil
 ## External Field Formats
 
 - **`.field` / `.txt` script**: Assign `Bx`, `By`, `Bz` (at least one required) and optional `Ex`, `Ey`, `Ez` in SI units using local helper assignments, `(x, y, z, t, r, rho)`, and math functions.
-- **`.tpfield` binary grid**: Little-endian `"TPFD"` header (`UInt32` version `1`, `UInt32` flags where bit `0` indicates `E` present, `Int32` `nx, ny, nz`), followed by `Float64` axes `x[nx]`, `y[ny]`, `z[nz]`, interleaved `B[3, nx, ny, nz]`, and optional `E[3, nx, ny, nz]`. Generate sample files with `TestParticleGUI.write_sample_field(path)`.
-- **`.vtk` legacy grid**: `ASCII` or `BINARY` `STRUCTURED_POINTS` or `RECTILINEAR_GRID` with `VECTORS B`/`E` or `SCALARS Bx/By/Bz` (`Ex/Ey/Ez`).
+- **`.vtk` legacy grid**: `ASCII` or `BINARY` `STRUCTURED_POINTS` or `RECTILINEAR_GRID` with `VECTORS B`/`E` or `SCALARS Bx/By/Bz` (`Ex/Ey/Ez`). Generate a sample `.vtk` file with `TestParticleGUI.write_sample_field(path)` or write custom arrays with `TestParticleGUI.write_vtk(path, xs, ys, zs, bx, by, bz; ex, ey, ez)`.
+- **`.vti` / `.vtr` VTK XML grid**: `ImageData` (`.vti`) or `RectilinearGrid` (`.vtr`) in `ascii`, `binary`, or `appended` (`raw` or `base64`) format, uncompressed or `vtkZLibDataCompressor`-compressed, with `B`/`E` vector or `Bx/By/Bz` (`Ex/Ey/Ez`) `PointData` arrays (`Float32`/`Float64`).
 
 ## Running
 

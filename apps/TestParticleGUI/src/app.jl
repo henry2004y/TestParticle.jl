@@ -831,12 +831,12 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
         end
     else
         ui_label!(
-            ui, "Load .tpfield, .vtk, or .field Field";
+            ui, "Load .vtk, .vti, .vtr, or .field";
             size_px = 12.0f0, color = th.text_muted,
         )
         ui_text_input!(
             ui, widget_id("tp_fpath"), app.file_path_buf;
-            placeholder = "Path to .tpfield, .vtk, or .field...",
+            placeholder = "Path to .vtk, .vti, .vtr, or .field...",
             width = 230.0f0, height = 28.0f0,
         )
         begin_hstack!(ui; gap = 6.0f0, weight = 0.0f0)
@@ -847,7 +847,7 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
             open_file_dialog!(
                 app.file_dialog;
                 mode = FILE_DIALOG_OPEN,
-                title = "Load EM Field (.tpfield, .vtk, .field)",
+                title = "Load EM Field (.vtk, .vti, .vtr, .field)",
                 start_dir = pwd(),
             )
         end
@@ -895,7 +895,7 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
             )
         end
         ui_label!(
-            ui, "Formats: .tpfield (binary), .vtk (grid), or .field";
+            ui, "Formats: .vtk, .vti/.vtr (VTK XML), or .field";
             size_px = 10.0f0, color = th.text_muted,
         )
     end
