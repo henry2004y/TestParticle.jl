@@ -4,24 +4,76 @@ permissions:
   contents: write
 
 on:
+  pull_request_target:
+    types: [closed]
   workflow_dispatch:
   schedule:
     - cron: "0 8 * * 6"
 
+concurrency:
+  group: gh-pages-cleanup
+  cancel-in-progress: false
+
 jobs:
-  doc-preview-cleanup:
+  cleanup-closed-pr:
+    if: github.event_name == 'pull_request_target'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout gh-pages branch
         uses: actions/checkout@v7
         with:
           ref: gh-pages
+          fetch-depth: 1
+
+      - name: Remove closed PR preview
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "Invalid PR number: $PR_NUMBER" >&2
+            exit 1
+          fi
+
+          preview_dir="previews/PR${PR_NUMBER}"
+          if [[ ! -d "$preview_dir" ]]; then
+            echo "No preview directory at $preview_dir; nothing to remove."
+            exit 0
+          fi
+
+          git config user.name "Documenter.jl"
+          git config user.email "documenter@juliadocs.github.io"
+          git rm -rf -- "$preview_dir"
+          git commit -m "delete preview PR${PR_NUMBER}"
+
+          for attempt in 1 2 3; do
+            if git push origin gh-pages; then
+              exit 0
+            fi
+            echo "Push attempt $attempt failed; rebasing and retrying..."
+            git pull --rebase origin gh-pages
+          done
+          exit 1
+
+  cleanup-stale-previews:
+    if: github.event_name != 'pull_request_target'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout gh-pages branch
+        uses: actions/checkout@v7
+        with:
+          ref: gh-pages
+          fetch-depth: 2
+
       - uses: julia-actions/setup-julia@v3
         with:
           version: '1'
+
       - name: Check for stale PR previews
         id: cleanup
         shell: julia {0}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           using Pkg
           pkg"activate --temp"
@@ -31,7 +83,6 @@ jobs:
           using JSON3
           using Dates
 
-          # Helper to set output
           function set_output(key, value)
               open(ENV["GITHUB_OUTPUT"], "a") do io
                   println(io, "$key=$value")
@@ -47,12 +98,28 @@ jobs:
           repo = ENV["GITHUB_REPOSITORY"]
           retention_days = 14
 
-          pr_previews = map(filter(startswith("PR"), readdir("previews"))) do dir
-              parse(Int, match(r"PR(\d*)", dir)[1])
+          pr_previews = Int[]
+          for dir in readdir("previews")
+              m = match(r"^PR(\d+)$", dir)
+              m !== nothing && push!(pr_previews, parse(Int, m[1]))
           end
 
-          function all_prs()
-              query_prs(page) = JSON3.read(HTTP.get("https://api.github.com/repos/$repo/pulls?per_page=100;page=$(page)").body)
+          headers = [
+              "Accept" => "application/vnd.github+json",
+              "User-Agent" => "DocPreviewCleanup",
+          ]
+          token = get(ENV, "GITHUB_TOKEN", "")
+          if !isempty(token)
+              push!(headers, "Authorization" => "Bearer $token")
+          end
+
+          function all_open_prs()
+              query_prs(page) = JSON3.read(
+                  HTTP.get(
+                      "https://api.github.com/repos/$repo/pulls?state=open&per_page=100&page=$(page)",
+                      headers,
+                  ).body,
+              )
               prs = []
               page = 1
               while true
@@ -63,10 +130,11 @@ jobs:
               end
               return prs
           end
-          prs = all_prs()
+
+          prs = all_open_prs()
           open_within_threshold = map(x -> x.number, filter(prs) do pr
               time = DateTime(pr.updated_at[1:19], ISODateTimeFormat)
-              return pr.state == "open" && Dates.days(now() - time) <= retention_days
+              return pr.state == "open" && Dates.days(now(UTC) - time) <= retention_days
           end)
 
           stale_previews = setdiff(pr_previews, open_within_threshold)
@@ -81,14 +149,31 @@ jobs:
           for pr in stale_previews
               path = joinpath("previews", "PR$pr")
               @info "Removing $path"
-              run(`git rm -rf $path`)
+              run(`git rm -rf -- $path`)
           end
           set_output("has_deletions", "true")
-      - name: Push changes
-        if: steps.cleanup.outputs.has_deletions == 'true'
+
+      - name: Squash history and push changes
+        env:
+          HAS_DELETIONS: ${{ steps.cleanup.outputs.has_deletions }}
         run: |
+          set -euo pipefail
+          expected_sha=$(git rev-parse origin/gh-pages)
+          has_history=false
+          if git rev-parse --verify --quiet HEAD^ >/dev/null; then
+            has_history=true
+          fi
+
+          if [[ "$HAS_DELETIONS" != "true" && "$has_history" != "true" ]]; then
+            echo "No deletions and gh-pages is already a single commit; nothing to push."
+            exit 0
+          fi
+
           git config user.name "Documenter.jl"
           git config user.email "documenter@juliadocs.github.io"
-          git commit -m "delete preview"
-          git branch gh-pages-new $(echo "delete history" | git commit-tree HEAD^{tree})
-          git push --force origin gh-pages-new:gh-pages
+          if [[ "$HAS_DELETIONS" == "true" ]]; then
+            git commit -m "delete preview"
+          fi
+
+          git branch -f gh-pages-new "$(echo "delete history" | git commit-tree HEAD^{tree})"
+          git push --force-with-lease="gh-pages:${expected_sha}" origin gh-pages-new:gh-pages
