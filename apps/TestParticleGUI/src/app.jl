@@ -122,13 +122,49 @@ function _fate_label(fate::ExitFate)::String
     return "Fate: Active"
 end
 
-function _default_user_dir()::String
-    d = pwd()
-    if !isempty(d) && d != "/" && isdir(d)
-        return d
+function _safe_isdir(dir::String)::Bool
+    isempty(dir) && return false
+    return try
+        isdir(dir)
+    catch
+        false
     end
-    h = get(ENV, "HOME", get(ENV, "USERPROFILE", ""))
-    return (!isempty(h) && isdir(h)) ? h : d
+end
+
+function _is_dir_writable(dir::String)::Bool
+    _safe_isdir(dir) || return false
+    probe = joinpath(dir, ".testparticle_gui_write_probe_" * string(getpid()))
+    created = false
+    try
+        open(probe, "w") do _
+        end
+        created = true
+    catch
+        return false
+    end
+    if created
+        try
+            rm(probe; force = true)
+        catch
+        end
+    end
+    return true
+end
+
+function _default_user_dir(
+        cwd::String = pwd(),
+        home::String = get(ENV, "HOME", get(ENV, "USERPROFILE", ""));
+        require_writable::Bool = true,
+    )::String
+    if !isempty(cwd) && cwd != "/" && _safe_isdir(cwd) &&
+            (!require_writable || _is_dir_writable(cwd))
+        return cwd
+    end
+    if !isempty(home) && _safe_isdir(home) &&
+            (!require_writable || _is_dir_writable(home))
+        return home
+    end
+    return _safe_isdir(home) ? home : cwd
 end
 
 function _sync_sliders_from_params!(app::AppState)::Nothing

@@ -39,8 +39,41 @@ end
         @test default_dir isa String
         @test !isempty(default_dir)
         @test isdir(default_dir)
+        @test TestParticleGUI._is_dir_writable(default_dir)
 
         mktempdir() do tmp
+            w_dir = joinpath(tmp, "work")
+            h_dir = joinpath(tmp, "home")
+            ro_dir = joinpath(tmp, "readonly")
+            mkpath(w_dir)
+            mkpath(h_dir)
+            mkpath(ro_dir)
+
+            @test TestParticleGUI._default_user_dir(w_dir, h_dir) == w_dir
+            @test TestParticleGUI._default_user_dir("/", h_dir) == h_dir
+            @test TestParticleGUI._default_user_dir(joinpath(tmp, "missing"), h_dir) == h_dir
+
+            try
+                if Sys.iswindows()
+                    run(pipeline(`icacls $ro_dir /deny "*S-1-1-0:(WD,AD)"`; stdout = devnull, stderr = devnull))
+                    @test isdir(ro_dir)
+                    @test !TestParticleGUI._is_dir_writable(ro_dir)
+                    @test TestParticleGUI._default_user_dir(ro_dir, h_dir) == h_dir
+                else
+                    chmod(ro_dir, 0o555)
+                    if ccall(:geteuid, Cuint, ()) != Cuint(0)
+                        @test !TestParticleGUI._is_dir_writable(ro_dir)
+                        @test TestParticleGUI._default_user_dir(ro_dir, h_dir) == h_dir
+                    end
+                end
+            finally
+                if Sys.iswindows()
+                    run(pipeline(`icacls $ro_dir /remove:d "*S-1-1-0"`; stdout = devnull, stderr = devnull))
+                else
+                    chmod(ro_dir, 0o755)
+                end
+            end
+
             png_path = joinpath(tmp, "dipole.png")
             @test render_screenshot(png_path; scenario = Int32(1))
             @test isfile(png_path)

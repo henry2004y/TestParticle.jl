@@ -438,11 +438,11 @@ function _write_linux_launcher!(bundle_dir::String, exe_name::String)
         println(io, "    missing=()")
         println(
             io,
-            "    printf '%s\\n' \"\$ldcache\" | grep -q 'libSDL2-2.0.so.0' || missing+=(\"libsdl2-2.0-0\")",
+            "    grep -Fq 'libSDL2-2.0.so.0' <<< \"\$ldcache\" || missing+=(\"libsdl2-2.0-0\")",
         )
         println(
             io,
-            "    printf '%s\\n' \"\$ldcache\" | grep -q 'libfreetype.so.6' || missing+=(\"libfreetype6\")",
+            "    grep -Fq 'libfreetype.so.6' <<< \"\$ldcache\" || missing+=(\"libfreetype6\")",
         )
         println(io, "    if [ \${#missing[@]} -gt 0 ]; then")
         println(
