@@ -11,6 +11,7 @@ using BorisPushers
 using StaticArrays
 using KernelAbstractions
 using JLArrays
+JLArrays.allowscalar(false)
 using LinearAlgebra: norm
 import TestParticle.ForwardDiff
 using OrdinaryDiffEqLowOrderRK, OrdinaryDiffEqVerner
@@ -959,16 +960,11 @@ end
         p_guard_dev = prepare(; B = B_guard_dev, species = Proton)
         prob_guard_dev = TraceProblem(SA[0.0, 0.0, 0.0, 1.0e4, 0.0, 0.0], (0.0, 1.0e-6), p_guard_dev)
         u0_dev_good = JLArray(Float64[1.0 0.0 0.0 1.0e4 0.0 0.0; 1.2 0.0 0.0 1.0e4 0.0 0.0])
-        JLArrays.allowscalar(false)
-        res_guard_dev = try
-            solve(
-                EnsembleProblem(prob_guard_dev), Boris(), JLBackend();
-                trajectories = 2, dt = 1.0e-7, u0 = u0_dev_good,
-                raw_output = true, device_output = true,
-            )
-        finally
-            JLArrays.allowscalar(true)
-        end
+        res_guard_dev = solve(
+            EnsembleProblem(prob_guard_dev), Boris(), JLBackend();
+            trajectories = 2, dt = 1.0e-7, u0 = u0_dev_good,
+            raw_output = true, device_output = true,
+        )
         @test Array(res_guard_dev.u)[1, 1, 1] ≈ 1.0
 
         # Issue #10: AbsorbingSphere at extreme scales without overflow/underflow

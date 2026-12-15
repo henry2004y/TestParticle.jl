@@ -11,6 +11,7 @@ using BorisPushers
 using StaticArrays
 using KernelAbstractions
 using JLArrays
+JLArrays.allowscalar(false)
 import TestParticle.Adapt
 using LinearAlgebra: norm, dot
 using Statistics: mean
@@ -419,128 +420,123 @@ using ..test_common: zero_E
     end
 
     @testset "CPU & JLBackend bit-exactness with ASPEN features & Float32" begin
-        JLArrays.allowscalar(false)
-        try
-            # Spatial FieldInterpolator density + TabulatedAngularScattering + TabulatedSecondaryEnergy +
-            # NeutralAtmosphere + ChargeStateCollision + AbsorbingShell + states_in/states_out
-            x = -5.0:2.5:5.0
-            y = -5.0:2.5:5.0
-            z = -5.0:2.5:5.0
-            B_grid = [SA[0.0, 0.0, 1.0 + 0.05 * xi] for xi in x, _ in y, _ in z]
-            n_grid = [1.0 + 0.1 * abs(xi) for xi in x, _ in y, _ in z]
-            B_fi = build_interpolator(B_grid, x, y, z, 1, TP.ClampExtrap())
-            n_fi = build_interpolator(n_grid, x, y, z, 1, TP.ClampExtrap())
+        # Spatial FieldInterpolator density + TabulatedAngularScattering + TabulatedSecondaryEnergy +
+        # NeutralAtmosphere + ChargeStateCollision + AbsorbingShell + states_in/states_out
+        x = -5.0:2.5:5.0
+        y = -5.0:2.5:5.0
+        z = -5.0:2.5:5.0
+        B_grid = [SA[0.0, 0.0, 1.0 + 0.05 * xi] for xi in x, _ in y, _ in z]
+        n_grid = [1.0 + 0.1 * abs(xi) for xi in x, _ in y, _ in z]
+        B_fi = build_interpolator(B_grid, x, y, z, 1, TP.ClampExtrap())
+        n_fi = build_interpolator(n_grid, x, y, z, 1, TP.ClampExtrap())
 
-            p = prepare(; E = zero_E, B = B_fi, q = 1.0, m = 1.0)
-            bg_co2 = TP.BackgroundNeutral(4.0, n_fi, 0.2; kB = 1.0)
-            bg_o = TP.BackgroundNeutral(2.0, 0.5, 0.2; kB = 1.0)
-            law_tab = TP.TabulatedAngularScattering([0.0, 5.0], [-0.5 0.0; 1.0 1.0])
-            sec_tab = TP.TabulatedSecondaryEnergy([0.0, 5.0], [0.05 0.1; 0.2 0.4])
-            cs_const = TP.ConstantCrossSection(0.15)
+        p = prepare(; E = zero_E, B = B_fi, q = 1.0, m = 1.0)
+        bg_co2 = TP.BackgroundNeutral(4.0, n_fi, 0.2; kB = 1.0)
+        bg_o = TP.BackgroundNeutral(2.0, 0.5, 0.2; kB = 1.0)
+        law_tab = TP.TabulatedAngularScattering([0.0, 5.0], [-0.5 0.0; 1.0 1.0])
+        sec_tab = TP.TabulatedSecondaryEnergy([0.0, 5.0], [0.05 0.1; 0.2 0.4])
+        cs_const = TP.ConstantCrossSection(0.15)
 
-            atm_Hp = TP.NeutralAtmosphere(
-                TP.MCCCollision(
-                    bg_co2,
-                    TP.ElasticCollision(cs_const; scattering = TP.ScreenedRutherfordScattering(0.1)),
-                    TP.ElectronCaptureCollision(cs_const, 0.1; scattering = TP.ForwardScattering()),
+        atm_Hp = TP.NeutralAtmosphere(
+            TP.MCCCollision(
+                bg_co2,
+                TP.ElasticCollision(cs_const; scattering = TP.ScreenedRutherfordScattering(0.1)),
+                TP.ElectronCaptureCollision(cs_const, 0.1; scattering = TP.ForwardScattering()),
+            ),
+            TP.MCCCollision(
+                bg_o,
+                TP.IonizationCollision(cs_const, 0.2; secondary = TP.OpalSecondaryEnergy(0.2)),
+            );
+            ν_max = 10.0,
+        )
+        atm_H0 = TP.NeutralAtmosphere(
+            TP.MCCCollision(
+                bg_co2,
+                TP.ElasticCollision(cs_const; scattering = law_tab),
+                TP.ElectronStrippingCollision(cs_const, 0.2; secondary = sec_tab),
+            );
+            ν_max = 10.0,
+        )
+        csc = TP.ChargeStateCollision(Int8(1) => atm_Hp, Int8(0) => atm_H0)
+        shell = TP.AbsorbingShell(0.5, 4.5)
+
+        # Extension adaptation helpers coverage on CPU
+        ext = Base.get_extension(TP, :TestParticleBorisPushersExt)
+        @test ext !== nothing
+        @test ext._adapt_collision(csc, CPU()) === csc
+        @test ext._adapt_collision(atm_Hp, CPU()) === atm_Hp
+        @test TP.Adapt.adapt(CPU(), csc) isa TP.ChargeStateCollision
+
+        xv0 = Float64[
+            1.5 0.0 0.0 1.5 0.3 -0.2
+            2.0 0.2 -0.1 1.8 -0.5 0.4
+            -2.0 0.0 0.0 -1.2 0.8 0.1
+            0.0 2.5 0.0 0.4 -2.0 0.3
+        ]
+        st_in = Int8[1, 0, 1, 0]
+        out_cpu = similar(xv0)
+        c_cpu = zeros(Int32, 4)
+        st_out_cpu = zeros(Int8, 4)
+        TP.trace_boris_collisional!(
+            out_cpu, xv0, p, 0.05, 0.0, 12, csc, Boris();
+            boundary = shell, seed = 555, collision_counts = c_cpu,
+            states_in = st_in, states_out = st_out_cpu, backend = CPU()
+        )
+
+        out_jl = JLArray(zeros(size(xv0)))
+        c_jl = JLArray(zeros(Int32, 4))
+        st_out_jl = JLArray(zeros(Int8, 4))
+        # Pass host `states_in` directly to exercise host->device adaptation path too
+        TP.trace_boris_collisional!(
+            out_jl, JLArray(xv0), p, 0.05, 0.0, 12, csc, Boris();
+            boundary = shell, seed = 555, collision_counts = c_jl,
+            states_in = st_in, states_out = st_out_jl, backend = JLBackend()
+        )
+        @test Array(out_jl) ≈ out_cpu rtol = 1.0e-12
+        @test Array(c_jl) == c_cpu
+        @test Array(st_out_jl) == st_out_cpu
+
+        # Validation mismatches on states_in / states_out
+        @test_throws DimensionMismatch TP.trace_boris_collisional!(
+            out_cpu, xv0, p, 0.05, 0.0, 1, csc, Boris(); states_in = Int8[1, 0]
+        )
+        @test_throws DimensionMismatch TP.trace_boris_collisional!(
+            out_cpu, xv0, p, 0.05, 0.0, 1, csc, Boris(); states_out = Int8[1, 0]
+        )
+
+        # SI Float32 Proton H+/H0 GPU + CPU execution
+        p32 = prepare(; E = zero_E, B = (r, t) -> SA[0.0f0, 0.0f0, 1.0f-7], species = Proton)
+        bg32 = TP.BackgroundNeutral(44.0f0 * Float32(Proton.m), 1.0f18, 200.0f0)
+        cs32 = TP.ConstantCrossSection(1.0f-19)
+        csc32 = TP.ChargeStateCollision(
+            Int8(1) => TP.MCCCollision(bg32, TP.ElectronCaptureCollision(cs32, Float32(13.6 * TP.eV))),
+            Int8(0) => TP.MCCCollision(
+                bg32,
+                TP.ElectronStrippingCollision(
+                    cs32, Float32(13.6 * TP.eV);
+                    secondary = TP.OpalSecondaryEnergy(Float32(10.0 * TP.eV)),
                 ),
-                TP.MCCCollision(
-                    bg_o,
-                    TP.IonizationCollision(cs_const, 0.2; secondary = TP.OpalSecondaryEnergy(0.2)),
-                );
-                ν_max = 10.0,
-            )
-            atm_H0 = TP.NeutralAtmosphere(
-                TP.MCCCollision(
-                    bg_co2,
-                    TP.ElasticCollision(cs_const; scattering = law_tab),
-                    TP.ElectronStrippingCollision(cs_const, 0.2; secondary = sec_tab),
-                );
-                ν_max = 10.0,
-            )
-            csc = TP.ChargeStateCollision(Int8(1) => atm_Hp, Int8(0) => atm_H0)
-            shell = TP.AbsorbingShell(0.5, 4.5)
-
-            # Extension adaptation helpers coverage on CPU
-            ext = Base.get_extension(TP, :TestParticleBorisPushersExt)
-            @test ext !== nothing
-            @test ext._adapt_collision(csc, CPU()) === csc
-            @test ext._adapt_collision(atm_Hp, CPU()) === atm_Hp
-            @test TP.Adapt.adapt(CPU(), csc) isa TP.ChargeStateCollision
-
-            xv0 = Float64[
-                1.5 0.0 0.0 1.5 0.3 -0.2
-                2.0 0.2 -0.1 1.8 -0.5 0.4
-                -2.0 0.0 0.0 -1.2 0.8 0.1
-                0.0 2.5 0.0 0.4 -2.0 0.3
-            ]
-            st_in = Int8[1, 0, 1, 0]
-            out_cpu = similar(xv0)
-            c_cpu = zeros(Int32, 4)
-            st_out_cpu = zeros(Int8, 4)
-            TP.trace_boris_collisional!(
-                out_cpu, xv0, p, 0.05, 0.0, 12, csc, Boris();
-                boundary = shell, seed = 555, collision_counts = c_cpu,
-                states_in = st_in, states_out = st_out_cpu, backend = CPU()
-            )
-
-            out_jl = JLArray(zeros(size(xv0)))
-            c_jl = JLArray(zeros(Int32, 4))
-            st_out_jl = JLArray(zeros(Int8, 4))
-            # Pass host `states_in` directly to exercise host->device adaptation path too
-            TP.trace_boris_collisional!(
-                out_jl, JLArray(xv0), p, 0.05, 0.0, 12, csc, Boris();
-                boundary = shell, seed = 555, collision_counts = c_jl,
-                states_in = st_in, states_out = st_out_jl, backend = JLBackend()
-            )
-            @test Array(out_jl) ≈ out_cpu rtol = 1.0e-12
-            @test Array(c_jl) == c_cpu
-            @test Array(st_out_jl) == st_out_cpu
-
-            # Validation mismatches on states_in / states_out
-            @test_throws DimensionMismatch TP.trace_boris_collisional!(
-                out_cpu, xv0, p, 0.05, 0.0, 1, csc, Boris(); states_in = Int8[1, 0]
-            )
-            @test_throws DimensionMismatch TP.trace_boris_collisional!(
-                out_cpu, xv0, p, 0.05, 0.0, 1, csc, Boris(); states_out = Int8[1, 0]
-            )
-
-            # SI Float32 Proton H+/H0 GPU + CPU execution
-            p32 = prepare(; E = zero_E, B = (r, t) -> SA[0.0f0, 0.0f0, 1.0f-7], species = Proton)
-            bg32 = TP.BackgroundNeutral(44.0f0 * Float32(Proton.m), 1.0f18, 200.0f0)
-            cs32 = TP.ConstantCrossSection(1.0f-19)
-            csc32 = TP.ChargeStateCollision(
-                Int8(1) => TP.MCCCollision(bg32, TP.ElectronCaptureCollision(cs32, Float32(13.6 * TP.eV))),
-                Int8(0) => TP.MCCCollision(
-                    bg32,
-                    TP.ElectronStrippingCollision(
-                        cs32, Float32(13.6 * TP.eV);
-                        secondary = TP.OpalSecondaryEnergy(Float32(10.0 * TP.eV)),
-                    ),
-                ),
-            )
-            xv32 = Float32[
-                0.0 0.0 0.0 5.0f5 0.0 0.0
-                0.0 0.0 0.0 5.0f5 1.0f5 0.0
-            ]
-            out32_cpu = similar(xv32)
-            st32_cpu = zeros(Int8, 2)
-            TP.trace_boris_collisional!(
-                out32_cpu, xv32, p32, 1.0f-3, 0.0f0, 10, csc32, Boris();
-                seed = 7, states_out = st32_cpu, backend = CPU()
-            )
-            out32_jl = JLArray(zeros(Float32, size(xv32)))
-            st32_jl = JLArray(zeros(Int8, 2))
-            TP.trace_boris_collisional!(
-                out32_jl, JLArray(xv32), p32, 1.0f-3, 0.0f0, 10, csc32, Boris();
-                seed = 7, states_out = st32_jl
-            )
-            @test all(isfinite, Array(out32_jl))
-            @test Array(out32_jl) ≈ out32_cpu rtol = 1.0e-5
-            @test Array(st32_jl) == st32_cpu
-        finally
-            JLArrays.allowscalar(true)
-        end
+            ),
+        )
+        xv32 = Float32[
+            0.0 0.0 0.0 5.0f5 0.0 0.0
+            0.0 0.0 0.0 5.0f5 1.0f5 0.0
+        ]
+        out32_cpu = similar(xv32)
+        st32_cpu = zeros(Int8, 2)
+        TP.trace_boris_collisional!(
+            out32_cpu, xv32, p32, 1.0f-3, 0.0f0, 10, csc32, Boris();
+            seed = 7, states_out = st32_cpu, backend = CPU()
+        )
+        out32_jl = JLArray(zeros(Float32, size(xv32)))
+        st32_jl = JLArray(zeros(Int8, 2))
+        TP.trace_boris_collisional!(
+            out32_jl, JLArray(xv32), p32, 1.0f-3, 0.0f0, 10, csc32, Boris();
+            seed = 7, states_out = st32_jl
+        )
+        @test all(isfinite, Array(out32_jl))
+        @test Array(out32_jl) ≈ out32_cpu rtol = 1.0e-5
+        @test Array(st32_jl) == st32_cpu
     end
 
     @testset "Fixed-charge initial states, Coulomb scaling, & null-collision re-dispatch" begin
@@ -577,43 +573,38 @@ using ..test_common: zero_E
             @test sol_rem_mcc_0.u[end] ≈ SA[0.46, 0.0, 0.0, 2.0, 0.0, 0.0] atol = 1.0e-12
 
             # 2. `trace_boris_collisional!` honors `states_in` on NoCollision and fixed-charge MCCCollision (CPU & JLBackend)
-            JLArrays.allowscalar(false)
-            try
-                xv_st = Float64[
-                    0.0 0.0 0.0 2.0 0.0 0.0
-                    0.0 0.0 0.0 2.0 0.0 0.0
-                    0.0 0.0 0.0 2.0 0.0 0.0
-                ]
-                st_in = Int8[0, 1, 2]
-                out_nc_cpu = similar(xv_st)
-                st_nc_cpu = zeros(Int8, 3)
-                TP.trace_boris_collisional!(
-                    out_nc_cpu, xv_st, p, 0.05, 0.0, 20, TP.NoCollision(), Boris();
-                    states_in = st_in, states_out = st_nc_cpu, backend = CPU()
-                )
-                @test out_nc_cpu[1, :] ≈ [2.0, 0.0, 0.0, 2.0, 0.0, 0.0] atol = 1.0e-12
-                @test out_nc_cpu[2, :] ≈ Vector(sol_mcc_1.u[end]) rtol = 1.0e-12
-                @test out_nc_cpu[3, :] ≈ Vector(sol_mcc_2q.u[end]) rtol = 1.0e-12
-                @test st_nc_cpu == st_in
+            xv_st = Float64[
+                0.0 0.0 0.0 2.0 0.0 0.0
+                0.0 0.0 0.0 2.0 0.0 0.0
+                0.0 0.0 0.0 2.0 0.0 0.0
+            ]
+            st_in = Int8[0, 1, 2]
+            out_nc_cpu = similar(xv_st)
+            st_nc_cpu = zeros(Int8, 3)
+            TP.trace_boris_collisional!(
+                out_nc_cpu, xv_st, p, 0.05, 0.0, 20, TP.NoCollision(), Boris();
+                states_in = st_in, states_out = st_nc_cpu, backend = CPU()
+            )
+            @test out_nc_cpu[1, :] ≈ [2.0, 0.0, 0.0, 2.0, 0.0, 0.0] atol = 1.0e-12
+            @test out_nc_cpu[2, :] ≈ Vector(sol_mcc_1.u[end]) rtol = 1.0e-12
+            @test out_nc_cpu[3, :] ≈ Vector(sol_mcc_2q.u[end]) rtol = 1.0e-12
+            @test st_nc_cpu == st_in
 
-                out_nc_jl = JLArray(zeros(size(xv_st)))
-                st_nc_jl = JLArray(zeros(Int8, 3))
-                TP.trace_boris_collisional!(
-                    out_nc_jl, JLArray(xv_st), p, 0.05, 0.0, 20, TP.NoCollision(), Boris();
-                    states_in = st_in, states_out = st_nc_jl, backend = JLBackend()
-                )
-                @test Array(out_nc_jl) ≈ out_nc_cpu rtol = 1.0e-12
-                @test Array(st_nc_jl) == st_nc_cpu
+            out_nc_jl = JLArray(zeros(size(xv_st)))
+            st_nc_jl = JLArray(zeros(Int8, 3))
+            TP.trace_boris_collisional!(
+                out_nc_jl, JLArray(xv_st), p, 0.05, 0.0, 20, TP.NoCollision(), Boris();
+                states_in = st_in, states_out = st_nc_jl, backend = JLBackend()
+            )
+            @test Array(out_nc_jl) ≈ out_nc_cpu rtol = 1.0e-12
+            @test Array(st_nc_jl) == st_nc_cpu
 
-                out_mcc_cpu = similar(xv_st)
-                TP.trace_boris_collisional!(
-                    out_mcc_cpu, xv_st, p, 0.05, 0.0, 20, mcc_el, Boris();
-                    states_in = st_in, seed = 21, backend = CPU()
-                )
-                @test out_mcc_cpu ≈ out_nc_cpu rtol = 1.0e-12
-            finally
-                JLArrays.allowscalar(true)
-            end
+            out_mcc_cpu = similar(xv_st)
+            TP.trace_boris_collisional!(
+                out_mcc_cpu, xv_st, p, 0.05, 0.0, 20, mcc_el, Boris();
+                states_in = st_in, seed = 21, backend = CPU()
+            )
+            @test out_mcc_cpu ≈ out_nc_cpu rtol = 1.0e-12
 
             # 3. `CoulombCollision` scales q2m by charge state (state 0 => 0 drag, state 2 => q2m = 2*p.q2m)
             bg_coul = TP.BackgroundPlasma(; q = 1.0, m = 1.0, n = 0.5, T = 0.1, coulomb_log = 10.0, kB = 1.0, eps0 = 1.0)

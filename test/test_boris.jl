@@ -487,10 +487,13 @@ end
                 custom = TraceProblem((u, p, t) -> zero(u), SVector{6}(u0), tspan, p)
                 @test_throws ArgumentError solve(custom, Boris(); dt = 1.0e-4)
 
-                forced = TraceProblem(u0, tspan, prepare(; B = B_z, F = x -> SA[0.0, 0.0, 1.0]))
+                forced = TraceProblem(
+                    u0, tspan, prepare(; B = B_z, F = x -> SA[0.0, 0.0, Proton.m * 1.0e5])
+                )
                 sol_forced_b = solve(forced, Boris(); dt = 1.0e-4)
                 sol_forced_ref = solve(forced, Vern7(); reltol = 1.0e-9, abstol = 1.0e-9)
                 @test sol_forced_b.u[end] ≈ sol_forced_ref.u[end] rtol = 1.0e-4
+                @test sol_forced_b.u[end][6] ≈ 100.0 rtol = 1.0e-4
 
                 @test_throws ArgumentError solve(fo, Boris())
 

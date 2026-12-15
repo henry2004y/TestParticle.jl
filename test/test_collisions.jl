@@ -11,6 +11,7 @@ using BorisPushers
 using StaticArrays
 using KernelAbstractions
 using JLArrays
+JLArrays.allowscalar(false)
 import TestParticle.Adapt
 using SciMLBase: EnsembleContext
 using LinearAlgebra: norm, dot, cross
@@ -558,131 +559,126 @@ struct _DummyCollision <: TP.AbstractCollisionModel end
     end
 
     @testset "CPU & JLBackend bit-reproducibility, boundaries, props & Float32" begin
-        JLArrays.allowscalar(false)
-        try
-            # Build spatial FieldInterpolator + GPUGridSlab for background fields and B
-            x = -2.0:1.0:2.0
-            y = -2.0:1.0:2.0
-            z = -2.0:1.0:2.0
-            B_grid = [SA[0.0, 0.0, 1.0 + 0.1 * xi] for xi in x, _ in y, _ in z]
-            n1_grid = [1.0 + 0.1 * xi for xi in x, _ in y, _ in z]
-            n2_grid = [2.0 + 0.1 * xi for xi in x, _ in y, _ in z]
-            B_fi = build_interpolator(B_grid, x, y, z, 1, TP.ClampExtrap())
-            n1_fi = build_interpolator(n1_grid, x, y, z, 1, TP.ClampExtrap())
-            n2_fi = build_interpolator(n2_grid, x, y, z, 1, TP.ClampExtrap())
-            n_slab = TP.GPUGridSlab(n1_fi, n2_fi, 0.0, 1.0, CPU())
+        # Build spatial FieldInterpolator + GPUGridSlab for background fields and B
+        x = -2.0:1.0:2.0
+        y = -2.0:1.0:2.0
+        z = -2.0:1.0:2.0
+        B_grid = [SA[0.0, 0.0, 1.0 + 0.1 * xi] for xi in x, _ in y, _ in z]
+        n1_grid = [1.0 + 0.1 * xi for xi in x, _ in y, _ in z]
+        n2_grid = [2.0 + 0.1 * xi for xi in x, _ in y, _ in z]
+        B_fi = build_interpolator(B_grid, x, y, z, 1, TP.ClampExtrap())
+        n1_fi = build_interpolator(n1_grid, x, y, z, 1, TP.ClampExtrap())
+        n2_fi = build_interpolator(n2_grid, x, y, z, 1, TP.ClampExtrap())
+        n_slab = TP.GPUGridSlab(n1_fi, n2_fi, 0.0, 1.0, CPU())
 
-            p = prepare(; E = zero_E, B = B_fi, q = 1.0, m = 1.0)
-            cs_tab = TP.TabulatedCrossSection([0.0, 1.0, 10.0], [0.05, 0.1, 0.2])
-            bg_n = TP.BackgroundNeutral(1.0, n_slab, 0.5; u = (0.1, 0.0, 0.0), kB = 1.0)
-            bg_p = TP.BackgroundPlasma(; q = 1.0, m = 1.0, n = n1_fi, T = 0.5, coulomb_log = 1.0, kB = 1.0, eps0 = 1.0)
+        p = prepare(; E = zero_E, B = B_fi, q = 1.0, m = 1.0)
+        cs_tab = TP.TabulatedCrossSection([0.0, 1.0, 10.0], [0.05, 0.1, 0.2])
+        bg_n = TP.BackgroundNeutral(1.0, n_slab, 0.5; u = (0.1, 0.0, 0.0), kB = 1.0)
+        bg_p = TP.BackgroundPlasma(; q = 1.0, m = 1.0, n = n1_fi, T = 0.5, coulomb_log = 1.0, kB = 1.0, eps0 = 1.0)
 
-            comp = TP.CompositeCollision(
-                TP.LangevinCollision(0.2, 0.5; kB = 1.0),
-                TP.CoulombCollision(bg_p; substep_tol = 0.05, max_substeps = 16),
-                TP.MCCCollision(
-                    bg_n,
-                    TP.ElasticCollision(cs_tab),
-                    TP.ChargeExchangeCollision(TP.ConstantCrossSection(0.01)),
-                    TP.ExcitationCollision(TP.ConstantCrossSection(0.01), 0.1),
-                    TP.IonizationCollision(TP.ConstantCrossSection(0.01), 0.2; energy_share = 0.5);
-                    ν_max = 2.0,
-                ),
+        comp = TP.CompositeCollision(
+            TP.LangevinCollision(0.2, 0.5; kB = 1.0),
+            TP.CoulombCollision(bg_p; substep_tol = 0.05, max_substeps = 16),
+            TP.MCCCollision(
+                bg_n,
+                TP.ElasticCollision(cs_tab),
+                TP.ChargeExchangeCollision(TP.ConstantCrossSection(0.01)),
+                TP.ExcitationCollision(TP.ConstantCrossSection(0.01), 0.1),
+                TP.IonizationCollision(TP.ConstantCrossSection(0.01), 0.2; energy_share = 0.5);
+                ν_max = 2.0,
+            ),
+        )
+
+        # Issue 4 & direct adaptation checks on CPU and JLBackend (all channel types & Host props)
+        ext = Base.get_extension(TP, :TestParticleBorisPushersExt)
+        @test ext !== nothing
+        @test ext._adapt_coll_field(1.0, CPU()) == 1.0
+        @test ext._adapt_coll_field(1.0, JLBackend()) == 1.0
+        @test ext._adapt_collision(comp, CPU()) === comp
+        @test ext._adapt_collision(TP.NoCollision(), CPU()) === TP.NoCollision()
+        @test ext._adapt_collision_bg(bg_p, CPU()) === bg_p
+        @test ext._adapt_collision_bg(bg_n, CPU()) === bg_n
+        @test ext._adapt_collision(_DummyCollision(), CPU()) === _DummyCollision()
+        @test ext._adapt_collision(_DummyCollision(), JLBackend()) === _DummyCollision()
+        @test Adapt.adapt(CPU(), comp.models[2]) isa TP.CoulombCollision
+        @test Adapt.adapt(JLBackend(), comp.models[3]).channels[4].energy_share == 0.5
+
+        # Mid-half-drift absorption before collisions can scatter a particle back
+        det_abs = TP.AbsorbingBox((-0.5, -1.0, -1.0), (0.5, 1.0, 1.0))
+        xv_mid = Float64[0.45 0.0 0.0 2.0 0.0 0.0] # mid-step x_mid = 0.45 + 2*0.05 = 0.55 > 0.5
+        c_mid = zeros(Int32, 1)
+        out_mid = similar(xv_mid)
+        TP.trace_boris_collisional!(
+            out_mid, xv_mid, p, 0.1, 0.0, 1,
+            TP.MCCCollision(bg_n, TP.ElasticCollision(TP.ConstantCrossSection(1.0e3))),
+            Boris(); boundary = det_abs, collision_counts = c_mid, seed = 1, backend = CPU()
+        )
+        @test c_mid[1] == 0
+        @test out_mid[1, 1] > 0.5
+
+        xv0 = Float64[
+            0.0 0.0 0.0 1.2 0.3 -0.4
+            0.3 -0.2 0.1 -0.8 1.1 0.5
+            -0.4 0.5 -0.1 0.5 -1.3 0.7
+            0.1 0.1 0.1 0.2 0.2 2.0
+        ]
+        props = [
+            ParticleProps(1.0, 1.0),
+            ParticleProps(1.0, 2.0),
+            ParticleProps(-1.0, 1.0),
+            ParticleProps(0.5, 1.5),
+        ]
+
+        for boundary in (
+                TP.OpenBoundary(),
+                TP.PeriodicBox((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)),
+                TP.ReflectingBox((-0.4, -0.4, -0.4), (0.4, 0.4, 0.4)),
+                TP.AbsorbingSphere(0.45),
             )
-
-            # Issue 4 & direct adaptation checks on CPU and JLBackend (all channel types & Host props)
-            ext = Base.get_extension(TP, :TestParticleBorisPushersExt)
-            @test ext !== nothing
-            @test ext._adapt_coll_field(1.0, CPU()) == 1.0
-            @test ext._adapt_coll_field(1.0, JLBackend()) == 1.0
-            @test ext._adapt_collision(comp, CPU()) === comp
-            @test ext._adapt_collision(TP.NoCollision(), CPU()) === TP.NoCollision()
-            @test ext._adapt_collision_bg(bg_p, CPU()) === bg_p
-            @test ext._adapt_collision_bg(bg_n, CPU()) === bg_n
-            @test ext._adapt_collision(_DummyCollision(), CPU()) === _DummyCollision()
-            @test ext._adapt_collision(_DummyCollision(), JLBackend()) === _DummyCollision()
-            @test Adapt.adapt(CPU(), comp.models[2]) isa TP.CoulombCollision
-            @test Adapt.adapt(JLBackend(), comp.models[3]).channels[4].energy_share == 0.5
-
-            # Mid-half-drift absorption before collisions can scatter a particle back
-            det_abs = TP.AbsorbingBox((-0.5, -1.0, -1.0), (0.5, 1.0, 1.0))
-            xv_mid = Float64[0.45 0.0 0.0 2.0 0.0 0.0] # mid-step x_mid = 0.45 + 2*0.05 = 0.55 > 0.5
-            c_mid = zeros(Int32, 1)
-            out_mid = similar(xv_mid)
+            out_cpu = similar(xv0)
+            c_cpu = zeros(Int32, size(xv0, 1))
             TP.trace_boris_collisional!(
-                out_mid, xv_mid, p, 0.1, 0.0, 1,
-                TP.MCCCollision(bg_n, TP.ElasticCollision(TP.ConstantCrossSection(1.0e3))),
-                Boris(); boundary = det_abs, collision_counts = c_mid, seed = 1, backend = CPU()
+                out_cpu, xv0, p, 0.1, 0.0, 8, comp, Boris();
+                boundary, seed = 999, props, collision_counts = c_cpu, backend = CPU()
             )
-            @test c_mid[1] == 0
-            @test out_mid[1, 1] > 0.5
 
-            xv0 = Float64[
-                0.0 0.0 0.0 1.2 0.3 -0.4
-                0.3 -0.2 0.1 -0.8 1.1 0.5
-                -0.4 0.5 -0.1 0.5 -1.3 0.7
-                0.1 0.1 0.1 0.2 0.2 2.0
-            ]
-            props = [
-                ParticleProps(1.0, 1.0),
-                ParticleProps(1.0, 2.0),
-                ParticleProps(-1.0, 1.0),
-                ParticleProps(0.5, 1.5),
-            ]
-
-            for boundary in (
-                    TP.OpenBoundary(),
-                    TP.PeriodicBox((-0.5, -0.5, -0.5), (0.5, 0.5, 0.5)),
-                    TP.ReflectingBox((-0.4, -0.4, -0.4), (0.4, 0.4, 0.4)),
-                    TP.AbsorbingSphere(0.45),
-                )
-                out_cpu = similar(xv0)
-                c_cpu = zeros(Int32, size(xv0, 1))
-                TP.trace_boris_collisional!(
-                    out_cpu, xv0, p, 0.1, 0.0, 8, comp, Boris();
-                    boundary, seed = 999, props, collision_counts = c_cpu, backend = CPU()
-                )
-
-                out_jl = JLArray(zeros(size(xv0)))
-                c_jl = JLArray(zeros(Int32, size(xv0, 1)))
-                TP.trace_boris_collisional!(
-                    out_jl, JLArray(xv0), p, 0.1, 0.0, 8, comp, Boris();
-                    boundary, seed = 999, props = props,
-                    collision_counts = c_jl, backend = JLBackend()
-                )
-                @test Array(out_jl) ≈ out_cpu rtol = 1.0e-12
-                @test Array(c_jl) == c_cpu
-            end
-
-            # Float32 GPU kernel support + direct Langevin/NoCollision GPU adaptation paths
-            xv0_32 = Float32.(xv0)
-            p32 = prepare(; E = zero_E, B = (r, t) -> SA[0.0f0, 0.0f0, 1.0f0], q = 1.0f0, m = 1.0f0)
-            lang32 = TP.LangevinCollision(0.5f0, 1.0f0; kB = 1.0f0)
-            out32_cpu = similar(xv0_32)
-            out32_jl = JLArray(zeros(Float32, size(xv0_32)))
+            out_jl = JLArray(zeros(size(xv0)))
+            c_jl = JLArray(zeros(Int32, size(xv0, 1)))
             TP.trace_boris_collisional!(
-                out32_cpu, xv0_32, p32, 0.05f0, 0.0f0, 10, lang32, Boris();
-                seed = 17, backend = CPU()
+                out_jl, JLArray(xv0), p, 0.1, 0.0, 8, comp, Boris();
+                boundary, seed = 999, props = props,
+                collision_counts = c_jl, backend = JLBackend()
             )
-            TP.trace_boris_collisional!(
-                out32_jl, JLArray(xv0_32), p32, 0.05f0, 0.0f0, 10, lang32, Boris();
-                seed = 17
-            )
-            @test eltype(out32_jl) === Float32
-            @test Array(out32_jl) ≈ out32_cpu rtol = 1.0e-5
-
-            out_nc_cpu = similar(xv0)
-            out_nc_jl = JLArray(zeros(size(xv0)))
-            TP.trace_boris_collisional!(
-                out_nc_cpu, xv0, p, 0.05, 0.0, 4, TP.NoCollision(), Boris(); backend = CPU()
-            )
-            TP.trace_boris_collisional!(
-                out_nc_jl, JLArray(xv0), p, 0.05, 0.0, 4, TP.NoCollision(), Boris()
-            )
-            @test Array(out_nc_jl) ≈ out_nc_cpu rtol = 1.0e-12
-        finally
-            JLArrays.allowscalar(true)
+            @test Array(out_jl) ≈ out_cpu rtol = 1.0e-12
+            @test Array(c_jl) == c_cpu
         end
+
+        # Float32 GPU kernel support + direct Langevin/NoCollision GPU adaptation paths
+        xv0_32 = Float32.(xv0)
+        p32 = prepare(; E = zero_E, B = (r, t) -> SA[0.0f0, 0.0f0, 1.0f0], q = 1.0f0, m = 1.0f0)
+        lang32 = TP.LangevinCollision(0.5f0, 1.0f0; kB = 1.0f0)
+        out32_cpu = similar(xv0_32)
+        out32_jl = JLArray(zeros(Float32, size(xv0_32)))
+        TP.trace_boris_collisional!(
+            out32_cpu, xv0_32, p32, 0.05f0, 0.0f0, 10, lang32, Boris();
+            seed = 17, backend = CPU()
+        )
+        TP.trace_boris_collisional!(
+            out32_jl, JLArray(xv0_32), p32, 0.05f0, 0.0f0, 10, lang32, Boris();
+            seed = 17
+        )
+        @test eltype(out32_jl) === Float32
+        @test Array(out32_jl) ≈ out32_cpu rtol = 1.0e-5
+
+        out_nc_cpu = similar(xv0)
+        out_nc_jl = JLArray(zeros(size(xv0)))
+        TP.trace_boris_collisional!(
+            out_nc_cpu, xv0, p, 0.05, 0.0, 4, TP.NoCollision(), Boris(); backend = CPU()
+        )
+        TP.trace_boris_collisional!(
+            out_nc_jl, JLArray(xv0), p, 0.05, 0.0, 4, TP.NoCollision(), Boris()
+        )
+        @test Array(out_nc_jl) ≈ out_nc_cpu rtol = 1.0e-12
     end
 
     @testset "solve & Ensemble integration, boundaries, validation, and zero regressions" begin

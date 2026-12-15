@@ -11,6 +11,7 @@ using BorisPushers
 using StaticArrays
 using KernelAbstractions
 using JLArrays
+JLArrays.allowscalar(false)
 import TestParticle.Adapt
 using SciMLBase: ReturnCode
 using LinearAlgebra: norm
@@ -125,40 +126,35 @@ struct _DummyChannel <: TP.AbstractMCCChannel end
             )
 
             # Batch fates output (CPU & JLBackend bit-exact) including inner/outer/thermalized/active
-            JLArrays.allowscalar(false)
-            try
-                xv = Float64[
-                    2.05 0.0 0.0 -5.0 0.0 0.0
-                    4.95 0.0 0.0 5.0 0.0 0.0
-                    3.0 0.0 0.0 4.0 0.0 0.0
-                    3.0 0.0 0.0 1.0 0.0 0.0
-                ]
-                out_cpu = similar(xv)
-                fates_cpu = fill(TP.FATE_ACTIVE, 4)
-                TP.trace_boris_collisional!(
-                    out_cpu, xv, p, 0.05, 0.0, 10, mcc_loss, Boris();
-                    boundary = TP.AbsorbingShell(2.0, 5.0), E_min = 2.0,
-                    seed = 19, fates = fates_cpu, backend = CPU()
-                )
-                @test fates_cpu[1] == TP.FATE_INNER_BOUNDARY
-                @test fates_cpu[2] == TP.FATE_OUTER_BOUNDARY
-                @test fates_cpu[4] == TP.FATE_THERMALIZED
+            xv = Float64[
+                2.05 0.0 0.0 -5.0 0.0 0.0
+                4.95 0.0 0.0 5.0 0.0 0.0
+                3.0 0.0 0.0 4.0 0.0 0.0
+                3.0 0.0 0.0 1.0 0.0 0.0
+            ]
+            out_cpu = similar(xv)
+            fates_cpu = fill(TP.FATE_ACTIVE, 4)
+            TP.trace_boris_collisional!(
+                out_cpu, xv, p, 0.05, 0.0, 10, mcc_loss, Boris();
+                boundary = TP.AbsorbingShell(2.0, 5.0), E_min = 2.0,
+                seed = 19, fates = fates_cpu, backend = CPU()
+            )
+            @test fates_cpu[1] == TP.FATE_INNER_BOUNDARY
+            @test fates_cpu[2] == TP.FATE_OUTER_BOUNDARY
+            @test fates_cpu[4] == TP.FATE_THERMALIZED
 
-                out_jl = JLArray(zeros(size(xv)))
-                fates_jl = JLArray(zeros(Int8, 4))
-                TP.trace_boris_collisional!(
-                    out_jl, JLArray(xv), p, 0.05, 0.0, 10, mcc_loss, Boris();
-                    boundary = TP.AbsorbingShell(2.0, 5.0), E_min = 2.0,
-                    seed = 19, fates = fates_jl, backend = JLBackend()
-                )
-                @test Array(out_jl) ≈ out_cpu rtol = 1.0e-12
-                @test Array(fates_jl) == Int8.(fates_cpu)
-                @test_throws DimensionMismatch TP.trace_boris_collisional!(
-                    out_cpu, xv, p, 0.05, 0.0, 1, mcc_loss, Boris(); fates = Int8[0, 0]
-                )
-            finally
-                JLArrays.allowscalar(true)
-            end
+            out_jl = JLArray(zeros(size(xv)))
+            fates_jl = JLArray(zeros(Int8, 4))
+            TP.trace_boris_collisional!(
+                out_jl, JLArray(xv), p, 0.05, 0.0, 10, mcc_loss, Boris();
+                boundary = TP.AbsorbingShell(2.0, 5.0), E_min = 2.0,
+                seed = 19, fates = fates_jl, backend = JLBackend()
+            )
+            @test Array(out_jl) ≈ out_cpu rtol = 1.0e-12
+            @test Array(fates_jl) == Int8.(fates_cpu)
+            @test_throws DimensionMismatch TP.trace_boris_collisional!(
+                out_cpu, xv, p, 0.05, 0.0, 1, mcc_loss, Boris(); fates = Int8[0, 0]
+            )
         end
     end
 
@@ -245,32 +241,27 @@ struct _DummyChannel <: TP.AbstractMCCChannel end
             @test sum(hist.stripping_counts) == count(e -> e.kind == TP.REACTION_STRIPPING, rec_batch.events)
 
             # GPU (JLBackend) RadialDepositionHistogram bit-exactness (both host-synced and pre-adapted)
-            JLArrays.allowscalar(false)
-            try
-                hist_jl_host = TP.RadialDepositionHistogram(20, 0.0, 20.0)
-                TP.trace_boris_collisional!(
-                    JLArray(zeros(size(xv))), JLArray(xv), p, 0.05, 0.0, 10, csc, Boris();
-                    seed = 101, recorder = hist_jl_host, backend = JLBackend()
-                )
-                @test hist_jl_host.counts == hist.counts
-                @test hist_jl_host.energy_loss ≈ hist.energy_loss rtol = 1.0e-12
-                @test hist_jl_host.secondary_energy ≈ hist.secondary_energy rtol = 1.0e-12
+            hist_jl_host = TP.RadialDepositionHistogram(20, 0.0, 20.0)
+            TP.trace_boris_collisional!(
+                JLArray(zeros(size(xv))), JLArray(xv), p, 0.05, 0.0, 10, csc, Boris();
+                seed = 101, recorder = hist_jl_host, backend = JLBackend()
+            )
+            @test hist_jl_host.counts == hist.counts
+            @test hist_jl_host.energy_loss ≈ hist.energy_loss rtol = 1.0e-12
+            @test hist_jl_host.secondary_energy ≈ hist.secondary_energy rtol = 1.0e-12
 
-                hist_jl_dev = Adapt.adapt(JLBackend(), TP.RadialDepositionHistogram(20, 0.0, 20.0))
-                TP.trace_boris_collisional!(
-                    JLArray(zeros(size(xv))), JLArray(xv), p, 0.05, 0.0, 10, csc, Boris();
-                    seed = 101, recorder = hist_jl_dev, backend = JLBackend()
-                )
-                @test Array(hist_jl_dev.counts) == hist.counts
-                @test Array(hist_jl_dev.energy_loss) ≈ hist.energy_loss rtol = 1.0e-12
+            hist_jl_dev = Adapt.adapt(JLBackend(), TP.RadialDepositionHistogram(20, 0.0, 20.0))
+            TP.trace_boris_collisional!(
+                JLArray(zeros(size(xv))), JLArray(xv), p, 0.05, 0.0, 10, csc, Boris();
+                seed = 101, recorder = hist_jl_dev, backend = JLBackend()
+            )
+            @test Array(hist_jl_dev.counts) == hist.counts
+            @test Array(hist_jl_dev.energy_loss) ≈ hist.energy_loss rtol = 1.0e-12
 
-                @test_throws ArgumentError TP.trace_boris_collisional!(
-                    JLArray(zeros(size(xv))), JLArray(xv), p, 0.05, 0.0, 1, csc, Boris();
-                    recorder = TP.CollisionEventRecorder(), backend = JLBackend()
-                )
-            finally
-                JLArrays.allowscalar(true)
-            end
+            @test_throws ArgumentError TP.trace_boris_collisional!(
+                JLArray(zeros(size(xv))), JLArray(xv), p, 0.05, 0.0, 1, csc, Boris();
+                recorder = TP.CollisionEventRecorder(), backend = JLBackend()
+            )
 
             empty!(hist)
             @test all(iszero, hist.counts) && all(iszero, hist.energy_loss)
@@ -378,59 +369,54 @@ struct _DummyChannel <: TP.AbstractMCCChannel end
             @test TP._estimate_collision_rate(SA[3.0, 0.0, 0.0], SA[5.5, 0.0, 0.0], 0.0, p_B, csc_neut, Int8(9)) == 0.0
 
             # Batch CPU & JLBackend bit-exactness with OpticalDepthBoris + RadialDepositionHistogram + Float32
-            JLArrays.allowscalar(false)
-            try
-                xv = Float64[
-                    5.5 0.0 0.0 -3.0 0.0 0.5
-                    5.2 0.3 0.0 -2.5 -0.4 0.3
-                    4.8 -0.2 0.1 -2.0 0.5 -0.2
-                    3.0 0.0 0.0 -4.0 0.0 0.0
-                ]
-                out_cpu = similar(xv)
-                c_cpu = zeros(Int32, 4)
-                f_cpu = fill(TP.FATE_ACTIVE, 4)
-                h_cpu = TP.RadialDepositionHistogram(8, r_min, r_max)
-                od_batch = TP.OpticalDepthBoris(Boris(); safety = 0.05, max_optical_depth = 0.1, max_substeps = 32)
-                TP.trace_boris_collisional!(
-                    out_cpu, xv, p_B, 0.5, 0.0, 3, csc_neut, od_batch;
-                    boundary = TP.AbsorbingShell(r_min, r_max), E_min = 0.2,
-                    seed = 202, collision_counts = c_cpu,
-                    states_in = Int8[1, 0, 1, 1], fates = f_cpu, recorder = h_cpu, backend = CPU()
-                )
+            xv = Float64[
+                5.5 0.0 0.0 -3.0 0.0 0.5
+                5.2 0.3 0.0 -2.5 -0.4 0.3
+                4.8 -0.2 0.1 -2.0 0.5 -0.2
+                3.0 0.0 0.0 -4.0 0.0 0.0
+            ]
+            out_cpu = similar(xv)
+            c_cpu = zeros(Int32, 4)
+            f_cpu = fill(TP.FATE_ACTIVE, 4)
+            h_cpu = TP.RadialDepositionHistogram(8, r_min, r_max)
+            od_batch = TP.OpticalDepthBoris(Boris(); safety = 0.05, max_optical_depth = 0.1, max_substeps = 32)
+            TP.trace_boris_collisional!(
+                out_cpu, xv, p_B, 0.5, 0.0, 3, csc_neut, od_batch;
+                boundary = TP.AbsorbingShell(r_min, r_max), E_min = 0.2,
+                seed = 202, collision_counts = c_cpu,
+                states_in = Int8[1, 0, 1, 1], fates = f_cpu, recorder = h_cpu, backend = CPU()
+            )
 
-                out_jl = JLArray(zeros(size(xv)))
-                c_jl = JLArray(zeros(Int32, 4))
-                f_jl = JLArray(zeros(Int8, 4))
-                h_jl = TP.RadialDepositionHistogram(8, r_min, r_max)
-                TP.trace_boris_collisional!(
-                    out_jl, JLArray(xv), p_B, 0.5, 0.0, 3, csc_neut, od_batch;
-                    boundary = TP.AbsorbingShell(r_min, r_max), E_min = 0.2,
-                    seed = 202, collision_counts = c_jl,
-                    states_in = Int8[1, 0, 1, 1], fates = f_jl, recorder = h_jl,
-                    backend = JLBackend()
-                )
-                @test Array(out_jl) ≈ out_cpu rtol = 1.0e-12
-                @test Array(c_jl) == c_cpu
-                @test Array(f_jl) == Int8.(f_cpu)
-                @test h_jl.counts == h_cpu.counts
-                @test h_jl.energy_loss ≈ h_cpu.energy_loss rtol = 1.0e-12
+            out_jl = JLArray(zeros(size(xv)))
+            c_jl = JLArray(zeros(Int32, 4))
+            f_jl = JLArray(zeros(Int8, 4))
+            h_jl = TP.RadialDepositionHistogram(8, r_min, r_max)
+            TP.trace_boris_collisional!(
+                out_jl, JLArray(xv), p_B, 0.5, 0.0, 3, csc_neut, od_batch;
+                boundary = TP.AbsorbingShell(r_min, r_max), E_min = 0.2,
+                seed = 202, collision_counts = c_jl,
+                states_in = Int8[1, 0, 1, 1], fates = f_jl, recorder = h_jl,
+                backend = JLBackend()
+            )
+            @test Array(out_jl) ≈ out_cpu rtol = 1.0e-12
+            @test Array(c_jl) == c_cpu
+            @test Array(f_jl) == Int8.(f_cpu)
+            @test h_jl.counts == h_cpu.counts
+            @test h_jl.energy_loss ≈ h_cpu.energy_loss rtol = 1.0e-12
 
-                # Float32 SI Proton run with OpticalDepthBoris + RadialDepositionHistogram(T = Float32)
-                p32 = prepare(; E = zero_E, B = (r, t) -> SA[0.0f0, 0.0f0, 1.0f-7], species = Proton)
-                bg32 = TP.BackgroundNeutral(44.0f0 * Float32(Proton.m), 1.0f18, 200.0f0)
-                mcc32 = TP.MCCCollision(bg32, TP.ElasticCollision(TP.ConstantCrossSection(1.0f-19)))
-                xv32 = Float32[2.0f6 0.0f0 0.0f0 -4.0f5 0.0f0 0.0f0]
-                h32 = TP.RadialDepositionHistogram(4, 1.0f6, 3.0f6; T = Float32)
-                out32_jl = JLArray(zeros(Float32, 1, 6))
-                TP.trace_boris_collisional!(
-                    out32_jl, JLArray(xv32), p32, 1.0f-2, 0.0f0, 5, mcc32,
-                    TP.OpticalDepthBoris(Boris(); safety = 0.05f0, max_optical_depth = 0.1f0, max_substeps = 16);
-                    seed = 3, recorder = h32
-                )
-                @test all(isfinite, Array(out32_jl))
-            finally
-                JLArrays.allowscalar(true)
-            end
+            # Float32 SI Proton run with OpticalDepthBoris + RadialDepositionHistogram(T = Float32)
+            p32 = prepare(; E = zero_E, B = (r, t) -> SA[0.0f0, 0.0f0, 1.0f-7], species = Proton)
+            bg32 = TP.BackgroundNeutral(44.0f0 * Float32(Proton.m), 1.0f18, 200.0f0)
+            mcc32 = TP.MCCCollision(bg32, TP.ElasticCollision(TP.ConstantCrossSection(1.0f-19)))
+            xv32 = Float32[2.0f6 0.0f0 0.0f0 -4.0f5 0.0f0 0.0f0]
+            h32 = TP.RadialDepositionHistogram(4, 1.0f6, 3.0f6; T = Float32)
+            out32_jl = JLArray(zeros(Float32, 1, 6))
+            TP.trace_boris_collisional!(
+                out32_jl, JLArray(xv32), p32, 1.0f-2, 0.0f0, 5, mcc32,
+                TP.OpticalDepthBoris(Boris(); safety = 0.05f0, max_optical_depth = 0.1f0, max_substeps = 16);
+                seed = 3, recorder = h32
+            )
+            @test all(isfinite, Array(out32_jl))
         end
     end
 
@@ -554,19 +540,14 @@ struct _DummyChannel <: TP.AbstractMCCChannel end
                 fates = fates_cap, backend = CPU()
             )
             @test fates_cap[1] == TP.FATE_MAX_SUBSTEPS && isapprox(out_cap[1, 1], 0.04; rtol = 1.0e-12)
-            JLArrays.allowscalar(false)
-            try
-                out_cap_jl = JLArray(zeros(1, 6))
-                fates_cap_jl = JLArray([Int8(0)])
-                TP.trace_boris_collisional!(
-                    out_cap_jl, JLArray(xv_cap), p, 1.0, 0.0, 1, TP.NoCollision(), od_cap;
-                    fates = fates_cap_jl, backend = JLBackend()
-                )
-                @test Array(fates_cap_jl)[1] == Int8(TP.FATE_MAX_SUBSTEPS)
-                @test Array(out_cap_jl)[1, 1] ≈ 0.04 rtol = 1.0e-12
-            finally
-                JLArrays.allowscalar(true)
-            end
+            out_cap_jl = JLArray(zeros(1, 6))
+            fates_cap_jl = JLArray([Int8(0)])
+            TP.trace_boris_collisional!(
+                out_cap_jl, JLArray(xv_cap), p, 1.0, 0.0, 1, TP.NoCollision(), od_cap;
+                fates = fates_cap_jl, backend = JLBackend()
+            )
+            @test Array(fates_cap_jl)[1] == Int8(TP.FATE_MAX_SUBSTEPS)
+            @test Array(out_cap_jl)[1, 1] ≈ 0.04 rtol = 1.0e-12
 
             # 6. Negative dt rejected for OpticalDepthBoris even with NoCollision()
             @test_throws ArgumentError solve(
@@ -668,20 +649,15 @@ struct _DummyChannel <: TP.AbstractMCCChannel end
                 fates = fates_bigt, backend = CPU()
             )
             @test fates_bigt[1] == TP.FATE_ACTIVE && isapprox(out_bigt[1, 1], 2.0; rtol = 1.0e-12)
-            JLArrays.allowscalar(false)
-            try
-                out_bigt_jl = JLArray(zeros(1, 6))
-                fates_bigt_jl = JLArray([Int8(0)])
-                TP.trace_boris_collisional!(
-                    out_bigt_jl, JLArray(xv_bigt), p, 1.0, 1.0e15, 1, TP.NoCollision(),
-                    OpticalDepthBoris(Boris(); dt_max = 0.01, max_substeps = 2);
-                    fates = fates_bigt_jl, backend = JLBackend()
-                )
-                @test Array(fates_bigt_jl)[1] == Int8(TP.FATE_MAX_SUBSTEPS)
-                @test Array(out_bigt_jl)[1, 1] ≈ 0.04 rtol = 1.0e-12
-            finally
-                JLArrays.allowscalar(true)
-            end
+            out_bigt_jl = JLArray(zeros(1, 6))
+            fates_bigt_jl = JLArray([Int8(0)])
+            TP.trace_boris_collisional!(
+                out_bigt_jl, JLArray(xv_bigt), p, 1.0, 1.0e15, 1, TP.NoCollision(),
+                OpticalDepthBoris(Boris(); dt_max = 0.01, max_substeps = 2);
+                fates = fates_bigt_jl, backend = JLBackend()
+            )
+            @test Array(fates_bigt_jl)[1] == Int8(TP.FATE_MAX_SUBSTEPS)
+            @test Array(out_bigt_jl)[1, 1] ≈ 0.04 rtol = 1.0e-12
 
             # 12. Converted histogram bounds validation in T = Float32
             @test_throws ArgumentError TP.RadialDepositionHistogram(4, 16777216.0, 16777217.0; T = Float32)
