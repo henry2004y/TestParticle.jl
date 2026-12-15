@@ -15,6 +15,11 @@ on:
         required: false
         default: ''
         type: string
+      create_release:
+        description: 'Create the GitHub Release if it does not exist yet (workflow_dispatch only)'
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -73,6 +78,12 @@ jobs:
           julia --startup-file=no --project=apps/TestParticleGUI -e 'using Pkg; Pkg.instantiate()'
           julia --startup-file=no --project=apps/TestParticleGUI/scripts -e 'using Pkg; Pkg.instantiate()'
 
+      - name: Run TestParticleGUI tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          julia --startup-file=no --project=apps/TestParticleGUI -e 'using Pkg; Pkg.test()'
+
       - name: Verify Pkg.Apps installation (Linux)
         if: runner.os == 'Linux'
         shell: bash
@@ -119,9 +130,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+          CREATE_RELEASE: ${{ github.event_name == 'workflow_dispatch' && inputs.create_release || false }}
         run: |
           set -euo pipefail
-          echo "Waiting up to 15 minutes for published GitHub Release ${RELEASE_TAG}."
+          echo "Checking GitHub Release ${RELEASE_TAG}."
           deadline=$((SECONDS + 900))
           while true; do
             outfile=$(mktemp)
@@ -136,6 +148,13 @@ jobs:
               200)
                 echo "Published release ${RELEASE_TAG} exists."
                 break
+                ;;
+              404)
+                if [ "${CREATE_RELEASE}" = "true" ]; then
+                  echo "Creating GitHub Release ${RELEASE_TAG}."
+                  gh release create "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" --title "${RELEASE_TAG}" --generate-notes
+                  break
+                fi
                 ;;
               401|403)
                 echo "::error::GitHub rejected the token for release ${RELEASE_TAG} (HTTP ${status}). ${detail}"
