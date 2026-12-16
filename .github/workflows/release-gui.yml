@@ -105,12 +105,49 @@ jobs:
       - name: Upload bundle archive
         uses: actions/upload-artifact@v7
         with:
-          name: testparticle-gui-${{ matrix.os }}
           path: |
             apps/TestParticleGUI/build/dist/*.dmg
             apps/TestParticleGUI/build/dist/*.tar.gz
             apps/TestParticleGUI/build/dist/*.zip
+          archive: false
           if-no-files-found: error
+
+  verify:
+    name: Verify bundle artifacts
+    needs: [build]
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.tag == '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Download bundle artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: testparticle-gui-*
+          merge-multiple: true
+          skip-decompress: true
+          path: dist
+
+      - name: Verify single-level bundle archives
+        run: |
+          python3 - <<'PY'
+          import glob, os, zipfile
+
+          files = sorted(glob.glob("dist/testparticle-gui-*"))
+          assert len(files) == 3, f"Expected 3 bundle archives, got {files}"
+          for f in files:
+              assert os.path.isfile(f), f"Expected regular file, got {f}"
+
+          exts = {os.path.basename(f).split(".", 1)[1] for f in files}
+          assert exts == {"dmg", "tar.gz", "zip"}, f"Unexpected archive extensions: {exts}"
+
+          win_zip = [f for f in files if f.endswith(".zip")][0]
+          with zipfile.ZipFile(win_zip) as zf:
+              names = [n.replace("\\", "/") for n in zf.namelist()]
+          assert any(n.endswith("/TestParticleGUI.exe") for n in names), "Missing TestParticleGUI.exe in Windows zip"
+          assert any(n.endswith("/bin/testparticle-gui.exe") for n in names), "Missing bin/testparticle-gui.exe in Windows zip"
+          assert not any(n.lower().endswith(".zip") for n in names), "Found nested .zip inside Windows zip"
+          print("Verified 3 single-level bundle archives:", [os.path.basename(f) for f in files])
+          PY
 
   upload:
     needs: [build]
@@ -125,6 +162,7 @@ jobs:
         with:
           pattern: testparticle-gui-*
           merge-multiple: true
+          skip-decompress: true
           path: dist
 
       - name: Upload bundles to published GitHub Release
@@ -169,4 +207,16 @@ jobs:
             echo "Published release ${RELEASE_TAG} is not ready (HTTP ${status:-none}); retrying in 30s."
             sleep 30
           done
-          gh release upload --clobber --repo "${GITHUB_REPOSITORY}" -- "${RELEASE_TAG}" dist/*
+          shopt -s nullglob
+          archives=(dist/testparticle-gui-*)
+          if [ "${#archives[@]}" -ne 3 ]; then
+            echo "::error::Expected 3 bundle archives in dist/, found ${#archives[@]}."
+            exit 1
+          fi
+          for f in "${archives[@]}"; do
+            if [ ! -f "$f" ]; then
+              echo "::error::Expected regular archive file in dist/, got: $f"
+              exit 1
+            fi
+          done
+          gh release upload --clobber --repo "${GITHUB_REPOSITORY}" -- "${RELEASE_TAG}" "${archives[@]}"
