@@ -13,7 +13,7 @@ BorisPushersCoreStaticArraysCoreExt = "StaticArraysCore"
 
 [compat]
 StaticArraysCore = "1"
-julia = "1.11"
+julia = "1.12"
 
 [extras]
 ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
