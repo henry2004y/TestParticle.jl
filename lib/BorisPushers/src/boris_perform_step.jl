@@ -1,32 +1,3 @@
-const TN_MAG_THRESHOLD = 1.0e-4
-
-@inline @muladd function _boris_rotate(u⁻, t_rotate)
-    T = eltype(u⁻)
-    t_mag2 = sum(abs2, t_rotate)
-    s_rotate = (2 / (one(T) + t_mag2)) * t_rotate
-    u′ = u⁻ + (u⁻ × t_rotate)
-    return u⁻ + (u′ × s_rotate)
-end
-
-"""
-    update_velocity_boris(v, E, B, qdt2m)
-    update_velocity_boris(u, E, B, qdt2m, inv_c2)
-
-Single-step Boris velocity update given field values `(E, B)` and half-step factor
-`qdt2m = (q / m) * (dt / 2)`.
-
-The 4-argument method advances non-relativistic velocity `v`. The 5-argument method
-advances relativistic proper velocity `u = γ v` using `inv_c2 = 1 / c^2`.
-"""
-@inline @muladd function update_velocity_boris(v, E, B, qdt2m)
-    qE2m = qdt2m * E
-    return _boris_rotate(v + qE2m, qdt2m * B) + qE2m
-end
-
-@inline @muladd function _update_velocity_boris_kick(v, kick, B, qdt2m)
-    return _boris_rotate(v + kick, qdt2m * B) + kick
-end
-
 @inline function _step_eltype(v, q2m, dt, E_raw, B_raw, c, a_ext = nothing)
     T = float(eltype(v))
     T = _promote_ad_type(T, typeof(q2m))
@@ -40,143 +11,6 @@ end
         T = _promote_ad_type(T, eltype(a_ext))
     end
     return T
-end
-
-@inline @muladd function _update_velocity_boris_kick(u, kick, B, qdt2m, inv_c2)
-    T = promote_type(eltype(u), eltype(kick), eltype(B), typeof(qdt2m), typeof(inv_c2))
-    u_T = SVector{3, T}(u)
-    u⁻ = u_T + kick
-    γ⁻ = sqrt(one(T) + sum(abs2, u⁻) * inv_c2)
-    return _boris_rotate(u⁻, (qdt2m / γ⁻) * B) + kick
-end
-
-@inline @muladd function update_velocity_boris(u, E, B, qdt2m, inv_c2)
-    T = promote_type(eltype(u), eltype(E), eltype(B), typeof(qdt2m), typeof(inv_c2))
-    u_T = SVector{3, T}(u)
-    qE2m = qdt2m * E
-    u⁻ = u_T + qE2m
-    γ⁻ = sqrt(one(T) + sum(abs2, u⁻) * inv_c2)
-    return _boris_rotate(u⁻, (qdt2m / γ⁻) * B) + qE2m
-end
-
-@inline @muladd function _update_velocity_vay_kick(u, kick, B, qdt2m, inv_c2)
-    T = promote_type(eltype(u), eltype(kick), eltype(B), typeof(qdt2m), typeof(inv_c2))
-    u_T = SVector{3, T}(u)
-    γ = sqrt(one(T) + sum(abs2, u_T) * inv_c2)
-    v = u_T / γ
-    τ = qdt2m * B
-    u′ = u_T + 2 * kick + (v × τ)
-
-    τ2 = sum(abs2, τ)
-    u_star2 = abs2(u′ ⋅ τ) * inv_c2
-    σ = one(T) + sum(abs2, u′) * inv_c2 - τ2
-    γ_new = _quadratic_gamma(σ, τ2 + u_star2)
-
-    t_vec = τ / γ_new
-    s = inv(one(T) + sum(abs2, t_vec))
-    return s * (u′ + (u′ ⋅ t_vec) * t_vec + (u′ × t_vec))
-end
-
-@inline @muladd function _update_velocity_hc_kick(u, kick, B, qdt2m, inv_c2)
-    T = promote_type(eltype(u), eltype(kick), eltype(B), typeof(qdt2m), typeof(inv_c2))
-    u_T = SVector{3, T}(u)
-    u⁻ = u_T + kick
-    τ = qdt2m * B
-
-    τ2 = sum(abs2, τ)
-    u_star2 = abs2(u⁻ ⋅ τ) * inv_c2
-    σ = one(T) + sum(abs2, u⁻) * inv_c2 - τ2
-    γ_hc = _quadratic_gamma(σ, τ2 + u_star2)
-
-    return _boris_rotate(u⁻, τ / γ_hc) + kick
-end
-
-@inline @muladd function _quadratic_gamma(σ, τ2_plus_ustar2)
-    T = promote_type(typeof(σ), typeof(τ2_plus_ustar2))
-    d = sqrt(σ * σ + 4 * τ2_plus_ustar2)
-    # Rationalized branch avoids catastrophic cancellation when σ < 0 (large B * dt).
-    # Explicit `if` prevents evaluating `0 / 0` in the unselected branch when B = 0.
-    γ2 = if σ >= 0
-        T(0.5) * (σ + d)
-    else
-        2 * τ2_plus_ustar2 / (d - σ)
-    end
-    return sqrt(γ2)
-end
-
-@inline @muladd function update_velocity_vay(u, E, B, qdt2m, inv_c2)
-    T = promote_type(eltype(u), eltype(E), eltype(B), typeof(qdt2m), typeof(inv_c2))
-    u_T = SVector{3, T}(u)
-    γ = sqrt(one(T) + sum(abs2, u_T) * inv_c2)
-    v = u_T / γ
-    τ = qdt2m * B
-    u′ = u_T + (2 * qdt2m) * E + (v × τ)
-
-    τ2 = sum(abs2, τ)
-    u_star2 = abs2(u′ ⋅ τ) * inv_c2
-    σ = one(T) + sum(abs2, u′) * inv_c2 - τ2
-    γ_new = _quadratic_gamma(σ, τ2 + u_star2)
-
-    t_vec = τ / γ_new
-    s = inv(one(T) + sum(abs2, t_vec))
-    return s * (u′ + (u′ ⋅ t_vec) * t_vec + (u′ × t_vec))
-end
-
-@inline @muladd function update_velocity_higuera_cary(u, E, B, qdt2m, inv_c2)
-    T = promote_type(eltype(u), eltype(E), eltype(B), typeof(qdt2m), typeof(inv_c2))
-    u_T = SVector{3, T}(u)
-    qE2m = qdt2m * E
-    u⁻ = u_T + qE2m
-    τ = qdt2m * B
-
-    τ2 = sum(abs2, τ)
-    u_star2 = abs2(u⁻ ⋅ τ) * inv_c2
-    σ = one(T) + sum(abs2, u⁻) * inv_c2 - τ2
-    γ_hc = _quadratic_gamma(σ, τ2 + u_star2)
-
-    return _boris_rotate(u⁻, τ / γ_hc) + qE2m
-end
-
-@inline @muladd function _hyper_boris_factors(::Type{T}, t_mag2, ::Val{N}) where {T, N}
-    if N == 4
-        return one(T) + t_mag2 / T(3), -one(T) / T(3)
-    elseif N == 6
-        return one(T) + t_mag2 / T(3) + T(2) * t_mag2 * t_mag2 / T(15),
-            -one(T) / T(3) - T(2) * t_mag2 / T(15)
-    else
-        return one(T), zero(T)
-    end
-end
-
-@inline @muladd function _multistep_rotation_coeffs(
-        t_n::SVector{3, T}, n::Int
-    ) where {T}
-    t_n_mag2 = sum(abs2, t_n)
-
-    if t_n_mag2 < T(TN_MAG_THRESHOLD)^2
-        c_n1 = one(T) - T(2 * n * n) * t_n_mag2
-
-        n_term1 = T(2 * n)
-        n_term3 = T(4 * n * n * n)
-
-        c_n6 = (n_term1 + n_term3) / T(3)
-        c_n2 = n_term1 - c_n6 * t_n_mag2
-        c_n3 = T(2 * n * n) - T(4 * n * n + 2 * n * n * n * n) / T(3) * t_n_mag2
-    else
-        t_n_mag = sqrt(t_n_mag2)
-        alpha_n = atan(t_n_mag)
-        n_alpha_n = T(n) * alpha_n
-        sin_n_alpha, cos_n_alpha = sincos(n_alpha_n)
-        sin_2n_alpha = 2 * sin_n_alpha * cos_n_alpha
-        cos_2n_alpha = cos_n_alpha * cos_n_alpha - sin_n_alpha * sin_n_alpha
-
-        c_n1 = cos_2n_alpha
-        c_n2 = sin_2n_alpha / t_n_mag
-        c_n3 = 2 * sin_n_alpha * sin_n_alpha / t_n_mag2
-        c_n6 = (T(2 * n) - c_n2) / t_n_mag2
-    end
-
-    return c_n1, c_n2, c_n3, c_n6
 end
 
 @inline @muladd function _half_kick(::Type{T}, qdt2m, E, dt, ::Nothing) where {T}
@@ -196,45 +30,19 @@ end
     v_T = SVector{3, T}(v)
     E = SVector{3, T}(E_raw)
     B = SVector{3, T}(B_raw)
+    qdt2m = T(q2m) * (T(0.5) * T(dt))
 
-    if c === nothing
-        factor = T(q2m) * T(dt) / (2 * n)
-        t_n = factor * B
-        e_n = if a_ext === nothing
-            factor * E
-        else
-            factor * E + (T(dt) / (2 * n)) * SVector{3, T}(a_ext)
-        end
-
-        if N != 2
-            f_N, e_corr_factor = _hyper_boris_factors(T, sum(abs2, t_n), Val{N}())
-            e_dot_t = e_n ⋅ t_n
-            e_n = f_N * e_n + (e_corr_factor * e_dot_t) * t_n
-            t_n = f_N * t_n
-        end
-
-        c_n1, c_n2, c_n3, c_n6 = _multistep_rotation_coeffs(t_n, n)
-        v_dot_t = v_T ⋅ t_n
-        e_dot_t = e_n ⋅ t_n
-        v_cross_t = v_T × t_n
-        e_cross_t = e_n × t_n
-        t_coeff = muladd(c_n3, v_dot_t, c_n6 * e_dot_t)
-
-        return c_n1 * v_T + c_n2 * (v_cross_t + e_n) + c_n3 * e_cross_t + t_coeff * t_n
+    if a_ext === nothing
+        c === nothing && return update_velocity_multistep(v_T, E, B, qdt2m, n, Val{N}())
+        return update_velocity_multistep(v_T, E, B, qdt2m, inv(T(c)^2), n, Val{N}())
+    else
+        kick = _half_kick(T, qdt2m, E, dt, a_ext)
+        c === nothing &&
+            return update_velocity_multistep_kick(v_T, kick, B, qdt2m, n, Val{N}())
+        return update_velocity_multistep_kick(
+            v_T, kick, B, qdt2m, inv(T(c)^2), n, Val{N}()
+        )
     end
-
-    half_qdt2m = T(q2m) * (T(0.5) * T(dt))
-    qE2m = _half_kick(T, half_qdt2m, E, dt, a_ext)
-    u⁻ = v_T + qE2m
-    γ⁻ = sqrt(one(T) + sum(abs2, u⁻) / T(c)^2)
-    t_n = (half_qdt2m / (n * γ⁻)) * B
-    if N != 2
-        f_N, _ = _hyper_boris_factors(T, sum(abs2, t_n), Val{N}())
-        t_n = f_N * t_n
-    end
-    c_n1, c_n2, c_n3, _ = _multistep_rotation_coeffs(t_n, n)
-    u⁺ = c_n1 * u⁻ + c_n2 * (u⁻ × t_n) + (c_n3 * (u⁻ ⋅ t_n)) * t_n
-    return u⁺ + qE2m
 end
 
 """
@@ -257,8 +65,8 @@ fields at `(r, t)`.
         return update_velocity_boris(v_T, E, B, qdt2m, inv(T(c)^2))
     else
         kick = _half_kick(T, qdt2m, E, dt, a_ext)
-        c === nothing && return _update_velocity_boris_kick(v_T, kick, B, qdt2m)
-        return _update_velocity_boris_kick(v_T, kick, B, qdt2m, inv(T(c)^2))
+        c === nothing && return update_velocity_boris_kick(v_T, kick, B, qdt2m)
+        return update_velocity_boris_kick(v_T, kick, B, qdt2m, inv(T(c)^2))
     end
 end
 
@@ -284,7 +92,7 @@ end
         return update_velocity_vay(v_T, E, B, qdt2m, inv(T(c)^2))
     end
     kick = _half_kick(T, qdt2m, E, dt, a_ext)
-    return _update_velocity_vay_kick(v_T, kick, B, qdt2m, inv(T(c)^2))
+    return update_velocity_vay_kick(v_T, kick, B, qdt2m, inv(T(c)^2))
 end
 
 @inline @muladd function update_velocity(
@@ -305,7 +113,7 @@ end
         return update_velocity_higuera_cary(v_T, E, B, qdt2m, inv(T(c)^2))
     end
     kick = _half_kick(T, qdt2m, E, dt, a_ext)
-    return _update_velocity_hc_kick(v_T, kick, B, qdt2m, inv(T(c)^2))
+    return update_velocity_higuera_cary_kick(v_T, kick, B, qdt2m, inv(T(c)^2))
 end
 
 # The velocity is carried at the half step, as in a leapfrog scheme: the cache

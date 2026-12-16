@@ -6,6 +6,7 @@ on:
     paths:
       - 'bindings/python/**'
       - 'lib/BorisPushers/**'
+      - 'lib/BorisPushersCore/**'
       - 'Project.toml'
       - '.github/workflows/python-wrapper.yml'
   push:
@@ -14,6 +15,7 @@ on:
     paths:
       - 'bindings/python/**'
       - 'lib/BorisPushers/**'
+      - 'lib/BorisPushersCore/**'
       - 'Project.toml'
       - '.github/workflows/python-wrapper.yml'
 env:
@@ -60,6 +62,7 @@ jobs:
         # juliapkg.json clean.
         run: |
           python -c "from juliapkg import add; add('TestParticle', uuid='953b605b-f162-4481-8f7f-a191c2bb40e3', dev=True, path=r'${{ github.workspace }}')"
+          python -c "from juliapkg import add; add('BorisPushersCore', uuid='d84b9e2c-51f3-4a7d-9b8e-3c12f604e8a1', dev=True, path=r'${{ github.workspace }}/lib/BorisPushersCore')"
           python -c "from juliapkg import add; add('BorisPushers', uuid='1e8b2ed2-ea1c-4b6e-b3f5-67c29d6bd197', dev=True, path=r'${{ github.workspace }}/lib/BorisPushers')"
       - name: Run wrapper tests
         run: python -m pytest tests -v

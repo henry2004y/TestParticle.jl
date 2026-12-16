@@ -4,15 +4,15 @@ version = "0.1.0"
 authors = ["Hongyang Zhou <hyzhou@umich.edu>"]
 
 [deps]
-BorisPushers = "1e8b2ed2-ea1c-4b6e-b3f5-67c29d6bd197"
+BorisPushersCore = "d84b9e2c-51f3-4a7d-9b8e-3c12f604e8a1"
 PrecompileTools = "aea7be01-6a6a-4083-8856-8a6e6704d82a"
 StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 
 [sources]
-BorisPushers = {path = "../BorisPushers"}
+BorisPushersCore = {path = "../BorisPushersCore"}
 
 [compat]
-BorisPushers = "0.2, 0.3"
+BorisPushersCore = "0.1"
 PrecompileTools = "1"
 StaticArrays = "1"
 julia = "1.11"

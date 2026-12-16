@@ -1,0 +1,25 @@
+name = "BorisPushersCore"
+uuid = "d84b9e2c-51f3-4a7d-9b8e-3c12f604e8a1"
+version = "0.1.0"
+authors = ["Hongyang Zhou <hyzhou@umich.edu>, Tiancheng Liu <liutc@mail.nankai.edu.cn>, and Zijin Zhang <zijin@ucla.edu>"]
+
+[deps]
+
+[weakdeps]
+StaticArraysCore = "1e83bf80-4336-4d27-bf5d-d5a4f845583c"
+
+[extensions]
+BorisPushersCoreStaticArraysCoreExt = "StaticArraysCore"
+
+[compat]
+StaticArraysCore = "1"
+julia = "1.11"
+
+[extras]
+ForwardDiff = "f6369f11-7733-5829-9624-2563aa707210"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+
+[targets]
+test = ["ForwardDiff", "LinearAlgebra", "StaticArrays", "Test"]
