@@ -30,37 +30,29 @@ import TestParticle: TraceProblem, FullOrbit, RelativisticOrbit, AdaptiveHybrid,
     radial_bin, _make_local_recorder, _merge_recorder!, _record_event!,
     OpticalDepthBoris, _estimate_collision_rate, index_chunks,
     _make_particle_rng, _apply_collision, _apply_collision_state,
-    _has_charge_states, _rng_seed
+    _has_charge_states, _rng_seed,
+    _SameB, _trace_first_crossing_unchecked, _subcycle_step,
+    _advance_collisional_particle, _thermal_v2_cutoff, _encode_fate,
+    _trace_first_crossing_device!, _trace_boris_subcycled_device!,
+    _trace_boris_collisional_device!
 
 using BorisPushers
 import BorisPushers: AbstractBoris, Boris, AdaptiveBoris, MultistepBoris,
     AdaptiveMultistepBoris, Vay, AdaptiveVay, HigueraCary, AdaptiveHigueraCary,
     CachedFields, update_velocity, update_velocity_half,
-    update_velocity_node, update_velocity_resync, advance_boris, adapt_field_to_gpu,
-    adapt_params, _node_fields,
-    SavingPlan, use_saveat, saveat_reached, saveat_interpolate, _span_direction
+    update_velocity_node, update_velocity_resync, advance_boris, _node_fields,
+    SavingPlan, use_saveat, saveat_reached, saveat_interpolate, _span_direction,
+    _particle_params, _wrap_props, _HostCPU, _is_cpu_backend, _is_host_array,
+    _ka_get_backend, _require_ka
 
-using BorisPushers: Backend, CPU, KA, @kernel, @index, @Const
+@inline function _resolve_tp_backend(xv_in::AbstractMatrix, backend)
+    backend !== nothing && return backend
+    _is_host_array(xv_in) && return _HostCPU()
+    applicable(_ka_get_backend, xv_in) && return _ka_get_backend(xv_in)
+    return _HostCPU()
+end
 
 TestParticle.default_boris_alg(::Val{:default}) = Boris()
-
-@static if isdefined(BorisPushers, :_particle_params)
-    import BorisPushers: _particle_params, _wrap_props, _is_on_backend, _sync
-else
-    @inline _particle_params(p, i) = p
-    @inline _wrap_props(p, ::Nothing) = p
-    @inline _wrap_props(p, props) = throw(
-        ArgumentError("Per-particle `props` requires BorisPushers >= 0.3.2.")
-    )
-    @inline _is_on_backend(::Array, ::CPU) = true
-    @inline _is_on_backend(::Array, ::Backend) = false
-    @inline _is_on_backend(a::AbstractArray, backend::Backend) =
-        KA.get_backend(a) == backend
-    @inline function _sync(backend::B) where {B <: Backend}
-        nameof(B) === :JLBackend && return nothing
-        return KA.synchronize(backend)
-    end
-end
 
 using SciMLBase: AbstractEnsembleProblem, AbstractODEProblem, BasicEnsembleAlgorithm,
     EnsembleProblem, EnsembleSolution, EnsembleContext,
@@ -1450,28 +1442,12 @@ function TestParticle._run_backward_pass(
     return f3d
 end
 
-KA.@kernel function _trace_first_crossing_kernel!(
-        crossings_out, @Const(xv_in), p, @Const(tspan), @Const(dt),
-        @Const(detector), alg, @Const(isoutside)
-    )
-    i = @index(Global)
-    @inbounds u0 = SVector(
-        xv_in[i, 1], xv_in[i, 2], xv_in[i, 3],
-        xv_in[i, 4], xv_in[i, 5], xv_in[i, 6]
-    )
-    p_i = _particle_params(p, i)
-    st = _trace_first_crossing_unchecked(u0, p_i, tspan, dt, detector, alg, isoutside)
-    @inbounds for c in 1:6
-        crossings_out[i, c] = st[c]
-    end
-end
-
 function TestParticle.trace_first_crossing!(
         crossings_out::AbstractMatrix, xv_in::AbstractMatrix, p, tspan, dt::Real,
         detector::AbstractDetector, alg::AbstractBoris = Boris();
         isoutside::F = ODE_DEFAULT_ISOUTOFDOMAIN,
         props = nothing,
-        backend::Backend = KA.get_backend(xv_in),
+        backend = nothing,
         workgroup_size::Int = 256
     ) where {F}
     !iszero(dt) || throw(ArgumentError("dt must not be zero."))
@@ -1502,7 +1478,8 @@ function TestParticle.trace_first_crossing!(
     end
     n == 0 && return crossings_out
 
-    if backend isa CPU
+    eff_backend = _resolve_tp_backend(xv_in, backend)
+    if _is_cpu_backend(eff_backend)
         p_eff = _wrap_props(p, props)
         Threads.@threads for i in 1:n
             @inbounds u0 = SVector(
@@ -1518,21 +1495,14 @@ function TestParticle.trace_first_crossing!(
             end
         end
     else
-        props_dev = if props === nothing || _is_on_backend(props, backend)
-            props
-        else
-            Adapt.adapt(backend, props)
-        end
-        p_dev = adapt_params(_wrap_props(p, props_dev), backend)
-        isoutside_dev = isoutside === ODE_DEFAULT_ISOUTOFDOMAIN ?
-            ODE_DEFAULT_ISOUTOFDOMAIN : adapt_field_to_gpu(isoutside, backend)
-        det_dev = Adapt.adapt(backend, detector)
-        kernel! = _trace_first_crossing_kernel!(backend, workgroup_size)
-        kernel!(
-            crossings_out, xv_in, p_dev, tspan, dt, det_dev, alg, isoutside_dev;
-            ndrange = n
+        applicable(
+            _trace_first_crossing_device!, crossings_out, xv_in, p, tspan, dt,
+            detector, alg, isoutside, props, eff_backend, workgroup_size
+        ) || _require_ka(eff_backend)
+        _trace_first_crossing_device!(
+            crossings_out, xv_in, p, tspan, dt, detector, alg, isoutside,
+            props, eff_backend, workgroup_size
         )
-        _sync(backend)
     end
     return crossings_out
 end
@@ -1591,40 +1561,13 @@ end
     return r_cur, v_cur, absorbed
 end
 
-KA.@kernel function _trace_boris_subcycled_kernel!(
-        xv_out, @Const(xv_in), p, @Const(dt_macro), @Const(t0), @Const(nt),
-        alg, @Const(safety), @Const(k_max), @Const(boundary)
-    )
-    i = @index(Global)
-    @inbounds begin
-        r = SVector(xv_in[i, 1], xv_in[i, 2], xv_in[i, 3])
-        v = SVector(xv_in[i, 4], xv_in[i, 5], xv_in[i, 6])
-    end
-    p_i = _particle_params(p, i)
-    for it in 1:nt
-        t = t0 + (it - 1) * dt_macro
-        r, v, absorbed = _subcycle_step(
-            r, v, p_i, dt_macro, t, alg, safety, k_max, boundary
-        )
-        absorbed && break
-    end
-    @inbounds begin
-        xv_out[i, 1] = r[1]
-        xv_out[i, 2] = r[2]
-        xv_out[i, 3] = r[3]
-        xv_out[i, 4] = v[1]
-        xv_out[i, 5] = v[2]
-        xv_out[i, 6] = v[3]
-    end
-end
-
 function TestParticle.trace_boris_subcycled!(
         xv_out::AbstractMatrix, xv_in::AbstractMatrix, p, dt_macro::Real, t0::Real,
         nt::Integer, alg::AbstractBoris = Boris();
         safety::Real = 0.1, k_max::Integer = 16,
         boundary::AbstractBoundary = OpenBoundary(),
         props = nothing,
-        backend::Backend = KA.get_backend(xv_in),
+        backend = nothing,
         workgroup_size::Int = 256
     )
     nt >= 0 || throw(ArgumentError("nt must be non-negative; got $nt."))
@@ -1657,7 +1600,8 @@ function TestParticle.trace_boris_subcycled!(
     end
     n == 0 && return xv_out
 
-    if backend isa CPU
+    eff_backend = _resolve_tp_backend(xv_in, backend)
+    if _is_cpu_backend(eff_backend)
         p_eff = _wrap_props(p, props)
         Threads.@threads for i in 1:n
             @inbounds begin
@@ -1682,94 +1626,19 @@ function TestParticle.trace_boris_subcycled!(
             end
         end
     else
-        props_dev = if props === nothing || _is_on_backend(props, backend)
-            props
-        else
-            Adapt.adapt(backend, props)
-        end
-        p_dev = adapt_params(_wrap_props(p, props_dev), backend)
-        b_dev = Adapt.adapt(backend, boundary)
-        kernel! = _trace_boris_subcycled_kernel!(backend, workgroup_size)
-        kernel!(
-            xv_out, xv_in, p_dev, dt_macro, t0, nt, alg, safety, Int(k_max), b_dev;
-            ndrange = n
+        applicable(
+            _trace_boris_subcycled_device!, xv_out, xv_in, p, dt_macro, t0, nt,
+            alg, safety, Int(k_max), boundary, props, eff_backend, workgroup_size
+        ) || _require_ka(eff_backend)
+        _trace_boris_subcycled_device!(
+            xv_out, xv_in, p, dt_macro, t0, nt, alg, safety, Int(k_max),
+            boundary, props, eff_backend, workgroup_size
         )
-        _sync(backend)
     end
     return xv_out
 end
 
 # --- EM-BAOAB Collisional + Neutral MCC Kernels and Solvers ---
-
-_adapt_coll_field(x::Union{Real, ZeroField, SVector}, ::CPU) = x
-_adapt_coll_field(x::Union{Real, ZeroField, SVector}, ::Backend) = x
-_adapt_coll_field(f, ::CPU) = f
-_adapt_coll_field(f, backend::Backend) = BorisPushers.adapt_field_to_gpu(f, backend)
-
-_adapt_collision_bg(bg::BackgroundPlasma, ::CPU) = bg
-function _adapt_collision_bg(bg::BackgroundPlasma, backend::Backend)
-    return BackgroundPlasma(
-        bg.q, bg.m,
-        _adapt_coll_field(bg.n, backend),
-        _adapt_coll_field(bg.T, backend),
-        _adapt_coll_field(bg.u, backend),
-        _adapt_coll_field(bg.coulomb_log, backend),
-        bg.kB, bg.eps0
-    )
-end
-
-_adapt_collision_bg(bg::BackgroundNeutral, ::CPU) = bg
-function _adapt_collision_bg(bg::BackgroundNeutral, backend::Backend)
-    return BackgroundNeutral(
-        bg.m,
-        _adapt_coll_field(bg.n, backend),
-        _adapt_coll_field(bg.T, backend),
-        _adapt_coll_field(bg.u, backend),
-        bg.kB
-    )
-end
-
-_adapt_collision(c::NoCollision, ::CPU) = c
-_adapt_collision(c::NoCollision, ::Backend) = c
-_adapt_collision(c::LangevinCollision, ::CPU) = c
-function _adapt_collision(c::LangevinCollision, backend::Backend)
-    return LangevinCollision(
-        _adapt_coll_field(c.ν, backend),
-        _adapt_coll_field(c.T, backend),
-        _adapt_coll_field(c.u, backend),
-        c.kB
-    )
-end
-_adapt_collision(c::CoulombCollision, ::CPU) = c
-function _adapt_collision(c::CoulombCollision, backend::Backend)
-    return CoulombCollision(
-        _adapt_collision_bg(c.background, backend),
-        c.substep_tol,
-        c.max_substeps
-    )
-end
-_adapt_collision(c::MCCCollision, ::CPU) = c
-function _adapt_collision(c::MCCCollision, backend::Backend)
-    return MCCCollision(
-        _adapt_collision_bg(c.background, backend),
-        map(ch -> Adapt.adapt(backend, ch), c.channels),
-        c.ν_max
-    )
-end
-_adapt_collision(c::NeutralAtmosphere, ::CPU) = c
-function _adapt_collision(c::NeutralAtmosphere, backend::Backend)
-    return NeutralAtmosphere(map(s -> _adapt_collision(s, backend), c.species), c.ν_max)
-end
-_adapt_collision(c::ChargeStateCollision, ::CPU) = c
-function _adapt_collision(c::ChargeStateCollision, backend::Backend)
-    return ChargeStateCollision(c.states, map(m -> _adapt_collision(m, backend), c.models))
-end
-_adapt_collision(c::CompositeCollision, ::CPU) = c
-function _adapt_collision(c::CompositeCollision, backend::Backend)
-    return CompositeCollision(map(m -> _adapt_collision(m, backend), c.models))
-end
-_adapt_collision(c::AbstractCollisionModel, ::CPU) = c
-_adapt_collision(c::AbstractCollisionModel, backend::Backend) = Adapt.adapt(backend, c)
 
 @inline function _check_collisional_args(
         alg, p, collisions::AbstractCollisionModel, dt, has_props::Bool = false,
@@ -1853,72 +1722,6 @@ end
     E_T = T(E_min)
     E_T <= zero(T) && return zero(T)
     return T(2) * E_T / T(p.m)
-end
-
-@inline _supports_ka_atomic(::CPU) = false
-@inline _supports_ka_atomic(b::Backend) = nameof(typeof(b)) !== :JLBackend
-
-struct _AtomicRadialDepositionRecorder{H <: RadialDepositionHistogram} <:
-    AbstractCollisionRecorder
-    hist::H
-end
-
-Adapt.adapt_structure(to, rec::_AtomicRadialDepositionRecorder) =
-    _AtomicRadialDepositionRecorder(Adapt.adapt(to, rec.hist))
-
-@inline function TestParticle._record_event!(
-        rec::_AtomicRadialDepositionRecorder, t, r::SVector{3}, v_before::SVector{3},
-        v_after::SVector{3}, ΔE, E_sec, kind::ReactionKind,
-        ::Int16, ::Int16, ::Int8, ::Int8,
-    )
-    h = rec.hist
-    T = eltype(h.energy_loss)
-    CI = eltype(h.counts)
-    b = radial_bin(h, r)
-    b > Int32(0) || return nothing
-    @inbounds begin
-        KA.@atomic h.energy_loss[b] += T(ΔE)
-        KA.@atomic h.secondary_energy[b] += T(E_sec)
-        KA.@atomic h.counts[b] += one(CI)
-        if kind == REACTION_IONIZATION
-            KA.@atomic h.ionization_counts[b] += one(CI)
-        elseif kind == REACTION_EXCITATION
-            KA.@atomic h.excitation_counts[b] += one(CI)
-        elseif kind == REACTION_CAPTURE
-            KA.@atomic h.capture_counts[b] += one(CI)
-        elseif kind == REACTION_STRIPPING
-            KA.@atomic h.stripping_counts[b] += one(CI)
-        end
-    end
-    return nothing
-end
-
-@inline _adapt_recorder_for_backend(r::NoRecorder, ::Backend) = r
-@inline function _adapt_recorder_for_backend(
-        h::RadialDepositionHistogram, backend::Backend
-    )
-    h_dev = _is_on_backend(h.counts, backend) ? h : Adapt.adapt(backend, h)
-    return _supports_ka_atomic(backend) ? _AtomicRadialDepositionRecorder(h_dev) : h_dev
-end
-
-@inline _sync_recorder_from_backend!(::AbstractCollisionRecorder, ::Any) = nothing
-function _sync_recorder_from_backend!(
-        host_h::RadialDepositionHistogram, dev_rec::_AtomicRadialDepositionRecorder
-    )
-    return _sync_recorder_from_backend!(host_h, dev_rec.hist)
-end
-function _sync_recorder_from_backend!(
-        host_h::RadialDepositionHistogram, dev_h::RadialDepositionHistogram
-    )
-    host_h === dev_h && return nothing
-    copyto!(host_h.energy_loss, dev_h.energy_loss)
-    copyto!(host_h.secondary_energy, dev_h.secondary_energy)
-    copyto!(host_h.counts, dev_h.counts)
-    copyto!(host_h.ionization_counts, dev_h.ionization_counts)
-    copyto!(host_h.excitation_counts, dev_h.excitation_counts)
-    copyto!(host_h.capture_counts, dev_h.capture_counts)
-    copyto!(host_h.stripping_counts, dev_h.stripping_counts)
-    return nothing
 end
 
 @inline _encode_fate(::Type{ExitFate}, fate::ExitFate) = fate
@@ -2446,43 +2249,6 @@ end
     return r, v, ncoll_tot, state, fate
 end
 
-KA.@kernel function _trace_boris_collisional_kernel!(
-        xv_out, @Const(xv_in), p, @Const(dt), @Const(t0), @Const(nt),
-        collisions, alg, @Const(boundary), @Const(seed), collision_counts,
-        @Const(states_in), states_out, fates, recorder, has_states, @Const(E_min),
-    )
-    i = @index(Global)
-    @inbounds begin
-        r = SVector(xv_in[i, 1], xv_in[i, 2], xv_in[i, 3])
-        v = SVector(xv_in[i, 4], xv_in[i, 5], xv_in[i, 6])
-        state0 = states_in === nothing ? Int8(1) : Int8(states_in[i])
-    end
-    T = eltype(r)
-    p_i = _particle_params(p, i)
-    v2_min = _thermal_v2_cutoff(T, p_i, E_min)
-    r_f, v_f, ncoll_tot, state_f, fate_f = _advance_collisional_particle(
-        r, v, p_i, T(dt), T(t0), nt,
-        collisions, alg, boundary, seed, i, state0, has_states, recorder, v2_min
-    )
-    if collision_counts !== nothing
-        @inbounds collision_counts[i] = ncoll_tot
-    end
-    if states_out !== nothing
-        @inbounds states_out[i] = eltype(states_out)(state_f)
-    end
-    if fates !== nothing
-        @inbounds fates[i] = _encode_fate(eltype(fates), fate_f)
-    end
-    @inbounds begin
-        xv_out[i, 1] = r_f[1]
-        xv_out[i, 2] = r_f[2]
-        xv_out[i, 3] = r_f[3]
-        xv_out[i, 4] = v_f[1]
-        xv_out[i, 5] = v_f[2]
-        xv_out[i, 6] = v_f[3]
-    end
-end
-
 @inline function _run_cpu_collisional_chunk!(
         irange, xv_out::AbstractMatrix, xv_in::AbstractMatrix, p_eff,
         dt::Real, t0::Real, nt::Integer, collisions::AbstractCollisionModel,
@@ -2537,7 +2303,7 @@ function TestParticle.trace_boris_collisional!(
         fates::Union{Nothing, AbstractVector{<:Union{ExitFate, Integer}}} = nothing,
         E_min::Union{Nothing, Real} = nothing,
         recorder::AbstractCollisionRecorder = NoRecorder(),
-        backend::Backend = KA.get_backend(xv_in),
+        backend = nothing,
         workgroup_size::Int = 256,
     )
     nt >= 0 || throw(ArgumentError("nt must be non-negative; got $nt."))
@@ -2590,7 +2356,8 @@ function TestParticle.trace_boris_collisional!(
             )
         )
     end
-    if !(backend isa CPU) && recorder isa CollisionEventRecorder
+    eff_backend = _resolve_tp_backend(xv_in, backend)
+    if !_is_cpu_backend(eff_backend) && recorder isa CollisionEventRecorder
         throw(
             ArgumentError(
                 "CollisionEventRecorder is only supported on CPU backends; " *
@@ -2605,7 +2372,7 @@ function TestParticle.trace_boris_collisional!(
     has_states = Val(_has_charge_states(typeof(collisions)) || states_in !== nothing)
     E_min_arg = E_min === nothing ? nothing : float(E_min)
 
-    if backend isa CPU
+    if _is_cpu_backend(eff_backend)
         p_eff = _wrap_props(p, props)
         if recorder isa NoRecorder
             Threads.@threads for i in 1:n
@@ -2630,84 +2397,19 @@ function TestParticle.trace_boris_collisional!(
             end
         end
     else
-        props_dev = if props === nothing || _is_on_backend(props, backend)
-            props
-        else
-            Adapt.adapt(backend, props)
-        end
-        states_in_dev = if states_in === nothing || _is_on_backend(states_in, backend)
-            states_in
-        else
-            Adapt.adapt(backend, states_in)
-        end
-        p_dev0 = adapt_params(_wrap_props(p, props_dev), backend)
-        p_dev = if props === nothing && hasproperty(p, :m) && !hasproperty(p_dev0, :m)
-            (; p_dev0..., m = p.m)
-        else
-            p_dev0
-        end
-        coll_dev = _adapt_collision(collisions, backend)
-        b_dev = Adapt.adapt(backend, boundary)
-        rec_dev = _adapt_recorder_for_backend(recorder, backend)
-        kernel! = _trace_boris_collisional_kernel!(backend, workgroup_size)
-        kernel!(
-            xv_out, xv_in, p_dev, dt, t0, nt, coll_dev, alg, b_dev, seed_u64,
-            collision_counts, states_in_dev, states_out, fates, rec_dev, has_states,
-            E_min_arg; ndrange = n
+        applicable(
+            _trace_boris_collisional_device!, xv_out, xv_in, p, dt, t0, nt,
+            collisions, alg, boundary, seed_u64, props, collision_counts,
+            states_in, states_out, fates, E_min_arg, recorder, has_states,
+            eff_backend, workgroup_size
+        ) || _require_ka(eff_backend)
+        _trace_boris_collisional_device!(
+            xv_out, xv_in, p, dt, t0, nt, collisions, alg, boundary, seed_u64,
+            props, collision_counts, states_in, states_out, fates, E_min_arg,
+            recorder, has_states, eff_backend, workgroup_size
         )
-        _sync(backend)
-        _sync_recorder_from_backend!(recorder, rec_dev)
     end
     return xv_out
-end
-
-# --- GPU Field Adaptation ---
-
-BorisPushers.adapt_field_to_gpu(field::Field, ::CPU) = field
-BorisPushers.adapt_field_to_gpu(field::ZeroField, ::CPU) = field
-BorisPushers.adapt_field_to_gpu(field::ZeroField, ::Backend) = field
-BorisPushers.adapt_field_to_gpu(slab::GPUGridSlab, ::CPU) = slab
-BorisPushers.adapt_field_to_gpu(slab::GPUGridSlab, backend::Backend) =
-    Adapt.adapt(backend, slab)
-
-function BorisPushers.adapt_field_to_gpu(field::Field, backend::Backend)
-    backend isa CPU && return field
-
-    raw = field.field_function
-    adapted_func = raw isa Function ? BorisPushers.adapt_field_to_gpu(raw, backend) :
-        Adapt.adapt(backend, raw)
-    return Field{is_time_dependent(field), typeof(adapted_func)}(adapted_func)
-end
-
-BorisPushers.adapt_field_to_gpu(f::Function, backend::Backend) = Adapt.adapt(backend, f)
-
-function BorisPushers.adapt_field_to_gpu(
-        fi::Union{
-            FieldInterpolator, FieldInterpolator2D, FieldInterpolator1D,
-            SphericalFieldInterpolator,
-        },
-        backend::Backend
-    )
-    backend isa CPU && return fi
-    return _to_gpu_grid(fi, backend)
-end
-
-struct _SameB{itd, FB <: AbstractField{itd}} <: AbstractField{itd}
-    B::FB
-end
-
-@inline (f::_SameB{true})(xu, t) = f.B(xu, t)
-@inline (f::_SameB{false})(xu, t) = f.B(xu)
-@inline (f::_SameB{false})(xu) = f.B(xu)
-
-Adapt.adapt_structure(to, f::_SameB) = _SameB(Adapt.adapt(to, f.B))
-
-BorisPushers.adapt_field_to_gpu(ef::PerpField, ::CPU) = ef
-function BorisPushers.adapt_field_to_gpu(ef::PerpField, backend::Backend)
-    backend isa CPU && return ef
-    E_gpu = BorisPushers.adapt_field_to_gpu(ef.E, backend)
-    B_gpu = BorisPushers.adapt_field_to_gpu(ef.B, backend)
-    return PerpField{is_time_dependent(ef), typeof(E_gpu), typeof(B_gpu)}(E_gpu, B_gpu)
 end
 
 if isdefined(BorisPushers, :eval_fields)
@@ -2723,20 +2425,6 @@ if isdefined(BorisPushers, :eval_fields)
         E_raw = ef.E(r, t)
         B_proj = ef.B === Bfunc ? B : ef.B(r, t)
         return _project_perp(E_raw, B_proj), B
-    end
-end
-
-if isdefined(BorisPushers, :_adapt_E_to_gpu)
-    function BorisPushers._adapt_E_to_gpu(
-            ef::PerpField, backend::Backend, B_host, B_gpu
-        )
-        backend isa CPU && return ef
-        E_gpu = BorisPushers.adapt_field_to_gpu(ef.E, backend)
-        B_inner = ef.B === B_host ? _SameB(B_gpu) :
-            BorisPushers.adapt_field_to_gpu(ef.B, backend)
-        return PerpField{
-            is_time_dependent(ef), typeof(E_gpu), typeof(B_inner),
-        }(E_gpu, B_inner)
     end
 end
 
@@ -2772,7 +2460,7 @@ end
 
             solve(prob, Boris(); dt, saveat = 100 * dt)
             solve(prob, Boris(), EnsembleThreads(); dt, saveat = 100 * dt)
-            solve(prob, Boris(), CPU(); dt, saveat = 100 * dt)
+            solve(prob, Boris(), EnsembleKernel(); dt, saveat = 100 * dt)
 
             alg_adaptive = AdaptiveBoris(safety = 0.1)
             sol = solve(prob, alg_adaptive)
@@ -2801,7 +2489,7 @@ end
                     prob32, Boris(), EnsembleThreads();
                     dt = dt32, trajectories = 2, save_everystep = false
                 )
-                solve(prob32, Boris(), CPU(); dt = dt32, save_everystep = false)
+                solve(prob32, Boris(), EnsembleKernel(); dt = dt32, save_everystep = false)
             end
         end
     end

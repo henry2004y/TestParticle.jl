@@ -31,6 +31,7 @@ RecursiveArrayTools = "731186ca-8d62-57ce-b412-fbd966d074cd"
 
 [extensions]
 TestParticleBorisPushersExt = "BorisPushers"
+TestParticleBorisPushersKAExt = ["BorisPushers", "KernelAbstractions"]
 TestParticleJLD2Ext = "JLD2"
 TestParticleKernelAbstractionsExt = "KernelAbstractions"
 TestParticleMeshesExt = "Meshes"
@@ -39,7 +40,7 @@ TestParticleVernerExt = "OrdinaryDiffEqVerner"
 
 [compat]
 Adapt = "4.4"
-BorisPushers = "0.3.2"
+BorisPushers = "0.4"
 ChunkSplitters = "3"
 DiffResults = "1"
 FastInterpolations = "0.4.20"

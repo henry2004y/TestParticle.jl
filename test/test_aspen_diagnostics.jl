@@ -422,7 +422,7 @@ struct _DummyChannel <: TP.AbstractMCCChannel end
 
     @testset "Review fixes & additional coverage" begin
         let
-            ext = Base.get_extension(TP, :TestParticleBorisPushersExt)
+            ext = Base.get_extension(TP, :TestParticleBorisPushersKAExt)
             p = prepare(; E = zero_E, B = (r, t) -> SA[0.0, 0.0, 0.0], q = 1.0, m = 1.0)
 
             # 1. _AtomicRadialDepositionRecorder Adapt, record across all reaction kinds, sync back

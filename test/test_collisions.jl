@@ -590,7 +590,7 @@ struct _DummyCollision <: TP.AbstractCollisionModel end
         )
 
         # Issue 4 & direct adaptation checks on CPU and JLBackend (all channel types & Host props)
-        ext = Base.get_extension(TP, :TestParticleBorisPushersExt)
+        ext = Base.get_extension(TP, :TestParticleBorisPushersKAExt)
         @test ext !== nothing
         @test ext._adapt_coll_field(1.0, CPU()) == 1.0
         @test ext._adapt_coll_field(1.0, JLBackend()) == 1.0

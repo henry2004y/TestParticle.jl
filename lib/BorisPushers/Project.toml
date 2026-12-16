@@ -1,12 +1,11 @@
 name = "BorisPushers"
 uuid = "1e8b2ed2-ea1c-4b6e-b3f5-67c29d6bd197"
-version = "0.3.3"
+version = "0.4.0"
 
 [deps]
 Adapt = "79e6a3ab-5dfb-504d-930d-738a2a938a0e"
 BorisPushersCore = "d84b9e2c-51f3-4a7d-9b8e-3c12f604e8a1"
 ChunkSplitters = "ae650224-84b6-46f8-82ea-d812ca08434e"
-KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
 MuladdMacro = "46d2c3a1-f734-5fdb-9937-b9b9aeba4221"
 OrdinaryDiffEqCore = "bbf590c4-e513-4bbe-9b18-05decba2e5d8"
@@ -18,12 +17,14 @@ StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 [weakdeps]
 Checkpointing = "eb46d486-4f9c-4c3d-b445-a617f2a2f1ca"
 Enzyme = "7da242da-08ed-463a-9acd-ee780be4f1d9"
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 
 [sources]
 BorisPushersCore = {path = "../BorisPushersCore"}
 
 [extensions]
 BorisPushersCheckpointingExt = ["Checkpointing", "Enzyme"]
+BorisPushersKernelAbstractionsExt = "KernelAbstractions"
 
 [compat]
 Adapt = "4"
@@ -42,7 +43,8 @@ StaticArrays = "1.9"
 julia = "1.12"
 
 [extras]
+KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [targets]
-test = ["Test"]
+test = ["KernelAbstractions", "Test"]

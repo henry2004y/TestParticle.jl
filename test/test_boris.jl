@@ -12,6 +12,7 @@ using TestParticle: ZeroField
 import TestParticle.ForwardDiff
 import TestParticle as TP
 using BorisPushers
+using KernelAbstractions: CPU
 using StaticArrays
 using OrdinaryDiffEq
 using LinearAlgebra
@@ -480,7 +481,7 @@ end
                         fo, alg, EnsembleSerial(); dt = 1.0e-4
                     )
                     @test_throws ArgumentError solve(
-                        fo, alg, BorisPushers.CPU(); dt = 1.0e-4
+                        fo, alg, CPU(); dt = 1.0e-4
                     )
                 end
 
@@ -506,15 +507,15 @@ end
                 end
                 via_cb_custom = TraceProblem(u0, tspan, p; prob_func = (prob, ctx) -> custom)
                 @test_throws ArgumentError solve(
-                    via_cb_custom, Boris(), BorisPushers.CPU(); dt = 1.0e-4
+                    via_cb_custom, Boris(), CPU(); dt = 1.0e-4
                 )
                 via_cb_model = TraceProblem(u0, tspan, p; prob_func = (prob, ctx) -> rel)
                 @test_throws ArgumentError solve(
-                    via_cb_model, Boris(), BorisPushers.CPU(); dt = 1.0e-4
+                    via_cb_model, Boris(), CPU(); dt = 1.0e-4
                 )
                 @test length(
                     solve(
-                        via_cb_model, Boris(), BorisPushers.CPU();
+                        via_cb_model, Boris(), CPU();
                         dt = 1.0e-4, u0 = reshape(u0, 1, 6)
                     ).u
                 ) == 1

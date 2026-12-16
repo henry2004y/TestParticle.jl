@@ -31,30 +31,10 @@ or allocating trajectory storage.
     return _trace_boris_unchecked(r0, v0, p, dt, t0, nt, alg)
 end
 
-@kernel function _trace_boris_kernel!(
-        xv_out, xv_in, p, @Const(dt), @Const(t0), @Const(nt), @Const(alg)
-    )
-    i = @index(Global)
-    @inbounds begin
-        r0 = SVector(xv_in[i, 1], xv_in[i, 2], xv_in[i, 3])
-        v0 = SVector(xv_in[i, 4], xv_in[i, 5], xv_in[i, 6])
-    end
-    p_i = _particle_params(p, i)
-    r, v = _trace_boris_unchecked(r0, v0, p_i, dt, t0, nt, alg)
-    @inbounds begin
-        xv_out[i, 1] = r[1]
-        xv_out[i, 2] = r[2]
-        xv_out[i, 3] = r[3]
-        xv_out[i, 4] = v[1]
-        xv_out[i, 5] = v[2]
-        xv_out[i, 6] = v[3]
-    end
-end
-
 """
     trace_boris!(
         xv_out, xv_in, p, dt, t0, nt, alg = Boris();
-        props = nothing, backend = KA.get_backend(xv_in), workgroup_size = 256
+        props = nothing, backend = nothing, workgroup_size = 256
     )
 
 Advance a batch of `N` particles stored in `(N, 6)` matrix `xv_in` for `nt` fixed steps of
@@ -64,7 +44,7 @@ supported. Optional `props` supplies per-particle [`ParticleProps`](@ref) of len
 function trace_boris!(
         xv_out::AbstractMatrix, xv_in::AbstractMatrix, p, dt, t0, nt::Integer,
         alg::AbstractBoris = Boris();
-        props = nothing, backend::Backend = KA.get_backend(xv_in), workgroup_size::Int = 256
+        props = nothing, backend = nothing, workgroup_size::Int = 256
     )
     nt >= 0 || throw(ArgumentError("nt must be non-negative; got $nt."))
     size(xv_in, 2) == 6 ||
@@ -85,7 +65,17 @@ function trace_boris!(
     end
     n == 0 && return xv_out
 
-    if backend isa CPU
+    eff_backend = if backend !== nothing
+        backend
+    elseif _is_host_array(xv_in)
+        _HostCPU()
+    elseif applicable(_ka_get_backend, xv_in)
+        _ka_get_backend(xv_in)
+    else
+        _HostCPU()
+    end
+
+    if _is_cpu_backend(eff_backend)
         p_eff = _wrap_props(p, props)
         @inbounds for i in axes(xv_in, 1)
             r0 = SVector(xv_in[i, 1], xv_in[i, 2], xv_in[i, 3])
@@ -100,17 +90,13 @@ function trace_boris!(
             xv_out[i, 6] = v[3]
         end
     else
-        props_dev = if props === nothing
-            nothing
-        elseif _is_on_backend(props, backend)
-            props
-        else
-            Adapt.adapt(backend, props)
-        end
-        p_dev = adapt_params(_wrap_props(p, props_dev), backend)
-        kernel! = _trace_boris_kernel!(backend, workgroup_size)
-        kernel!(xv_out, xv_in, p_dev, dt, t0, nt, alg; ndrange = n)
-        _sync(backend)
+        applicable(
+            _trace_boris_device!, xv_out, xv_in, p, dt, t0, nt, alg,
+            props, eff_backend, workgroup_size
+        ) || _require_ka(eff_backend)
+        _trace_boris_device!(
+            xv_out, xv_in, p, dt, t0, nt, alg, props, eff_backend, workgroup_size
+        )
     end
     return xv_out
 end

@@ -461,7 +461,7 @@ using ..test_common: zero_E
         shell = TP.AbsorbingShell(0.5, 4.5)
 
         # Extension adaptation helpers coverage on CPU
-        ext = Base.get_extension(TP, :TestParticleBorisPushersExt)
+        ext = Base.get_extension(TP, :TestParticleBorisPushersKAExt)
         @test ext !== nothing
         @test ext._adapt_collision(csc, CPU()) === csc
         @test ext._adapt_collision(atm_Hp, CPU()) === atm_Hp

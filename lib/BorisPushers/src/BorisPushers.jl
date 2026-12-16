@@ -19,8 +19,6 @@ using StaticArrays
 using MuladdMacro
 using LinearAlgebra
 using Random: default_rng, Xoshiro
-using KernelAbstractions: @kernel, @index, @Const, synchronize, Backend, CPU
-import KernelAbstractions as KA
 import Adapt
 using ChunkSplitters: index_chunks
 import BorisPushersCore: boris_rotate, update_velocity_boris,
@@ -38,9 +36,67 @@ include("boris_step.jl")
 include("boris_perform_step.jl")
 include("saveat.jl")
 include("boris_solve.jl")
-include("kernels.jl")
 include("ensemble_kernel.jl")
 include("boris_trace.jl")
+
+struct _HostCPU end
+
+@inline _is_cpu_backend(::_HostCPU) = true
+@inline _is_cpu_backend(b) = false
+
+@inline _parent_array(a::Array) = a
+@inline function _parent_array(
+        a::Union{
+            SubArray, Base.ReshapedArray, Base.ReinterpretArray,
+            LinearAlgebra.Transpose, LinearAlgebra.Adjoint,
+        }
+    )
+    return _parent_array(parent(a))
+end
+@inline _parent_array(a::AbstractArray) = a
+@inline _is_host_array(a::AbstractArray) = _parent_array(a) isa Array
+
+function _ka_get_backend end
+function _ka_is_on_backend end
+function _solve_device_raw! end
+function _solve_device_serial end
+function _trace_boris_device! end
+function _pin_device_array! end
+function _alloc_device_zeros end
+
+@inline _is_on_backend(::Array, b) = _is_cpu_backend(b)
+@inline function _is_on_backend(a::AbstractArray, b)
+    _is_cpu_backend(b) && return _is_host_array(a)
+    applicable(_ka_is_on_backend, a, b) && return _ka_is_on_backend(a, b)
+    return false
+end
+
+@noinline function _require_ka(backend)
+    throw(
+        ArgumentError(
+            "Backend $(typeof(backend)) requires KernelAbstractions.jl to be loaded."
+        )
+    )
+end
+
+"""
+    adapt_field_to_gpu(field, backend)
+
+Adapt interpolation fields or parameters to device memory using Adapt.jl.
+Analytic functions and CPU backends return the input unchanged.
+"""
+adapt_field_to_gpu(field, ::_HostCPU) = field
+adapt_field_to_gpu(field::Function, ::_HostCPU) = field
+_adapt_E_to_gpu(E, backend, B_host, B_gpu) = adapt_field_to_gpu(E, backend)
+
+"""
+    adapt_params(p, backend)
+
+Adapt parameter container `p` for device execution.
+Default implementation adapts the field functions `p.E` and `p.B`.
+"""
+adapt_params(p, ::_HostCPU) = p
+adapt_params(pp::PerParticleParams, ::_HostCPU) = pp
 
 export Boris, AdaptiveBoris
 export Vay, AdaptiveVay, HigueraCary, AdaptiveHigueraCary

@@ -1,8 +1,32 @@
 using Test
 using BorisPushers
 using StaticArrays
-using KernelAbstractions
 using LinearAlgebra: norm
+
+@testset "KernelAbstractions weakdep isolation" begin
+    let loaded = Set(k.name for k in keys(Base.loaded_modules))
+        for pkg in (
+                "KernelAbstractions", "Atomix", "UnsafeAtomics",
+                "BorisPushersKernelAbstractionsExt",
+            )
+            @test !(pkg in loaded)
+        end
+        p_iso = (;
+            q2m = 1.0, E = (r, t) -> SA[0.0, 0.0, 0.0], B = (r, t) -> SA[0.0, 0.0, 1.0],
+        )
+        prob_iso = ODEProblem(
+            (u, p, t) -> u, SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 1.0), p_iso
+        )
+        sol_iso = solve(prob_iso, Boris(), EnsembleKernel(); dt = 0.1, trajectories = 2)
+        @test length(sol_iso.u) == 2
+        xv_iso = [0.0 0.0 0.0 1.0 0.0 0.0; 0.0 0.0 0.0 2.0 0.0 0.0]
+        xv_iso_out = similar(xv_iso)
+        trace_boris!(xv_iso_out, xv_iso, p_iso, 0.1, 0.0, 5, Boris())
+        @test xv_iso_out[1, 1] > 0.0
+    end
+end
+
+using KernelAbstractions
 
 struct CustomParam{E, B}
     q2m::Float64
@@ -554,7 +578,8 @@ end
         trace_boris!(xv_alias, xv_alias, param, dt, t0, nt, Boris())
         @test xv_alias ≈ xv_out
         xv_ka = copy(xv_in)
-        BorisPushers._trace_boris_kernel!(CPU(), 2)(
+        ka_ext = Base.get_extension(BorisPushers, :BorisPushersKernelAbstractionsExt)
+        ka_ext._trace_boris_kernel!(CPU(), 2)(
             xv_ka, xv_ka, param, dt, t0, nt, Boris(); ndrange = size(xv_ka, 1)
         )
         KernelAbstractions.synchronize(CPU())

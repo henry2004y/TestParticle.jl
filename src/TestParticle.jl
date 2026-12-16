@@ -205,6 +205,25 @@ function save_trajectory(args...; kwargs...)
     )
 end
 
+struct _SameB{itd, FB <: AbstractField{itd}} <: AbstractField{itd}
+    B::FB
+end
+
+@inline (f::_SameB{true})(xu, t) = f.B(xu, t)
+@inline (f::_SameB{false})(xu, t) = f.B(xu)
+@inline (f::_SameB{false})(xu) = f.B(xu)
+
+Adapt.adapt_structure(to, f::_SameB) = _SameB(Adapt.adapt(to, f.B))
+
+function _trace_first_crossing_unchecked end
+function _subcycle_step end
+function _advance_collisional_particle end
+function _thermal_v2_cutoff end
+function _encode_fate end
+function _trace_first_crossing_device! end
+function _trace_boris_subcycled_device! end
+function _trace_boris_collisional_device! end
+
 include("precompile.jl")
 
 end
