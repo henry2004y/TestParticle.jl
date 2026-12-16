@@ -1,6 +1,6 @@
 module TestParticleC
 
-using BorisPushers: update_velocity_boris, update_velocity_multistep
+using BorisPushersCore: update_velocity_boris, update_velocity_multistep
 using StaticArrays: SVector
 using PrecompileTools: @setup_workload, @compile_workload
 
@@ -10,10 +10,7 @@ using PrecompileTools: @setup_workload, @compile_workload
         v::SVector{3, T}, E::SVector{3, T}, B::SVector{3, T},
         q2m::T, dt::T, n::Int, ::Val{N}
     ) where {T, N}
-    param = (q2m = q2m, E = (r, t) -> E, B = (r, t) -> B)
-    return update_velocity_multistep(
-        v, SVector{3, T}(0, 0, 0), dt, zero(T), n, Val{N}(), param
-    )
+    return update_velocity_multistep(v, E, B, q2m * dt / 2, n, Val{N}())
 end
 
 @inline function _multistep_dispatch(v, E, B, q2m, dt, n::Int, order_val)

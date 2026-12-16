@@ -60,6 +60,7 @@ jobs:
           - ubuntu-latest
           - windows-latest
         subpackage:
+          - BorisPushersCore
           - BorisPushers
           - TestParticleC
     steps:

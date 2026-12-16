@@ -13,6 +13,7 @@ using TOML
             proj = TOML.parsefile(proj_path)
             sources = get(proj, "sources", Dict{String, Any}())
             @test !haskey(sources, "BorisPushers")
+            @test !haskey(sources, "BorisPushersCore")
             @test all(sources) do (pkg, spec)
                 pkg == "TestParticle" || !(spec isa AbstractDict && haskey(spec, "path"))
             end

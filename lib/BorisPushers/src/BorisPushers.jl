@@ -23,6 +23,10 @@ using KernelAbstractions: @kernel, @index, @Const, synchronize, Backend, CPU
 import KernelAbstractions as KA
 import Adapt
 using ChunkSplitters: index_chunks
+import BorisPushersCore: boris_rotate, update_velocity_boris,
+    update_velocity_boris_kick, update_velocity_vay, update_velocity_vay_kick,
+    update_velocity_higuera_cary, update_velocity_higuera_cary_kick,
+    update_velocity_multistep, update_velocity_multistep_kick
 
 include("algorithms.jl")
 include("alg_utils.jl")

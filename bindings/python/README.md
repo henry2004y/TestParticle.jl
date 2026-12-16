@@ -18,7 +18,7 @@ automatically on first use.
 ### Requirements
 
 - Python 3.10 or later
-- Julia 1.11 or later, installed and available on your `PATH`
+- Julia 1.12 or later, installed and available on your `PATH`
 
 ### From PyPI
 
