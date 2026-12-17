@@ -231,18 +231,20 @@ end
 
 function TP.NeutralAtmosphere(
         model::Exo.AbstractNeutralModel,
-        species_channels::Vararg{Tuple{Vararg{TP.AbstractMCCChannel}}, N};
+        first_ch::Tuple{Vararg{TP.AbstractMCCChannel}},
+        rest_ch::Vararg{Tuple{Vararg{TP.AbstractMCCChannel}}, N};
         ν_max::Union{Nothing, Real} = nothing,
         kB::Real = KB_SI,
     ) where {N}
+    species_channels = (first_ch, rest_ch...)
+    M = N + 1
     ns = Exo.n_components(model)
-    N == ns || throw(
+    M == ns || throw(
         ArgumentError(
-            "Expected $ns channel tuples (one per neutral species in model); got $N."
+            "Expected $ns channel tuples (one per neutral species in model); got $M."
         )
     )
-    N >= 1 || throw(ArgumentError("NeutralAtmosphere requires at least one species."))
-    mccs = ntuple(Val(N)) do i
+    mccs = ntuple(Val(M)) do i
         chs = species_channels[i]
         !isempty(chs) || throw(ArgumentError("Species $i channel tuple must not be empty."))
         TP.MCCCollision(TP.ExosphereBackground(model; species = i, kB), chs...)
@@ -252,18 +254,20 @@ end
 
 function TP.NeutralAtmosphere(
         model::Exo.AbstractNeutralModel,
-        pairs::Vararg{
+        first_pair::Pair{
+            <:Integer, <:Union{TP.AbstractMCCChannel, Tuple{Vararg{TP.AbstractMCCChannel}}},
+        },
+        rest_pairs::Vararg{
             Pair{<:Integer, <:Union{TP.AbstractMCCChannel, Tuple{Vararg{TP.AbstractMCCChannel}}}},
             N,
         };
         ν_max::Union{Nothing, Real} = nothing,
         kB::Real = KB_SI,
     ) where {N}
-    N >= 1 || throw(
-        ArgumentError("NeutralAtmosphere requires at least one species => channels pair.")
-    )
+    pairs = (first_pair, rest_pairs...)
+    M = N + 1
     ns = Exo.n_components(model)
-    mccs = ntuple(Val(N)) do i
+    mccs = ntuple(Val(M)) do i
         s = Int(first(pairs[i]))
         1 <= s <= ns || throw(ArgumentError("Species index $s out of range 1:$ns."))
         val = last(pairs[i])
@@ -277,22 +281,26 @@ end
 function TP.NeutralAtmosphere(
         model::Exo.AbstractNeutralModel,
         ::Exo.UnitScale,
-        species_channels::Vararg{Tuple{Vararg{TP.AbstractMCCChannel}}, N};
+        first_ch::Tuple{Vararg{TP.AbstractMCCChannel}},
+        rest_ch::Vararg{Tuple{Vararg{TP.AbstractMCCChannel}}, N};
         ν_max::Union{Nothing, Real} = nothing,
     ) where {N}
-    return TP.NeutralAtmosphere(model, species_channels...; ν_max, kB = 1.0)
+    return TP.NeutralAtmosphere(model, first_ch, rest_ch...; ν_max, kB = 1.0)
 end
 
 function TP.NeutralAtmosphere(
         model::Exo.AbstractNeutralModel,
         ::Exo.UnitScale,
-        pairs::Vararg{
+        first_pair::Pair{
+            <:Integer, <:Union{TP.AbstractMCCChannel, Tuple{Vararg{TP.AbstractMCCChannel}}},
+        },
+        rest_pairs::Vararg{
             Pair{<:Integer, <:Union{TP.AbstractMCCChannel, Tuple{Vararg{TP.AbstractMCCChannel}}}},
             N,
         };
         ν_max::Union{Nothing, Real} = nothing,
     ) where {N}
-    return TP.NeutralAtmosphere(model, pairs...; ν_max, kB = 1.0)
+    return TP.NeutralAtmosphere(model, first_pair, rest_pairs...; ν_max, kB = 1.0)
 end
 
 # --- Volumetric Pickup-Ion / Photoion Sampler (`sample_photoions`) ---
