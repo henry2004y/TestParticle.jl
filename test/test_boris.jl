@@ -12,10 +12,12 @@ using TestParticle: ZeroField
 import TestParticle.ForwardDiff
 import TestParticle as TP
 using BorisPushers
+using KernelAbstractions: CPU
 using StaticArrays
 using OrdinaryDiffEq
 using LinearAlgebra
 using Distributed
+import TestParticle.Adapt
 using ..test_common:
     uniform_B_strong, zero_field, unit_Ey, unit_Bz, constant_E, gradient_B,
     time_varying_B, prob_func_vy_by_id
@@ -25,6 +27,20 @@ B_after_five(r, t) = t > 5 ? SA[0.0, 0.0, 0.01] : SA[0.0, 0.0, 0.0]
 
 "Uniform B that grows linearly in time, so the betatron term is nonzero."
 B_growing(x, t) = SA[0.0, 0.0, 0.01 * (1.0 + 1.0e7 * t)]
+
+struct _CustomHostMatrix{T, M <: AbstractMatrix{T}} <: AbstractMatrix{T}
+    data::M
+    allow_scalar::Bool
+end
+Base.size(m::_CustomHostMatrix) = size(m.data)
+function Base.getindex(m::_CustomHostMatrix, i::Int, j::Int)
+    m.allow_scalar || error("scalar indexing forbidden")
+    return m.data[i, j]
+end
+function Base.setindex!(m::_CustomHostMatrix, v, i::Int, j::Int)
+    m.allow_scalar || error("scalar indexing forbidden")
+    return (m.data[i, j] = v)
+end
 
 "Per-trajectory initial state; `ctx.sim_id` keeps the draws thread-safe."
 function prob_func_boris_immutable(prob, ctx)
@@ -480,7 +496,7 @@ end
                         fo, alg, EnsembleSerial(); dt = 1.0e-4
                     )
                     @test_throws ArgumentError solve(
-                        fo, alg, BorisPushers.CPU(); dt = 1.0e-4
+                        fo, alg, CPU(); dt = 1.0e-4
                     )
                 end
 
@@ -506,15 +522,15 @@ end
                 end
                 via_cb_custom = TraceProblem(u0, tspan, p; prob_func = (prob, ctx) -> custom)
                 @test_throws ArgumentError solve(
-                    via_cb_custom, Boris(), BorisPushers.CPU(); dt = 1.0e-4
+                    via_cb_custom, Boris(), CPU(); dt = 1.0e-4
                 )
                 via_cb_model = TraceProblem(u0, tspan, p; prob_func = (prob, ctx) -> rel)
                 @test_throws ArgumentError solve(
-                    via_cb_model, Boris(), BorisPushers.CPU(); dt = 1.0e-4
+                    via_cb_model, Boris(), CPU(); dt = 1.0e-4
                 )
                 @test length(
                     solve(
-                        via_cb_model, Boris(), BorisPushers.CPU();
+                        via_cb_model, Boris(), CPU();
                         dt = 1.0e-4, u0 = reshape(u0, 1, 6)
                     ).u
                 ) == 1
@@ -747,6 +763,160 @@ end
             @test !occursin("_fallback_solve_boris", src)
             @test !occursin("OrdinaryDiffEqCore", src)
         end
+    end
+
+    @testset "Backend validation and KA extension isolation" begin
+        p_b = prepare(;
+            E = zero_field, B = (x, t) -> SA[0.0, 0.0, 1.0e-8], q = 0.0, m = 1.0,
+        )
+        xv_b = [0.0 0.0 0.0 1.0 0.0 0.0; 0.0 0.0 0.0 2.0 0.0 0.0]
+        det_b = TP.PlaneDetector(SA[0.5, 0.0, 0.0], SA[1.0, 0.0, 0.0])
+
+        # Explicit :cpu host routing on custom host matrices
+        ref_fc = TP.trace_first_crossing!(
+            similar(xv_b), xv_b, p_b, (0.0, 2.0), 0.1, det_b, Boris()
+        )
+        host_b = _CustomHostMatrix(copy(xv_b), true)
+        out_fc = TP.trace_first_crossing!(
+            similar(xv_b), host_b, p_b, (0.0, 2.0), 0.1, det_b, Boris();
+            backend = :cpu,
+        )
+        @test out_fc ≈ ref_fc
+
+        ref_sub = TP.trace_boris_subcycled!(
+            similar(xv_b), xv_b, p_b, 0.1, 0.0, 2, Boris()
+        )
+        out_sub = TP.trace_boris_subcycled!(
+            similar(xv_b), host_b, p_b, 0.1, 0.0, 2, Boris(); backend = :cpu
+        )
+        @test out_sub ≈ ref_sub
+
+        ref_col = TP.trace_boris_collisional!(
+            similar(xv_b), xv_b, p_b, 0.1, 0.0, 2, TP.NoCollision(), Boris()
+        )
+        out_col = TP.trace_boris_collisional!(
+            similar(xv_b), host_b, p_b, 0.1, 0.0, 2, TP.NoCollision(), Boris();
+            backend = :cpu,
+        )
+        @test out_col ≈ ref_col
+
+        # With KA loaded, invalid backend reports Unsupported backend (not missing KA)
+        for fn in (
+                () -> TP.trace_first_crossing!(
+                    similar(xv_b), xv_b, p_b, (0.0, 2.0), 0.1, det_b, Boris();
+                    backend = :gpu,
+                ),
+                () -> TP.trace_boris_subcycled!(
+                    similar(xv_b), xv_b, p_b, 0.1, 0.0, 2, Boris(); backend = :gpu
+                ),
+                () -> TP.trace_boris_collisional!(
+                    similar(xv_b), xv_b, p_b, 0.1, 0.0, 2, TP.NoCollision(), Boris();
+                    backend = :gpu,
+                ),
+            )
+            err = try
+                fn()
+                nothing
+            catch e
+                e
+            end
+            @test err isa ArgumentError
+            msg = sprint(showerror, err)
+            @test occursin("Unsupported backend", msg)
+            @test !occursin("without KernelAbstractions.jl loaded", msg)
+        end
+
+        # _SameB wrapper and ZeroField CPU adaptation coverage
+        sb_false = TP._SameB(TP.Field{false}(x -> SA[0.0, 0.0, 1.0]))
+        sb_true = TP._SameB(TP.Field{true}((x, t) -> SA[0.0, 0.0, t]))
+        @test sb_false(SA[0.0, 0.0, 0.0]) == SA[0.0, 0.0, 1.0]
+        @test sb_false(SA[0.0, 0.0, 0.0], 2.0) == SA[0.0, 0.0, 1.0]
+        @test sb_true(SA[0.0, 0.0, 0.0], 2.0) == SA[0.0, 0.0, 2.0]
+        @test Adapt.adapt(nothing, sb_false) isa TP._SameB{false}
+        @test BorisPushers.adapt_field_to_gpu(ZeroField(), CPU()) === ZeroField()
+
+        # Subprocess without KernelAbstractions: rejects unknown storage & missing KA
+        tp_root = dirname(@__DIR__)
+        bp_root = joinpath(tp_root, "lib", "BorisPushers")
+        bpc_root = joinpath(tp_root, "lib", "BorisPushersCore")
+        sub_code = """
+        using Pkg
+        d = mktempdir()
+        Pkg.activate(d; io = devnull)
+        Pkg.offline(true)
+        Pkg.develop([
+            PackageSpec(path = $(repr(tp_root))),
+            PackageSpec(path = $(repr(bp_root))),
+            PackageSpec(path = $(repr(bpc_root))),
+        ]; io = devnull)
+        using TestParticle, BorisPushers
+        const SA = TestParticle.SA
+        loaded = Set(k.name for k in keys(Base.loaded_modules))
+        for bad_mod in ("KernelAbstractions", "Atomix", "TestParticleBorisPushersKAExt")
+            @assert !(bad_mod in loaded)
+        end
+        struct _NoKAMatrix{T, M <: AbstractMatrix{T}} <: AbstractMatrix{T}
+            data::M
+            allow_scalar::Bool
+        end
+        Base.size(m::_NoKAMatrix) = size(m.data)
+        function Base.getindex(m::_NoKAMatrix, i::Int, j::Int)
+            m.allow_scalar || error("scalar indexing forbidden")
+            return m.data[i, j]
+        end
+        function Base.setindex!(m::_NoKAMatrix, v, i::Int, j::Int)
+            m.allow_scalar || error("scalar indexing forbidden")
+            return (m.data[i, j] = v)
+        end
+        p = prepare(; B = (x, t) -> SA[0.0, 0.0, 1.0e-8], species = Electron)
+        xv = [0.0 0.0 0.0 1.0 0.0 0.0]
+        det = TestParticle.PlaneDetector(SA[0.5, 0.0, 0.0], SA[1.0, 0.0, 0.0])
+        bad = _NoKAMatrix(xv, false)
+        host = _NoKAMatrix(copy(xv), true)
+        for fn in (
+            () -> TestParticle.trace_first_crossing!(
+                similar(xv), bad, p, (0.0, 2.0), 0.1, det, Boris()
+            ),
+            () -> TestParticle.trace_boris_subcycled!(
+                similar(xv), bad, p, 0.1, 0.0, 2, Boris()
+            ),
+            () -> TestParticle.trace_boris_collisional!(
+                similar(xv), bad, p, 0.1, 0.0, 2,
+                TestParticle.NoCollision(), Boris(),
+            ),
+        )
+            err = try; fn(); nothing; catch e; e; end
+            @assert err isa ArgumentError
+            msg = sprint(showerror, err)
+            @assert occursin("without KernelAbstractions.jl loaded", msg)
+        end
+        TestParticle.trace_first_crossing!(
+            similar(xv), host, p, (0.0, 2.0), 0.1, det, Boris(); backend = :cpu
+        )
+        TestParticle.trace_boris_subcycled!(
+            similar(xv), host, p, 0.1, 0.0, 2, Boris(); backend = :cpu
+        )
+        TestParticle.trace_boris_collisional!(
+            similar(xv), host, p, 0.1, 0.0, 2, TestParticle.NoCollision(), Boris();
+            backend = :cpu,
+        )
+        err_gpu = try
+            TestParticle.trace_first_crossing!(
+                similar(xv), xv, p, (0.0, 2.0), 0.1, det, Boris(); backend = :gpu
+            )
+            nothing
+        catch e
+            e
+        end
+        @assert err_gpu isa ArgumentError
+        msg_gpu = sprint(showerror, err_gpu)
+        @assert occursin("without KernelAbstractions.jl loaded", msg_gpu)
+        println("NO_KA_SUBPROCESS_OK")
+        """
+        out_subproc = read(
+            `$(Base.julia_cmd()) --startup-file=no -e $sub_code`, String
+        )
+        @test occursin("NO_KA_SUBPROCESS_OK", out_subproc)
     end
 end
 

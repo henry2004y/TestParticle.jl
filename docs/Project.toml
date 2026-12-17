@@ -43,7 +43,7 @@ BorisPushers = {path = "../lib/BorisPushers"}
 TestParticle = {path = ".."}
 
 [compat]
-BorisPushers = "0.3.2"
+BorisPushers = "0.4"
 DiffEqCallbacks = "4"
 DocumenterVitepress = "0.3.8"
 FieldTracer = "0.2.4"

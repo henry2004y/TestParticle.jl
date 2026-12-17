@@ -96,7 +96,7 @@ const TP = TestParticle
             @test !(adapted_gpu.field_function isa TP.ErasedFunction)
             @test adapted_gpu.field_function === B_func
 
-            adapted_cpu = BorisPushers.adapt_field_to_gpu(field, BorisPushers.CPU())
+            adapted_cpu = BorisPushers.adapt_field_to_gpu(field, KernelAbstractions.CPU())
             @test adapted_cpu === field
         end
     end

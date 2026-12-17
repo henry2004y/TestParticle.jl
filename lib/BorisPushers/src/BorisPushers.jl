@@ -19,8 +19,6 @@ using StaticArrays
 using MuladdMacro
 using LinearAlgebra
 using Random: default_rng, Xoshiro
-using KernelAbstractions: @kernel, @index, @Const, synchronize, Backend, CPU
-import KernelAbstractions as KA
 import Adapt
 using ChunkSplitters: index_chunks
 import BorisPushersCore: boris_rotate, update_velocity_boris,
@@ -38,9 +36,106 @@ include("boris_step.jl")
 include("boris_perform_step.jl")
 include("saveat.jl")
 include("boris_solve.jl")
-include("kernels.jl")
+
+struct _HostCPU end
+
+@inline _is_cpu_backend(::_HostCPU) = true
+@inline _is_cpu_backend(b) = false
+
+@inline _normalize_backend(b::Symbol) = b === :cpu ? _HostCPU() : b
+@inline _normalize_backend(::Val{:cpu}) = _HostCPU()
+@inline _normalize_backend(b) = b
+
+@inline _parent_array(a::Array) = a
+@inline _parent_array(a::SizedArray) = _parent_array(a.data)
+@inline function _parent_array(
+        a::Union{
+            SubArray, Base.ReshapedArray, Base.ReinterpretArray,
+            LinearAlgebra.Transpose, LinearAlgebra.Adjoint,
+            Base.PermutedDimsArrays.PermutedDimsArray,
+        }
+    )
+    return _parent_array(parent(a))
+end
+@inline _parent_array(a::AbstractArray) = a
+@inline _is_host_array(a::AbstractArray) =
+    _parent_array(a) isa Union{Array, SArray, MArray}
+
+function _ka_get_backend end
+function _ka_is_on_backend end
+function _solve_device_raw! end
+function _solve_device_serial end
+function _trace_boris_device! end
+function _pin_device_array! end
+function _alloc_device_zeros end
+
+@inline _is_on_backend(::Array, b) = _is_cpu_backend(b)
+@inline function _is_on_backend(a::AbstractArray, b)
+    _is_cpu_backend(b) && return _is_host_array(a)
+    applicable(_ka_is_on_backend, a, b) && return _ka_is_on_backend(a, b)
+    return false
+end
+
+@noinline function _throw_unrecognized_storage(xv_in::AbstractArray)
+    throw(
+        ArgumentError(
+            "Cannot infer execution backend for $(typeof(xv_in)) without " *
+                "KernelAbstractions.jl loaded; load KernelAbstractions.jl for " *
+                "device arrays or pass `backend = :cpu` for custom host matrices."
+        )
+    )
+end
+
+@inline function _resolve_backend(xv_in::AbstractMatrix, backend)
+    backend !== nothing && return _normalize_backend(backend)
+    _is_host_array(xv_in) && return _HostCPU()
+    applicable(_ka_get_backend, xv_in) && return _ka_get_backend(xv_in)
+    return _throw_unrecognized_storage(xv_in)
+end
+
+@noinline function _throw_unsupported_backend(
+        backend, pkg::Module = BorisPushers,
+        ext_name::Symbol = :BorisPushersKernelAbstractionsExt
+    )
+    if Base.get_extension(pkg, ext_name) === nothing
+        throw(
+            ArgumentError(
+                "Backend $(repr(backend)) of type $(typeof(backend)) is not " *
+                    "supported without KernelAbstractions.jl loaded; load " *
+                    "KernelAbstractions.jl for device backends or pass `:cpu` " *
+                    "for host execution."
+            )
+        )
+    end
+    throw(
+        ArgumentError(
+            "Unsupported backend $(repr(backend)) of type $(typeof(backend)); " *
+                "expected a `KernelAbstractions.Backend` or `:cpu`."
+        )
+    )
+end
+
 include("ensemble_kernel.jl")
 include("boris_trace.jl")
+
+"""
+    adapt_field_to_gpu(field, backend)
+
+Adapt interpolation fields or parameters to device memory using Adapt.jl.
+Analytic functions and CPU backends return the input unchanged.
+"""
+adapt_field_to_gpu(field, ::_HostCPU) = field
+adapt_field_to_gpu(field::Function, ::_HostCPU) = field
+_adapt_E_to_gpu(E, backend, B_host, B_gpu) = adapt_field_to_gpu(E, backend)
+
+"""
+    adapt_params(p, backend)
+
+Adapt parameter container `p` for device execution.
+Default implementation adapts the field functions `p.E` and `p.B`.
+"""
+adapt_params(p, ::_HostCPU) = p
+adapt_params(pp::PerParticleParams, ::_HostCPU) = pp
 
 export Boris, AdaptiveBoris
 export Vay, AdaptiveVay, HigueraCary, AdaptiveHigueraCary
