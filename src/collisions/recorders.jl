@@ -61,6 +61,17 @@ Zero-overhead no-op collision recorder (default).
 struct NoRecorder <: AbstractCollisionRecorder end
 
 @inline _record_event!(::NoRecorder, args...) = nothing
+@inline function _record_event!(
+        rec::AbstractCollisionRecorder, t, r::SVector{3}, v_before::SVector{3},
+        v_after::SVector{3}, ΔE, E_sec, kind::ReactionKind,
+        species_idx::Int16, channel_idx::Int16, state_before::Int8, state_after::Int8,
+        ::SVector{3}, ::Real, ::Int16,
+    )
+    return _record_event!(
+        rec, t, r, v_before, v_after, ΔE, E_sec, kind,
+        species_idx, channel_idx, state_before, state_after,
+    )
+end
 _make_local_recorder(r::NoRecorder) = r
 _merge_recorder!(dst::NoRecorder, ::NoRecorder) = dst
 @inline _adapt_recorder_for_backend(r::NoRecorder, ::Any) = r
@@ -315,6 +326,12 @@ Two-way kinetic collision recorder accumulating counter-balancing `MomentSource(
 terms (and optionally emitted `NeutralParticle` ENAs from `ChargeExchangeCollision` events)
 into a `TwoWayCoupling` `Exosphere.GriddedNeutralField`. Requires `Exosphere.jl` to be
 loaded.
+
+In fluid mode (`record_ena = false` or `field.particles === nothing`), charge exchange deposits
+the net neutral-fluid momentum and energy exchange `(m * v_before - m_n * v_n, 0.5 * m * |v_before|^2 - 0.5 * m_n * |v_n|^2)`
+into `field.sources` with `dn = 0`. In kinetic-ENA mode (`record_ena = true` and `field.particles !== nothing`),
+charge exchange removes only the consumed background target's moments `(-1, -m_n * v_n, -0.5 * m_n * |v_n|^2)`
+from `field.sources` while depositing the outgoing ENA into `field.particles` without double-counting.
 """
 struct ExosphereRecorder{F, T <: AbstractFloat} <: AbstractCollisionRecorder
     field::F

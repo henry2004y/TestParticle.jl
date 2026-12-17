@@ -52,9 +52,27 @@ struct _MockNonJLBackend <: KernelAbstractions.Backend end
             @test isbitstype(typeof(cs_mu))
             @test cs_mu(Float32(E_cm_un)) ≈ Float32(g_test) * 1.0f-25 rtol = 1.0f-5
 
-            # Clamp negative outputs to zero
+            # Clamp negative outputs and zero/NaN energy to zero (avoids Inf * 0 == NaN)
             cs_neg = TP.SpeedCrossSection(g -> g - 10.0; μ = 1.0)
             @test cs_neg(2.0) == 0.0
+            @test cs_eq(0.0) == 0.0
+            @test cs_eq(NaN) == 0.0
+
+            # Cold co-moving species with singular inverse-power fit must not produce NaNs
+            bg_c1 = TP.BackgroundNeutral(m_p, 1.0e20, 0.0)
+            bg_c2 = TP.BackgroundNeutral(m_p, 1.0e20, 0.0)
+            natm_cold = TP.NeutralAtmosphere(
+                TP.MCCCollision(bg_c1, TP.ElasticCollision(cs_eq)),
+                TP.MCCCollision(bg_c2, TP.ElasticCollision(TP.ConstantCrossSection(1.0e-18))),
+            )
+            p_cold = prepare(; B = (r, t) -> SA[0.0, 0.0, 0.0], species = Proton)
+            sol_cold = solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 0.0, 0.0, 0.0], (0.0, 1.0), p_cold),
+                Boris();
+                dt = 0.1, collisions = natm_cold, seed = 4,
+            )
+            @test sol_cold.retcode == ReturnCode.Success
+            @test all(isfinite, sol_cold.u[end])
 
             # Validation
             @test_throws ArgumentError TP.SpeedCrossSection(fit_equal, -1.0, m_H)
@@ -155,11 +173,41 @@ struct _MockNonJLBackend <: KernelAbstractions.Backend end
             # Validation errors
             @test_throws ArgumentError TP.SpontaneousTransition(-1.0)
             @test_throws ArgumentError TP.SpontaneousTransition(1.0; ν_max = 0.0)
+            @test_throws ArgumentError TP.SpontaneousTransition(1.0; ν_max = Inf)
+            @test_throws ArgumentError TP.MCCCollision(
+                bg_i, TP.ElasticCollision(TP.ConstantCrossSection(1.0)); ν_max = Inf,
+            )
+            @test_throws ArgumentError TP.NeutralAtmosphere(mcc_i; ν_max = Inf)
             @test_throws ArgumentError TP.PhotoionizationTransition(-0.1)
             @test_throws ArgumentError TP.PhotoionizationTransition(Inf)
             @test_throws ArgumentError TP.PhotoionizationTransition(-1.0, (r, t) -> 1.0)
             @test_throws ArgumentError TP.PhotoionizationTransition(Inf, (r, t) -> 1.0)
             @test_throws ArgumentError TP.PhotoionizationTransition(1.0, (r, t) -> 1.0; ν_max = -1.0)
+
+            # Overflow to Inf in Float32 trace precision must error cleanly instead of hanging
+            p_f32 = prepare(; B = (r, t) -> SA[0.0f0, 0.0f0, 1.0f-7], species = Proton)
+            u0_f32 = SA[0.0f0, 0.0f0, 0.0f0, 1.0f3, 0.0f0, 0.0f0]
+            bg_f32 = TP.BackgroundNeutral(Float32(Proton.m), 1.0f18, 0.0f0)
+            mcc_f32 = TP.MCCCollision(
+                bg_f32, TP.ElasticCollision(TP.ConstantCrossSection(1.0f-19)); ν_max = 1.0e40,
+            )
+            natm_f32 = TP.NeutralAtmosphere(
+                TP.MCCCollision(bg_f32, TP.ElasticCollision(TP.ConstantCrossSection(1.0f-19)));
+                ν_max = 1.0e40,
+            )
+            @test_throws ErrorException solve(
+                TraceProblem(u0_f32, (0.0f0, 1.0f-1), p_f32), Boris();
+                dt = 1.0f-1, collisions = TP.SpontaneousTransition(1.0f0; ν_max = 1.0e40),
+                initial_state = Int8(0), seed = 1,
+            )
+            @test_throws ErrorException solve(
+                TraceProblem(u0_f32, (0.0f0, 1.0f-1), p_f32), Boris();
+                dt = 1.0f-1, collisions = mcc_f32, seed = 1,
+            )
+            @test_throws ErrorException solve(
+                TraceProblem(u0_f32, (0.0f0, 1.0f-1), p_f32), Boris();
+                dt = 1.0f-1, collisions = natm_f32, seed = 1,
+            )
 
             # Adapt.adapt_structure, ν_max thinning / ν == 0 / ν > ν_max, & BorisPushersExt CPU helpers
             pt_const = TP.PhotoionizationTransition(2.0)
@@ -762,7 +810,7 @@ struct _MockNonJLBackend <: KernelAbstractions.Backend end
             )
             @test all(==(0.0), res_2d.xv[:, 3])
 
-            # Straddling-cell fallback when uniform box draws miss r >= rcut (r_c == 0 & r_c > 0)
+            # Straddling-cell sampling always stays inside both the cell box and r >= rcut
             pop_str = Exo.NeutralPopulation(
                 sp_h,
                 Exo.ExponentialProfile(n0_uni, 0.5, 0.2);
@@ -771,14 +819,67 @@ struct _MockNonJLBackend <: KernelAbstractions.Backend end
             exo_str = Exo.ExosphereModel(pop_str; planet_radius = 0.5)
             grid_cent = Exo.CartesianNeutralGrid((0.0, 0.0, 0.0), (2.0, 2.0, 2.0), (1, 1, 1))
             res_str0 = TP.sample_photoions(
-                Xoshiro(17), exo_str, grid_cent, ν_uni, 64; rcut = 1.6,
+                Xoshiro(17), exo_str, grid_cent, ν_uni, 64; rcut = 1.2,
             )
-            @test all(i -> norm(res_str0.xv[i, 1:3]) >= 1.6, 1:64)
+            @test all(
+                i -> norm(res_str0.xv[i, 1:3]) >= 1.2 && all(abs.(res_str0.xv[i, 1:3]) .<= 1.0),
+                1:64,
+            )
             grid_off = Exo.CartesianNeutralGrid((0.05, 0.0, 0.0), (2.0, 2.0, 2.0), (1, 1, 1))
             res_stroff = TP.sample_photoions(
-                Xoshiro(18), exo_str, grid_off, ν_uni, 64; rcut = 1.65,
+                Xoshiro(18), exo_str, grid_off, ν_uni, 64; rcut = 1.25,
             )
-            @test all(i -> norm(res_stroff.xv[i, 1:3]) >= 1.65, 1:64)
+            @test all(
+                i -> norm(res_stroff.xv[i, 1:3]) >= 1.25 &&
+                    0.05 - 1.0 <= res_stroff.xv[i, 1] <= 0.05 + 1.0 &&
+                    abs(res_stroff.xv[i, 2]) <= 1.0 &&
+                    abs(res_stroff.xv[i, 3]) <= 1.0,
+                1:64,
+            )
+
+            # Translated model (world coordinates vs radial cutoff + mixed Float64/Float32 precision)
+            pop_tr = Exo.NeutralPopulation(
+                sp_h,
+                Exo.ExponentialProfile(n0_uni, 1.0, 0.5; center = (10.0, 0.0, 0.0));
+                temperature = Exo.ConstantTemperature(400.0),
+            )
+            exo_tr = Exo.ExosphereModel(pop_tr; planet_radius = 1.0, center = (10.0, 0.0, 0.0))
+            res_tr = TP.sample_photoions(
+                Xoshiro(19), exo_tr, (11.0, -1.0, -1.0), (13.0, 1.0, 1.0),
+                (2, 2, 2), ν_uni, 256; FT = Float32,
+            )
+            @test eltype(res_tr.xv) === Float32
+            @test res_tr.total_rate > 0.0f0
+            @test all(
+                i -> 11.0f0 <= res_tr.xv[i, 1] <= 13.0f0 &&
+                    -1.0f0 <= res_tr.xv[i, 2] <= 1.0f0 &&
+                    -1.0f0 <= res_tr.xv[i, 3] <= 1.0f0 &&
+                    norm(res_tr.xv[i, 1:3] - SA[10.0f0, 0.0f0, 0.0f0]) >= 1.0f0,
+                1:256,
+            )
+
+            # Single-cell rate-proportional sampling along steep exponential profile (not uniform)
+            H_steep = 0.3
+            exo_steep = Exo.ExosphereModel(
+                Exo.NeutralPopulation(
+                    sp_h,
+                    Exo.ExponentialProfile(n0_uni, 1.0, H_steep);
+                    temperature = Exo.ConstantTemperature(10.0),
+                );
+                planet_radius = 0.5,
+            )
+            res_steep = TP.sample_photoions(
+                Xoshiro(20), exo_steep, (1.0, -0.05, -0.05), (3.0, 0.05, 0.05),
+                (1, 1, 1), ν_uni, 2000,
+            )
+            x_mean_analytic = (1.0 + H_steep) - 2.0 * exp(-2.0 / H_steep) / (1.0 - exp(-2.0 / H_steep))
+            @test isapprox(mean(res_steep.xv[:, 1]), x_mean_analytic; atol = 0.05)
+
+            ext_exo = Base.get_extension(TP, :TestParticleExosphereExt)
+            @test_throws ArgumentError ext_exo._sample_in_leaf(
+                Xoshiro(1), exo_str, SA[0.0, 0.0, 0.0], SA[2.0, 2.0, 2.0],
+                1.0, 1, nothing, ν_uni, SA[0.0, 0.0, 0.0], 1.2; max_tries = 0,
+            )
 
             p_tr = prepare(;
                 E = (r, t) -> SA[0.0, 1.0e-3, 0.0],
@@ -893,13 +994,14 @@ struct _MockNonJLBackend <: KernelAbstractions.Backend end
             @test sum(Exo.neutral_sources(field_el2).dmom) ≈ sum(sbuf_el.dmom) rtol = 1.0e-12
             @test sum(Exo.neutral_sources(field_el2).dE) ≈ sum(sbuf_el.dE) rtol = 1.0e-12
 
-            # 2. ChargeExchangeCollision conservation + NeutralParticleBuffer ENA recording
+            # 2. ChargeExchangeCollision conservation + NeutralParticleBuffer ENA recording (no double counting)
             field_cx = Exo.GriddedNeutralField(
                 grid_c, 1; masses = (Proton.m,), two_way = true, particle_capacity = 64,
             )
             fill!(field_cx.n, 1.0e20)
             fill!(field_cx.T, 0.0)
-            fill!(field_cx.u, SA[1.0e2, 0.0, 0.0])
+            u_cx_bg = SA[1.0e2, 0.0, 0.0]
+            fill!(field_cx.u, u_cx_bg)
             mcc_cx = TP.MCCCollision(
                 TP.ExosphereBackground(field_cx; species = 1),
                 TP.ChargeExchangeCollision(TP.ConstantCrossSection(1.0e-14)),
@@ -917,11 +1019,69 @@ struct _MockNonJLBackend <: KernelAbstractions.Backend end
             @test enas[1].weight == 3.0
             @test enas[1].species == Int32(1)
             sbuf_cx = Exo.neutral_sources(field_cx)
-            @test sum(sbuf_cx.dn) == 0.0
+            # Kinetic-ENA mode removes only the consumed target neutral from field.sources
+            @test sum(sbuf_cx.dn) == -3.0
+            @test sum(sbuf_cx.dn) + sum(p -> p.weight, enas) == 0.0
+            @test sum(sbuf_cx.dmom) ≈ -(3.0 * Proton.m) * u_cx_bg atol = 1.0e-22
+            @test sum(sbuf_cx.dE) ≈ -0.5 * 3.0 * Proton.m * sum(abs2, u_cx_bg) atol = 1.0e-18
             Δp_cx = 3.0 * Proton.m * (sol_cx.u[end][4:6] - u_cx0[4:6])
             ΔE_cx = 0.5 * 3.0 * Proton.m * (sum(abs2, sol_cx.u[end][4:6]) - sum(abs2, u_cx0[4:6]))
-            @test sum(sbuf_cx.dmom) + Δp_cx ≈ SA[0.0, 0.0, 0.0] atol = 1.0e-22
-            @test sum(sbuf_cx.dE) + ΔE_cx ≈ 0.0 atol = 1.0e-18
+            p_ena = sum(p -> p.weight * p.mass * p.vel, enas)
+            E_ena = sum(p -> 0.5 * p.weight * p.mass * sum(abs2, p.vel), enas)
+            @test sum(sbuf_cx.dmom) + p_ena + Δp_cx ≈ SA[0.0, 0.0, 0.0] atol = 1.0e-22
+            @test sum(sbuf_cx.dE) + E_ena + ΔE_cx ≈ 0.0 atol = 1.0e-18
+
+            # Fluid-mode CX (record_ena = false) conserves total ion + fluid-neutral moments
+            field_cx_fl = Exo.GriddedNeutralField(
+                grid_c, 1; masses = (Proton.m,), two_way = true,
+            )
+            fill!(field_cx_fl.n, 1.0e20)
+            fill!(field_cx_fl.T, 0.0)
+            fill!(field_cx_fl.u, u_cx_bg)
+            mcc_cx_fl = TP.MCCCollision(
+                TP.ExosphereBackground(field_cx_fl; species = 1),
+                TP.ChargeExchangeCollision(TP.ConstantCrossSection(1.0e-14)),
+            )
+            rec_cx_fl = TP.ExosphereRecorder(
+                field_cx_fl; species = Proton, weight = 3.0, record_ena = false,
+            )
+            sol_cx_fl = solve(
+                TraceProblem(u_cx0, (0.0, 1.0e-4), p_nob), Boris();
+                dt = 1.0e-4, collisions = mcc_cx_fl, seed = 9, recorder = rec_cx_fl,
+            )
+            sbuf_cx_fl = Exo.neutral_sources(field_cx_fl)
+            @test sum(sbuf_cx_fl.dn) == 0.0
+            Δp_fl = 3.0 * Proton.m * (sol_cx_fl.u[end][4:6] - u_cx0[4:6])
+            ΔE_fl = 0.5 * 3.0 * Proton.m * (sum(abs2, sol_cx_fl.u[end][4:6]) - sum(abs2, u_cx0[4:6]))
+            @test sum(sbuf_cx_fl.dmom) + Δp_fl ≈ SA[0.0, 0.0, 0.0] atol = 1.0e-22
+            @test sum(sbuf_cx_fl.dE) + ΔE_fl ≈ 0.0 atol = 1.0e-18
+
+            # Component index routing: component 2 via standalone MCCCollision & NeutralAtmosphere(2 => ...)
+            m_sp2 = 16.0 * Proton.m
+            u_sp2 = SA[-400.0, 250.0, 100.0]
+            ch_sp2 = TP.ChargeExchangeCollision(TP.ConstantCrossSection(1.0e-14))
+            for use_natm in (false, true)
+                field_2c = Exo.GriddedNeutralField(
+                    grid_c, 2; masses = (Proton.m, m_sp2), two_way = true, particle_capacity = 32,
+                )
+                fill!(@view(field_2c.n[:, :, :, 2]), 1.0e20)
+                fill!(field_2c.T, 0.0)
+                fill!(@view(field_2c.u[:, :, :, 2]), u_sp2)
+                rec_2c = TP.ExosphereRecorder(field_2c; species = Proton, weight = 2.0)
+                mod_2c = use_natm ? TP.NeutralAtmosphere(field_2c, 2 => ch_sp2) :
+                    TP.MCCCollision(TP.ExosphereBackground(field_2c; species = 2), ch_sp2)
+                solve(
+                    TraceProblem(u_cx0, (0.0, 1.0e-4), p_nob), Boris();
+                    dt = 1.0e-4, collisions = mod_2c, seed = 9, recorder = rec_2c,
+                )
+                sbuf_2c = Exo.neutral_sources(field_2c)
+                @test all(iszero, @view(sbuf_2c.dn[:, :, :, 1]))
+                @test sum(@view(sbuf_2c.dn[:, :, :, 2])) == -2.0
+                @test sum(@view(sbuf_2c.dmom[:, :, :, 2])) ≈ -(2.0 * m_sp2) * u_sp2 atol = 1.0e-22
+                enas_2c = Exo.active_particles(Exo.neutral_particles(field_2c))
+                @test length(enas_2c) == 1
+                @test enas_2c[1].species == Int32(2)
+            end
 
             # Batch CX + local recorder clone & merge for NeutralParticleBuffer
             xv_cx_in = zeros(Float64, 64, 6)
@@ -1002,6 +1162,55 @@ struct _MockNonJLBackend <: KernelAbstractions.Backend end
                 @test sum(Exo.neutral_sources(field_dep).dn) ≈ -1.5 * n_ev rtol = 1.0e-12
             end
 
+            # Already-charged transition (+1 -> +2) must NOT subtract from neutral background
+            empty!(rec_dep)
+            solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 2.0e5, 0.0, 0.0], (0.0, 1.0e-5), p_nob),
+                Boris();
+                dt = 1.0e-5,
+                collisions = TP.PhotoionizationTransition(1.0e6; new_state = Int8(2)),
+                initial_state = Int8(1),
+                seed = 15,
+                recorder = rec_dep,
+            )
+            @test sum(Exo.neutral_sources(field_dep).dn) == 0.0
+            @test sum(Exo.neutral_sources(field_dep).dmom) == SA[0.0, 0.0, 0.0]
+            @test sum(Exo.neutral_sources(field_dep).dE) == 0.0
+
+            # Capture against a moving target neutral removes the target's exact moments
+            m_cap_n = 4.0 * Proton.m
+            u_cap_n = SA[500.0, -300.0, 200.0]
+            field_cap = Exo.GriddedNeutralField(
+                grid_c, 1; masses = (m_cap_n,), two_way = true,
+            )
+            fill!(field_cap.n, 1.0e20)
+            fill!(field_cap.T, 0.0)
+            fill!(field_cap.u, u_cap_n)
+            mcc_cap = TP.MCCCollision(
+                TP.ExosphereBackground(field_cap; species = 1),
+                TP.ElectronCaptureCollision(TP.ConstantCrossSection(1.0e-14), 0.0),
+            )
+            rec_cap = TP.ExosphereRecorder(field_cap; species = Proton, weight = 2.0)
+            ev_cap = TP.CollisionEventRecorder(Float64)
+            solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 2.0e5, 0.0, 0.0], (0.0, 1.0e-5), p_nob),
+                Boris();
+                dt = 1.0e-5, collisions = mcc_cap, initial_state = Int8(1), seed = 15,
+                recorder = rec_cap,
+            )
+            solve(
+                TraceProblem(SA[0.0, 0.0, 0.0, 2.0e5, 0.0, 0.0], (0.0, 1.0e-5), p_nob),
+                Boris();
+                dt = 1.0e-5, collisions = mcc_cap, initial_state = Int8(1), seed = 15,
+                recorder = ev_cap,
+            )
+            n_cap = length(ev_cap.events)
+            @test n_cap == 1
+            sbuf_cap = Exo.neutral_sources(field_cap)
+            @test sum(sbuf_cap.dn) ≈ -2.0 * n_cap rtol = 1.0e-12
+            @test sum(sbuf_cap.dmom) ≈ -(2.0 * n_cap * m_cap_n) * u_cap_n atol = 1.0e-22
+            @test sum(sbuf_cap.dE) ≈ -0.5 * 2.0 * n_cap * m_cap_n * sum(abs2, u_cap_n) atol = 1.0e-18
+
             # 4. SphericalNeutralGrid deposition
             grid_sph = Exo.SphericalNeutralGrid(
                 collect(range(1.0, 5.0; length = 9)); ntheta = 4, nphi = 8,
@@ -1080,6 +1289,29 @@ struct _MockNonJLBackend <: KernelAbstractions.Backend end
                 recorder = rec_cx, backend = JLBackend(),
             )
             @test_throws ArgumentError TP._adapt_recorder_for_backend(rec_el, _MockNonJLBackend())
+
+            # SoA source buffer bulk sync without scalar indexing (forward compatibility)
+            host_soa = (
+                dn = zeros(Float64, 4),
+                dmom_x = zeros(Float64, 4),
+                dmom_y = zeros(Float64, 4),
+                dmom_z = zeros(Float64, 4),
+                dE = zeros(Float64, 4),
+            )
+            dev_soa = (
+                dn = JLArray([1.0, 2.0, 3.0, 4.0]),
+                dmom_x = JLArray([0.1, 0.2, 0.3, 0.4]),
+                dmom_y = JLArray([-0.1, -0.2, -0.3, -0.4]),
+                dmom_z = JLArray([0.5, 0.6, 0.7, 0.8]),
+                dE = JLArray([10.0, 20.0, 30.0, 40.0]),
+            )
+            ext_exo = Base.get_extension(TP, :TestParticleExosphereExt)
+            ext_exo._sync_source_buffers!(host_soa, dev_soa)
+            @test host_soa.dn == [1.0, 2.0, 3.0, 4.0]
+            @test host_soa.dmom_x == [0.1, 0.2, 0.3, 0.4]
+            @test host_soa.dmom_y == [-0.1, -0.2, -0.3, -0.4]
+            @test host_soa.dmom_z == [0.5, 0.6, 0.7, 0.8]
+            @test host_soa.dE == [10.0, 20.0, 30.0, 40.0]
         end
     end
 end

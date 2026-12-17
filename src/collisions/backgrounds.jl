@@ -192,6 +192,8 @@ end
     return loc.T > zero(T) ? sqrt(T(3) * (T(bg.kB) / m_n) * loc.T) : zero(T)
 end
 
+@inline _neutral_component_index(::AbstractNeutralBackground) = Int16(0)
+
 """
     ExosphereBackground(model::Exosphere.AbstractNeutralModel; species = 1, kB = KB_SI)
     ExosphereBackground(model::Exosphere.AbstractNeutralModel, scale::Exosphere.UnitScale; species = 1)
@@ -231,6 +233,8 @@ function Adapt.adapt_structure(to, bg::ExosphereBackground{M, S}) where {M, S}
     return ExosphereBackground{typeof(m_dev), S, typeof(bg.kB)}(m_dev, bg.kB)
 end
 
+@inline _neutral_component_index(::ExosphereBackground{M, S}) where {M, S} = Int16(S)
+
 """
     sample_photoions([rng], model::Exosphere.AbstractNeutralModel, grid::Exosphere.CartesianNeutralGrid,
                      ν_photo, nparticles; species = 1, dt = nothing, rcut = nothing, t = nothing,
@@ -240,7 +244,7 @@ end
     sample_photoions([rng], model, grid_or_bounds, scale::Exosphere.UnitScale, ν_photo, nparticles; ...)
 
 Sample `nparticles` weighted initial pickup-ion / photoion 6D states `xv::Matrix{FT}` (`(nparticles, 6)`)
-using adaptive box quadrature (`Exosphere.integrate_exosphere_box!`) and `Exosphere.local_vdf`.
+using adaptive box quadrature and `Exosphere.local_vdf`.
 Returns `(; xv, weights, total_rate)` where `weights` is `total_rate / nparticles` (or
 `total_rate * dt / nparticles` when `dt` is supplied). Requires `Exosphere.jl` to be loaded.
 """

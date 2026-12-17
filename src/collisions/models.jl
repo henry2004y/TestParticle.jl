@@ -481,7 +481,7 @@ end
 
 @inline function (cs::SpeedCrossSection{F, T})(E_cm::Real) where {F, T}
     E_T = T(E_cm)
-    E_T < zero(T) && return zero(T)
+    E_T > zero(T) || return zero(T)
     g = sqrt(T(2) * E_T * cs.inv_mu)
     return max(zero(T), T(cs.sigma_v(g)))
 end
@@ -835,6 +835,7 @@ end
         ch, v::SVector{3, T}, v_n::SVector{3, T},
         w::SVector{3, T}, g::T, E_cm::T, m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8,
         r, t, species_idx::Int16, channel_idx::Int16, recorder::AbstractCollisionRecorder,
+        bg_species_idx::Int16,
     ) where {T}
     v_new, rng_next, state_next, E_sec = _scatter_channel(
         ch, v, v_n, w, g, E_cm, m, m_n, μ, rng, state
@@ -843,7 +844,8 @@ end
         ΔE = T(0.5) * m * (sum(abs2, v) - sum(abs2, v_new))
         _record_event!(
             recorder, t, SVector{3, T}(r[1], r[2], r[3]), v, v_new, ΔE, E_sec,
-            _reaction_kind(ch), species_idx, channel_idx, state, state_next
+            _reaction_kind(ch), species_idx, channel_idx, state, state_next,
+            v_n, m_n, bg_species_idx,
         )
     end
     return v_new, rng_next, state_next
@@ -880,7 +882,8 @@ function MCCCollision(
     ν_max_val = if ν_max === nothing
         nothing
     else
-        ν_max > 0 || throw(ArgumentError("Null-collision bound `ν_max` must be positive."))
+        (isfinite(ν_max) && ν_max > 0) ||
+            throw(ArgumentError("Null-collision bound `ν_max` must be positive and finite."))
         float(ν_max)
     end
     return MCCCollision{typeof(bg), typeof(channels), typeof(ν_max_val)}(
@@ -923,10 +926,11 @@ end
         n_n::T, w::SVector{3, T}, g::T, E_cm::T, v::SVector{3, T}, v_n::SVector{3, T},
         m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8,
         r, t, species_idx::Int16, channel_idx::Int16, recorder::AbstractCollisionRecorder,
+        bg_species_idx::Int16,
     ) where {C, T}
     return _dispatch_channel_scatter(
         channels[1], v, v_n, w, g, E_cm, m, m_n, μ, rng, state,
-        r, t, species_idx, channel_idx, recorder
+        r, t, species_idx, channel_idx, recorder, bg_species_idx,
     )
 end
 
@@ -935,18 +939,19 @@ end
         n_n::T, w::SVector{3, T}, g::T, E_cm::T, v::SVector{3, T}, v_n::SVector{3, T},
         m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8,
         r, t, species_idx::Int16, channel_idx::Int16, recorder::AbstractCollisionRecorder,
+        bg_species_idx::Int16,
     ) where {C1, C2, T}
     ν1 = n_n * _channel_sigma(channels[1], E_cm) * g
     acc_next = acc + ν1
     if r_target <= acc_next
         return _dispatch_channel_scatter(
             channels[1], v, v_n, w, g, E_cm, m, m_n, μ, rng, state,
-            r, t, species_idx, channel_idx, recorder
+            r, t, species_idx, channel_idx, recorder, bg_species_idx,
         )
     end
     return _mcc_select_and_scatter(
         Base.tail(channels), r_target, acc_next, n_n, w, g, E_cm, v, v_n, m, m_n, μ, rng,
-        state, r, t, species_idx, channel_idx + Int16(1), recorder
+        state, r, t, species_idx, channel_idx + Int16(1), recorder, bg_species_idx,
     )
 end
 
@@ -959,6 +964,7 @@ end
     m = _particle_mass(p, T)
     m_n = _neutral_mass(bg, T)
     μ = _reduced_mass(m, m_n)
+    bg_idx = _neutral_component_index(bg)
 
     if mcc.ν_max === nothing
         loc = _neutral_local_state(bg, r, t)
@@ -978,11 +984,14 @@ end
         r_target = (u / P_coll) * ν_tot
         v_new, rng, state_next = _mcc_select_and_scatter(
             mcc.channels, r_target, zero(T), n_n, w, g, E_cm, v, v_n, m, m_n, μ, rng,
-            state, r, t, Int16(1), Int16(1), recorder
+            state, r, t, Int16(1), Int16(1), recorder, bg_idx,
         )
         return v_new, rng, Int32(1), state_next, zero(T)
     else
         ν_max = T(mcc.ν_max)
+        (isfinite(ν_max) && ν_max > zero(T)) || error(
+            "MCCCollision null-collision bound ν_max must be positive and finite in trace precision."
+        )
         u1, rng = _rand_open(T, rng)
         τ = -log(u1) / ν_max
         τ < dt_T || return v, rng, Int32(0), state, zero(T)
@@ -1010,7 +1019,7 @@ end
                 v_cur, rng, state_cur = _mcc_select_and_scatter(
                     mcc.channels, r_target, zero(T), n_n, w, g, E_cm,
                     v_cur, v_n, m, m_n, μ, rng, state_cur,
-                    r, t, Int16(1), Int16(1), recorder
+                    r, t, Int16(1), Int16(1), recorder, bg_idx,
                 )
                 n_coll += Int32(1)
                 if BreakOnChange && state_cur != state
@@ -1058,7 +1067,8 @@ function NeutralAtmosphere(
     ν_max_val = if ν_max === nothing
         nothing
     else
-        ν_max > 0 || throw(ArgumentError("Null-collision bound `ν_max` must be positive."))
+        (isfinite(ν_max) && ν_max > 0) ||
+            throw(ArgumentError("Null-collision bound `ν_max` must be positive and finite."))
         float(ν_max)
     end
     return NeutralAtmosphere{typeof(species), typeof(ν_max_val)}(species, ν_max_val)
@@ -1110,7 +1120,8 @@ end
     s = sampled[1]
     return _mcc_select_and_scatter(
         species[1].channels, r_target, acc, s.n_n, s.w, s.g, s.E_cm,
-        v, s.v_n, m, s.m_n, s.μ, rng, state, r, t, species_idx, Int16(1), recorder
+        v, s.v_n, m, s.m_n, s.μ, rng, state, r, t, species_idx, Int16(1), recorder,
+        _neutral_component_index(species[1].background),
     )
 end
 
@@ -1124,7 +1135,8 @@ end
     if r_target <= acc_next
         return _mcc_select_and_scatter(
             species[1].channels, r_target, acc, s.n_n, s.w, s.g, s.E_cm,
-            v, s.v_n, m, s.m_n, s.μ, rng, state, r, t, species_idx, Int16(1), recorder
+            v, s.v_n, m, s.m_n, s.μ, rng, state, r, t, species_idx, Int16(1), recorder,
+            _neutral_component_index(species[1].background),
         )
     end
     return _atmo_select_and_scatter(
@@ -1156,6 +1168,9 @@ end
         return v_new, rng_out, Int32(1), state_next, zero(T)
     else
         ν_max = T(natm.ν_max)
+        (isfinite(ν_max) && ν_max > zero(T)) || error(
+            "NeutralAtmosphere null-collision bound ν_max must be positive and finite in trace precision."
+        )
         u1, rng = _rand_open(T, rng)
         τ = -log(u1) / ν_max
         τ < dt_T || return v, rng, Int32(0), state, zero(T)
@@ -1453,7 +1468,8 @@ function SpontaneousTransition(
     ν_max_val = if ν_max === nothing
         nothing
     else
-        ν_max > 0 || throw(ArgumentError("Null-collision bound `ν_max` must be positive."))
+        (isfinite(ν_max) && ν_max > 0) ||
+            throw(ArgumentError("Null-collision bound `ν_max` must be positive and finite."))
         float(ν_max)
     end
     return SpontaneousTransition{typeof(rate_f), typeof(ν_max_val)}(
@@ -1488,6 +1504,9 @@ end
         return v, rng_next, Int32(1), st.new_state, zero(T)
     else
         ν_max = T(st.ν_max)
+        (isfinite(ν_max) && ν_max > zero(T)) || error(
+            "SpontaneousTransition null-collision bound ν_max must be positive and finite in trace precision."
+        )
         u1, rng = _rand_open(T, rng)
         τ = -log(u1) / ν_max
         τ < dt_T || return v, rng, Int32(0), state, zero(T)
