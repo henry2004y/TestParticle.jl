@@ -29,6 +29,7 @@ import TestParticle: TraceProblem, FullOrbit, RelativisticOrbit, AdaptiveHybrid,
     RadialDepositionHistogram, ReactionKind,
     REACTION_IONIZATION, REACTION_EXCITATION, REACTION_CAPTURE, REACTION_STRIPPING,
     radial_bin, _make_local_recorder, _merge_recorder!, _record_event!,
+    _adapt_recorder_for_backend, _sync_recorder_from_backend!,
     OpticalDepthBoris, _estimate_collision_rate, index_chunks,
     _make_particle_rng, _apply_collision, _apply_collision_state,
     _has_charge_states, _rng_seed
@@ -1906,21 +1907,19 @@ Adapt.adapt_structure(to, rec::_AtomicRadialDepositionRecorder) =
     return nothing
 end
 
-@inline _adapt_recorder_for_backend(r::NoRecorder, ::Backend) = r
-@inline function _adapt_recorder_for_backend(
+@inline function TestParticle._adapt_recorder_for_backend(
         h::RadialDepositionHistogram, backend::Backend
     )
     h_dev = _is_on_backend(h.counts, backend) ? h : Adapt.adapt(backend, h)
     return _supports_ka_atomic(backend) ? _AtomicRadialDepositionRecorder(h_dev) : h_dev
 end
 
-@inline _sync_recorder_from_backend!(::AbstractCollisionRecorder, ::Any) = nothing
-function _sync_recorder_from_backend!(
+function TestParticle._sync_recorder_from_backend!(
         host_h::RadialDepositionHistogram, dev_rec::_AtomicRadialDepositionRecorder
     )
     return _sync_recorder_from_backend!(host_h, dev_rec.hist)
 end
-function _sync_recorder_from_backend!(
+function TestParticle._sync_recorder_from_backend!(
         host_h::RadialDepositionHistogram, dev_h::RadialDepositionHistogram
     )
     host_h === dev_h && return nothing

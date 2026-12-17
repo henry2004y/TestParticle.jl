@@ -230,3 +230,24 @@ function Adapt.adapt_structure(to, bg::ExosphereBackground{M, S}) where {M, S}
     m_dev = Adapt.adapt(to, bg.model)
     return ExosphereBackground{typeof(m_dev), S, typeof(bg.kB)}(m_dev, bg.kB)
 end
+
+"""
+    sample_photoions([rng], model::Exosphere.AbstractNeutralModel, grid::Exosphere.CartesianNeutralGrid,
+                     ν_photo, nparticles; species = 1, dt = nothing, rcut = nothing, t = nothing,
+                     kB = KB_SI, FT = Float64) -> (; xv, weights, total_rate)
+    sample_photoions([rng], model, lo, hi, dims, ν_photo, nparticles; ...)
+    sample_photoions([rng], field::Exosphere.GriddedNeutralField, ν_photo, nparticles; ...)
+    sample_photoions([rng], model, grid_or_bounds, scale::Exosphere.UnitScale, ν_photo, nparticles; ...)
+
+Sample `nparticles` weighted initial pickup-ion / photoion 6D states `xv::Matrix{FT}` (`(nparticles, 6)`)
+using adaptive box quadrature (`Exosphere.integrate_exosphere_box!`) and `Exosphere.local_vdf`.
+Returns `(; xv, weights, total_rate)` where `weights` is `total_rate / nparticles` (or
+`total_rate * dt / nparticles` when `dt` is supplied). Requires `Exosphere.jl` to be loaded.
+"""
+function sample_photoions(args...; kwargs...)
+    throw(
+        ArgumentError(
+            "sample_photoions requires Exosphere.jl. Run `using Exosphere` first."
+        )
+    )
+end

@@ -63,6 +63,8 @@ struct NoRecorder <: AbstractCollisionRecorder end
 @inline _record_event!(::NoRecorder, args...) = nothing
 _make_local_recorder(r::NoRecorder) = r
 _merge_recorder!(dst::NoRecorder, ::NoRecorder) = dst
+@inline _adapt_recorder_for_backend(r::NoRecorder, ::Any) = r
+@inline _sync_recorder_from_backend!(::AbstractCollisionRecorder, ::Any) = nothing
 
 """
     CollisionEventRecorder(T = Float64; max_events = typemax(Int))
@@ -303,4 +305,51 @@ function _merge_recorder!(
     dst.capture_counts .+= src.capture_counts
     dst.stripping_counts .+= src.stripping_counts
     return dst
+end
+
+"""
+    ExosphereRecorder(field::Exosphere.GriddedNeutralField; species = Proton, mass = nothing,
+                      weight = 1.0, default_species = 1, record_ena = true)
+
+Two-way kinetic collision recorder accumulating counter-balancing `MomentSource(dn, dmom, dE)`
+terms (and optionally emitted `NeutralParticle` ENAs from `ChargeExchangeCollision` events)
+into a `TwoWayCoupling` `Exosphere.GriddedNeutralField`. Requires `Exosphere.jl` to be
+loaded.
+"""
+struct ExosphereRecorder{F, T <: AbstractFloat} <: AbstractCollisionRecorder
+    field::F
+    mass::T
+    weight::T
+    default_species::Int32
+    record_ena::Bool
+    function ExosphereRecorder{F, T}(
+            field::F, mass::T, weight::T, default_species::Int32, record_ena::Bool
+        ) where {F, T <: AbstractFloat}
+        (isfinite(mass) && mass > zero(mass)) ||
+            throw(ArgumentError("Projectile `mass` must be positive and finite; got $mass."))
+        (isfinite(weight) && weight > zero(weight)) || throw(
+            ArgumentError("Macroparticle `weight` must be positive and finite; got $weight.")
+        )
+        default_species >= Int32(1) || throw(
+            ArgumentError(
+                "ExosphereRecorder `default_species` must be >= 1; got $default_species."
+            )
+        )
+        return new{F, T}(field, mass, weight, default_species, record_ena)
+    end
+end
+
+function ExosphereRecorder(args...; kwargs...)
+    throw(
+        ArgumentError(
+            "ExosphereRecorder requires Exosphere.jl. Run `using Exosphere` first."
+        )
+    )
+end
+
+function Adapt.adapt_structure(to, rec::ExosphereRecorder)
+    f_dev = Adapt.adapt(to, rec.field)
+    return ExosphereRecorder{typeof(f_dev), typeof(rec.mass)}(
+        f_dev, rec.mass, rec.weight, rec.default_species, rec.record_ena
+    )
 end

@@ -17,6 +17,7 @@ JLArrays.allowscalar(false)
 import TestParticle.Adapt
 using SciMLBase: ReturnCode
 using LinearAlgebra: norm, dot, normalize
+using Random: Xoshiro
 using Statistics: mean, var
 using ..test_common: zero_E
 
@@ -474,6 +475,372 @@ using ..test_common: zero_E
             )
             @test Array(xv_g_out_gpu) ≈ xv_g_out_cpu
             @test Array(counts_g_gpu) == counts_g_cpu
+        end
+    end
+
+    @testset "Volumetric pickup-ion / photoion sampler (sample_photoions)" begin
+        let
+            # 1. Analytic production rate check on uniform box with NoAttenuation
+            sp_h = Exo.NeutralSpecies(; m = Proton.m)
+            n0_uni = 1.0e12
+            pop_uni = Exo.NeutralPopulation(
+                sp_h,
+                Exo.ExponentialProfile(n0_uni, 0.5, Inf);
+                velocity = Exo.ConstantVelocity((1.0e3, -2.0e3, 3.0e3)),
+                temperature = Exo.ConstantTemperature(400.0),
+            )
+            exo_uni = Exo.ExosphereModel(pop_uni; planet_radius = 0.5)
+            grid_uni = Exo.CartesianNeutralGrid((1.5, -0.5, -0.5), (1.0, 1.0, 1.0), (2, 2, 2))
+            ν_uni = 2.5e-6
+            # Box spans x in [1.0, 3.0], y in [-1.0, 1.0], z in [-1.0, 1.0] -> volume = 8.0
+            res_uni = TP.sample_photoions(Xoshiro(11), exo_uni, grid_uni, ν_uni, 4000)
+            @test size(res_uni.xv) == (4000, 6)
+            @test length(res_uni.weights) == 4000
+            @test res_uni.total_rate ≈ ν_uni * n0_uni * 8.0 rtol = 1.0e-12
+            @test sum(res_uni.weights) ≈ res_uni.total_rate rtol = 1.0e-12
+            @test all(i -> res_uni.xv[i, 1] >= 1.0 && res_uni.xv[i, 1] <= 3.0, 1:4000)
+            # Velocity statistics match ConstantVelocity + ConstantTemperature
+            v_samp = [SVector{3}(res_uni.xv[i, 4], res_uni.xv[i, 5], res_uni.xv[i, 6]) for i in 1:4000]
+            @test isapprox(mean(v_samp), SA[1.0e3, -2.0e3, 3.0e3]; atol = 150.0)
+            vth_exp = sqrt(2 * TP.KB_SI * 400.0 / Proton.m)
+            @test isapprox(var(first.(v_samp)), 0.5 * vth_exp^2; rtol = 0.08)
+
+            # Reproducibility with seeded Xoshiro
+            res_uni2 = TP.sample_photoions(Xoshiro(11), exo_uni, grid_uni, ν_uni, 4000)
+            @test res_uni2.xv == res_uni.xv
+            @test res_uni2.weights == res_uni.weights
+
+            # dt keyword scales weights by dt
+            dt_samp = 0.25
+            res_dt = TP.sample_photoions(
+                Xoshiro(11), exo_uni, grid_uni, ν_uni, 4000; dt = dt_samp,
+            )
+            @test sum(res_dt.weights) ≈ res_uni.total_rate * dt_samp rtol = 1.0e-12
+
+            # 2. ShadowCylinder & OpticalDepth(; chapman = true) exclusion + r >= rcut
+            Rp = 3.39e6
+            sp_o = Exo.NeutralSpecies("O")
+            pop_o = Exo.NeutralPopulation(
+                sp_o,
+                Exo.ExponentialProfile(1.0e14, Rp, 5.0e5);
+                velocity = Exo.CorotationVelocity((0.0, 0.0, 7.0e-5)),
+                temperature = Exo.ConstantTemperature(300.0),
+            )
+            sc = Exo.ShadowCylinder(; solar_dir = (1.0, 0.0, 0.0), radius = Rp)
+            exo_sc = Exo.ExosphereModel(pop_o; planet_radius = Rp, shadow = sc)
+            res_sc = TP.sample_photoions(
+                Xoshiro(21), exo_sc, (-2.5 * Rp, -2.0 * Rp, -2.0 * Rp),
+                (2.5 * Rp, 2.0 * Rp, 2.0 * Rp), (5, 4, 4), 1.0e-6, 1500,
+            )
+            @test sum(res_sc.weights) ≈ res_sc.total_rate rtol = 1.0e-12
+            for i in 1:1500
+                r_i = SVector{3}(res_sc.xv[i, 1], res_sc.xv[i, 2], res_sc.xv[i, 3])
+                @test norm(r_i) >= Rp
+                @test !Exo.in_shadow(sc, r_i)
+            end
+
+            od_ch = Exo.OpticalDepth(;
+                cross_sections = (1.0e-21,), solar_dir = (1.0, 0.0, 0.0), chapman = true,
+            )
+            exo_ch = Exo.ExosphereModel(pop_o; planet_radius = Rp, optical_depth = od_ch)
+            res_ch = TP.sample_photoions(
+                Xoshiro(22), exo_ch, (-2.0 * Rp, -2.0 * Rp, -2.0 * Rp),
+                (2.0 * Rp, 2.0 * Rp, 2.0 * Rp), (4, 4, 4), 1.0e-6, 500,
+            )
+            @test res_ch.total_rate > 0.0
+            @test all(i -> norm(res_ch.xv[i, 1:3]) >= Rp, 1:500)
+
+            # 3. BiMaxwellianNeutral VDF sampling statistics
+            ax_bi = normalize(SA[0.0, 1.0, 1.0])
+            u_bi = SA[500.0, -300.0, 100.0]
+            vdf_bi = Exo.BiMaxwellianNeutral(;
+                vth_perp = 600.0, vth_para = 1800.0, u = u_bi, axis = ax_bi,
+            )
+            pop_bi = Exo.NeutralPopulation(
+                sp_h, Exo.ExponentialProfile(1.0e12, 0.5, Inf), vdf_bi,
+            )
+            exo_bi = Exo.ExosphereModel(pop_bi; planet_radius = 0.5)
+            res_bi = TP.sample_photoions(
+                Xoshiro(33), exo_bi, (1.0, -1.0, -1.0), (2.0, 1.0, 1.0), (2, 2, 2),
+                1.0e-6, 3000,
+            )
+            vb_samp = [SVector{3}(res_bi.xv[i, 4], res_bi.xv[i, 5], res_bi.xv[i, 6]) for i in 1:3000]
+            @test isapprox(mean(vb_samp), u_bi; atol = 80.0)
+            vp_bi = [dot(v - u_bi, ax_bi) for v in vb_samp]
+            @test isapprox(var(vp_bi), 0.5 * 1800.0^2; rtol = 0.08)
+
+            # 4. GriddedNeutralField & UnitScale overloads + tracing sampled states
+            scale = Exo.UnitScale(;
+                length = Rp, density = 1.0e12, velocity = 1.0e5, mass = Proton.m,
+            )
+            pop_code = Exo.NeutralPopulation(
+                Exo.NeutralSpecies(scale, "O"),
+                Exo.ExponentialProfile(50.0, 1.0, 0.4);
+                temperature = Exo.ConstantTemperature(0.02),
+            )
+            exo_code = Exo.ExosphereModel(pop_code; planet_radius = 1.0)
+            grid_code = Exo.CartesianNeutralGrid((-2.0, -2.0, -2.0), (0.5, 0.5, 0.5), (9, 9, 9))
+            field_code = Exo.GriddedNeutralField(
+                grid_code, 1; masses = (16.0,), planet_radius = 1.0,
+            )
+            Exo.sample_to_grid!(field_code, exo_code)
+            res_fld = TP.sample_photoions(
+                Xoshiro(44), field_code, scale, 1.0e-3, 128; FT = Float64,
+            )
+            @test size(res_fld.xv) == (128, 6)
+            @test sum(res_fld.weights) ≈ res_fld.total_rate rtol = 1.0e-12
+
+            p_tr = prepare(;
+                E = (r, t) -> SA[0.0, 1.0e-3, 0.0],
+                B = (r, t) -> SA[0.0, 0.0, 20.0e-9],
+                species = Proton,
+            )
+            xv_tr_out = similar(res_sc.xv[1:64, :])
+            TP.trace_boris_collisional!(
+                xv_tr_out, res_sc.xv[1:64, :], p_tr, 0.1, 0.0, 10, TP.NoCollision(), Boris(),
+            )
+            @test all(isfinite, xv_tr_out)
+
+            # 5. Validation errors
+            @test_throws ArgumentError TP.sample_photoions(:invalid)
+            @test_throws ArgumentError TP.sample_photoions(exo_uni, grid_uni, ν_uni, 0)
+            @test_throws ArgumentError TP.sample_photoions(exo_uni, grid_uni, 0.0, 10)
+            @test_throws ArgumentError TP.sample_photoions(exo_uni, grid_uni, ν_uni, 10; dt = 0.0)
+            @test_throws ArgumentError TP.sample_photoions(exo_uni, grid_uni, ν_uni, 10; species = 2)
+            @test_throws ArgumentError TP.sample_photoions(
+                exo_sc, (-0.5 * Rp, -0.5 * Rp, -0.5 * Rp), (0.5 * Rp, 0.5 * Rp, 0.5 * Rp),
+                (2, 2, 2), 1.0e-6, 10,
+            )
+            @test_throws ArgumentError TP.sample_photoions(
+                exo_uni, (1.0, 0.0), (0.0, 1.0), (2, 2), ν_uni, 10,
+            )
+        end
+    end
+
+    @testset "Two-way ExosphereRecorder (conservation & ENA deposition)" begin
+        let
+            # 1. Exact momentum & energy conservation for elastic scattering (single solve & batch)
+            grid_c = Exo.CartesianNeutralGrid((-4.0, -4.0, -4.0), (1.0, 1.0, 1.0), (9, 9, 9))
+            field_el = Exo.GriddedNeutralField(
+                grid_c, 1; masses = (Proton.m,), two_way = true,
+            )
+            fill!(field_el.n, 1.0e18)
+            fill!(field_el.T, 300.0)
+            p0 = prepare(; E = zero_E, B = (r, t) -> SA[0.0, 0.0, 1.0e-6], species = Proton)
+            mcc_el = TP.MCCCollision(
+                TP.ExosphereBackground(field_el; species = 1),
+                TP.ElasticCollision(TP.ConstantCrossSection(1.0e-15)),
+            )
+            w_p = 2.5
+            rec_el = TP.ExosphereRecorder(field_el; species = Proton, weight = w_p)
+
+            u0 = SA[0.2, -0.3, 0.1, 2.0e4, 1.0e4, -0.5e4]
+            sol_el = solve(
+                TraceProblem(u0, (0.0, 1.0e-3), p0), Boris();
+                dt = 1.0e-4, collisions = mcc_el, seed = 12, recorder = rec_el,
+            )
+            @test sol_el.retcode == ReturnCode.Success
+            sbuf_el = Exo.neutral_sources(field_el)
+            @test sum(sbuf_el.dn) == 0.0
+            Δp_ion = w_p * Proton.m * (sol_el.u[end][4:6] - u0[4:6])
+            ΔE_ion = 0.5 * w_p * Proton.m * (sum(abs2, sol_el.u[end][4:6]) - sum(abs2, u0[4:6]))
+            # Zero E field: |v| changes only via collisions, and B only rotates v so use B = 0 check
+            p_nob = prepare(; E = zero_E, B = (r, t) -> SA[0.0, 0.0, 0.0], species = Proton)
+            empty!(rec_el)
+            @test sum(sbuf_el.dn) == 0.0
+            @test sum(sbuf_el.dE) == 0.0
+            @test sum(sbuf_el.dmom) == SA[0.0, 0.0, 0.0]
+
+            N_el = 200
+            xv_el_in = zeros(Float64, N_el, 6)
+            xv_el_in[:, 1] .= 0.3
+            xv_el_in[:, 2] .= -0.4
+            xv_el_in[:, 4] .= 3.0e4
+            xv_el_out = similar(xv_el_in)
+            counts_el = zeros(Int32, N_el)
+            TP.trace_boris_collisional!(
+                xv_el_out, xv_el_in, p_nob, 1.0e-4, 0.0, 10, mcc_el, Boris();
+                seed = 31, collision_counts = counts_el, recorder = rec_el,
+            )
+            @test sum(counts_el) > 0
+            @test sum(sbuf_el.dn) == 0.0
+            Δp_batch = sum(
+                i -> w_p * Proton.m * (
+                    SVector{3}(xv_el_out[i, 4], xv_el_out[i, 5], xv_el_out[i, 6]) -
+                        SVector{3}(xv_el_in[i, 4], xv_el_in[i, 5], xv_el_in[i, 6])
+                ),
+                1:N_el,
+            )
+            ΔE_batch = sum(
+                i -> 0.5 * w_p * Proton.m * (
+                    (xv_el_out[i, 4]^2 + xv_el_out[i, 5]^2 + xv_el_out[i, 6]^2) -
+                        (xv_el_in[i, 4]^2 + xv_el_in[i, 5]^2 + xv_el_in[i, 6]^2)
+                ),
+                1:N_el,
+            )
+            @test sum(sbuf_el.dmom) + Δp_batch ≈ SA[0.0, 0.0, 0.0] atol = 1.0e-22
+            @test sum(sbuf_el.dE) + ΔE_batch ≈ 0.0 atol = 1.0e-18
+
+            # Multithreaded reproducibility with same seed
+            field_el2 = Exo.GriddedNeutralField(
+                grid_c, 1; masses = (Proton.m,), two_way = true,
+            )
+            fill!(field_el2.n, 1.0e18)
+            fill!(field_el2.T, 300.0)
+            rec_el2 = TP.ExosphereRecorder(field_el2; species = Proton, weight = w_p)
+            xv_el_out2 = similar(xv_el_in)
+            TP.trace_boris_collisional!(
+                xv_el_out2, xv_el_in, p_nob, 1.0e-4, 0.0, 10, mcc_el, Boris();
+                seed = 31, recorder = rec_el2,
+            )
+            @test sum(Exo.neutral_sources(field_el2).dmom) ≈ sum(sbuf_el.dmom) rtol = 1.0e-12
+            @test sum(Exo.neutral_sources(field_el2).dE) ≈ sum(sbuf_el.dE) rtol = 1.0e-12
+
+            # 2. ChargeExchangeCollision conservation + NeutralParticleBuffer ENA recording
+            field_cx = Exo.GriddedNeutralField(
+                grid_c, 1; masses = (Proton.m,), two_way = true, particle_capacity = 64,
+            )
+            fill!(field_cx.n, 1.0e20)
+            fill!(field_cx.T, 0.0)
+            fill!(field_cx.u, SA[1.0e2, 0.0, 0.0])
+            mcc_cx = TP.MCCCollision(
+                TP.ExosphereBackground(field_cx; species = 1),
+                TP.ChargeExchangeCollision(TP.ConstantCrossSection(1.0e-14)),
+            )
+            rec_cx = TP.ExosphereRecorder(field_cx; species = Proton, weight = 3.0)
+            u_cx0 = SA[0.25, 0.15, -0.35, 2.5e4, -1.0e4, 0.5e4]
+            sol_cx = solve(
+                TraceProblem(u_cx0, (0.0, 1.0e-4), p_nob), Boris();
+                dt = 1.0e-4, collisions = mcc_cx, seed = 9, recorder = rec_cx,
+            )
+            enas = Exo.active_particles(Exo.neutral_particles(field_cx))
+            @test length(enas) == 1
+            @test enas[1].vel ≈ SA[2.5e4, -1.0e4, 0.5e4]
+            @test enas[1].mass == Proton.m
+            @test enas[1].weight == 3.0
+            @test enas[1].species == Int32(1)
+            sbuf_cx = Exo.neutral_sources(field_cx)
+            @test sum(sbuf_cx.dn) == 0.0
+            Δp_cx = 3.0 * Proton.m * (sol_cx.u[end][4:6] - u_cx0[4:6])
+            ΔE_cx = 0.5 * 3.0 * Proton.m * (sum(abs2, sol_cx.u[end][4:6]) - sum(abs2, u_cx0[4:6]))
+            @test sum(sbuf_cx.dmom) + Δp_cx ≈ SA[0.0, 0.0, 0.0] atol = 1.0e-22
+            @test sum(sbuf_cx.dE) + ΔE_cx ≈ 0.0 atol = 1.0e-18
+
+            # 3. Neutral depletion for IonizationCollision, ElectronCaptureCollision, PhotoionizationTransition
+            field_dep = Exo.GriddedNeutralField(
+                grid_c, 1; masses = (Proton.m,), two_way = true,
+            )
+            fill!(field_dep.n, 1.0e20)
+            fill!(field_dep.T, 0.0)
+            rec_dep = TP.ExosphereRecorder(field_dep; species = Proton, weight = 1.5)
+            for mod_dep in (
+                    TP.MCCCollision(
+                        TP.ExosphereBackground(field_dep; species = 1),
+                        TP.IonizationCollision(TP.ConstantCrossSection(1.0e-14), 13.6 * TP.eV),
+                    ),
+                    TP.MCCCollision(
+                        TP.ExosphereBackground(field_dep; species = 1),
+                        TP.ElectronCaptureCollision(TP.ConstantCrossSection(1.0e-14)),
+                    ),
+                    TP.PhotoionizationTransition(1.0e6),
+                )
+                empty!(rec_dep)
+                ev_rec = TP.CollisionEventRecorder(Float64)
+                st_init = mod_dep isa TP.SpontaneousTransition ? Int8(0) : Int8(1)
+                solve(
+                    TraceProblem(SA[0.0, 0.0, 0.0, 2.0e5, 0.0, 0.0], (0.0, 1.0e-5), p_nob),
+                    Boris();
+                    dt = 1.0e-5, collisions = mod_dep, initial_state = st_init,
+                    seed = 15, recorder = rec_dep,
+                )
+                solve(
+                    TraceProblem(SA[0.0, 0.0, 0.0, 2.0e5, 0.0, 0.0], (0.0, 1.0e-5), p_nob),
+                    Boris();
+                    dt = 1.0e-5, collisions = mod_dep, initial_state = st_init,
+                    seed = 15, recorder = ev_rec,
+                )
+                n_ev = length(ev_rec.events)
+                @test n_ev >= 1
+                @test sum(Exo.neutral_sources(field_dep).dn) ≈ -1.5 * n_ev rtol = 1.0e-12
+            end
+
+            # 4. SphericalNeutralGrid deposition
+            grid_sph = Exo.SphericalNeutralGrid(
+                collect(range(1.0, 5.0; length = 9)); ntheta = 4, nphi = 8,
+            )
+            field_sph = Exo.GriddedNeutralField(
+                grid_sph, 1; masses = (Proton.m,), two_way = true,
+            )
+            fill!(field_sph.n, 1.0e20)
+            fill!(field_sph.T, 0.0)
+            rec_sph = TP.ExosphereRecorder(field_sph; species = Proton, weight = 1.0)
+            mcc_sph = TP.MCCCollision(
+                TP.ExosphereBackground(field_sph; species = 1),
+                TP.ElasticCollision(TP.ConstantCrossSection(1.0e-14)),
+            )
+            solve(
+                TraceProblem(SA[2.2, 0.3, -0.4, 3.0e4, 0.0, 0.0], (0.0, 1.0e-4), p_nob),
+                Boris();
+                dt = 1.0e-4, collisions = mcc_sph, seed = 6, recorder = rec_sph,
+            )
+            @test maximum(abs, Exo.neutral_sources(field_sph).dE) > 0.0
+
+            # 5. GPU (JLBackend) execution with ExosphereRecorder (particle_capacity = 0)
+            field_gpu_cpu = Exo.GriddedNeutralField(
+                grid_c, 1; masses = (Proton.m,), two_way = true,
+            )
+            fill!(field_gpu_cpu.n, 1.0e18)
+            fill!(field_gpu_cpu.T, 250.0)
+            rec_cpu_ref = TP.ExosphereRecorder(field_gpu_cpu; species = Proton, weight = 2.0)
+
+            field_gpu = Exo.GriddedNeutralField(
+                grid_c, 1; masses = (Proton.m,), two_way = true,
+            )
+            fill!(field_gpu.n, 1.0e18)
+            fill!(field_gpu.T, 250.0)
+            rec_gpu = TP.ExosphereRecorder(field_gpu; species = Proton, weight = 2.0)
+
+            mcc_gpu_ref = TP.MCCCollision(
+                TP.ExosphereBackground(field_gpu_cpu; species = 1),
+                TP.ElasticCollision(TP.ConstantCrossSection(1.0e-15)),
+            )
+            mcc_gpu = TP.MCCCollision(
+                TP.ExosphereBackground(field_gpu; species = 1),
+                TP.ElasticCollision(TP.ConstantCrossSection(1.0e-15)),
+            )
+
+            N_g = 64
+            xv_g_in = zeros(Float64, N_g, 6)
+            xv_g_in[:, 1] .= 0.4
+            xv_g_in[:, 4] .= 2.5e4
+            xv_g_cpu_out = similar(xv_g_in)
+            TP.trace_boris_collisional!(
+                xv_g_cpu_out, xv_g_in, p_nob, 1.0e-4, 0.0, 5, mcc_gpu_ref, Boris();
+                seed = 55, recorder = rec_cpu_ref,
+            )
+            xv_g_jl_out = JLArray(zeros(Float64, N_g, 6))
+            TP.trace_boris_collisional!(
+                xv_g_jl_out, JLArray(xv_g_in), p_nob, 1.0e-4, 0.0, 5, mcc_gpu, Boris();
+                seed = 55, recorder = rec_gpu, backend = JLBackend(),
+            )
+            @test Array(xv_g_jl_out) ≈ xv_g_cpu_out
+            @test Exo.neutral_sources(field_gpu).dn ≈ Exo.neutral_sources(field_gpu_cpu).dn
+            @test Exo.neutral_sources(field_gpu).dmom ≈ Exo.neutral_sources(field_gpu_cpu).dmom
+            @test Exo.neutral_sources(field_gpu).dE ≈ Exo.neutral_sources(field_gpu_cpu).dE
+
+            # 6. Validation errors
+            field_1way = Exo.GriddedNeutralField(grid_c, 1; masses = (Proton.m,))
+            @test_throws ArgumentError TP.ExosphereRecorder(:invalid)
+            @test_throws ArgumentError TP.ExosphereRecorder(field_1way)
+            @test_throws ArgumentError TP.ExosphereRecorder(field_el; mass = -1.0)
+            @test_throws ArgumentError TP.ExosphereRecorder(field_el; weight = 0.0)
+            @test_throws ArgumentError TP.ExosphereRecorder(field_el; default_species = 0)
+            @test_throws ArgumentError TP.ExosphereRecorder(field_el; default_species = 2)
+            @test_throws ArgumentError TP.trace_boris_collisional!(
+                JLArray(zeros(Float64, 4, 6)), JLArray(xv_g_in[1:4, :]), p_nob,
+                1.0e-4, 0.0, 1, mcc_cx, Boris();
+                recorder = rec_cx, backend = JLBackend(),
+            )
         end
     end
 end

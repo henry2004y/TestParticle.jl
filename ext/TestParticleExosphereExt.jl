@@ -6,6 +6,8 @@ using TestParticle: KB_SI, _ParticleRNG, _randn3, _unit_perp_vectors, _sample_ne
 using Exosphere
 import Exosphere as Exo
 import Adapt
+using LinearAlgebra: norm
+using Random: AbstractRNG, default_rng
 using StaticArrays: SVector
 
 # --- ExosphereBackground Constructors & BackgroundNeutral Forwarding ---
@@ -291,6 +293,427 @@ function TP.NeutralAtmosphere(
         ν_max::Union{Nothing, Real} = nothing,
     ) where {N}
     return TP.NeutralAtmosphere(model, pairs...; ν_max, kB = 1.0)
+end
+
+# --- Volumetric Pickup-Ion / Photoion Sampler (`sample_photoions`) ---
+
+function _sample_photoions(
+        rng::AbstractRNG,
+        model::Exo.AbstractNeutralModel,
+        grid::Exo.CartesianNeutralGrid{D},
+        ν_photo::Real,
+        nparticles::Integer;
+        species::Integer = 1,
+        dt::Union{Nothing, Real} = nothing,
+        rcut::Union{Nothing, Real} = nothing,
+        t = nothing,
+        kB::Real = KB_SI,
+        FT::Type{<:AbstractFloat} = Float64,
+    ) where {D}
+    nparticles >= 1 ||
+        throw(ArgumentError("sample_photoions requires `nparticles >= 1`; got $nparticles."))
+    (isfinite(ν_photo) && ν_photo > 0) || throw(
+        ArgumentError(
+            "Photoionization frequency `ν_photo` must be positive and finite; got $ν_photo."
+        )
+    )
+    dt === nothing || (isfinite(dt) && dt > 0) || throw(
+        ArgumentError("Time step `dt` must be positive and finite; got $dt.")
+    )
+    nc = Exo.n_components(model)
+    s = Int(species)
+    1 <= s <= nc || throw(ArgumentError("Species index $s out of range 1:$nc."))
+    (isfinite(kB) && kB > 0) || throw(
+        ArgumentError("Boltzmann constant `kB` must be positive and finite; got $kB.")
+    )
+
+    rcut_val = FT(rcut === nothing ? (hasproperty(model, :Rp) ? model.Rp : 0.0) : rcut)
+    center = hasproperty(model, :center) ? SVector{3, FT}(model.center) : zero(SVector{3, FT})
+    h = SVector{3, FT}(
+        D >= 1 ? FT(grid.dx[1]) : zero(FT),
+        D >= 2 ? FT(grid.dx[2]) : zero(FT),
+        D >= 3 ? FT(grid.dx[3]) : zero(FT),
+    )
+
+    sumN = zeros(FT, nc)
+    sumNA = zeros(FT, nc)
+    active_centers = SVector{3, FT}[]
+    cell_rates = FT[]
+    nu_f = FT(ν_photo)
+    for idx in CartesianIndices(grid.dims)
+        c = SVector{3, FT}(Exo.cell_center(grid, idx))
+        c_rel = c - center
+        fill!(sumN, zero(FT))
+        fill!(sumNA, zero(FT))
+        Exo.integrate_exosphere_box!(sumN, sumNA, model, c_rel, h, 0, rcut_val; t = t)
+        rate_j = nu_f * sumNA[s]
+        if rate_j > zero(FT)
+            push!(active_centers, c)
+            push!(cell_rates, rate_j)
+        end
+    end
+
+    total_rate = sum(cell_rates)
+    total_rate > zero(FT) || throw(
+        ArgumentError("Total photoionization production rate is zero in the sampling domain.")
+    )
+
+    n_active = length(cell_rates)
+    cdf = Vector{FT}(undef, n_active)
+    acc = zero(FT)
+    inv_tot = inv(total_rate)
+    @inbounds for j in 1:n_active
+        acc += cell_rates[j] * inv_tot
+        cdf[j] = acc
+    end
+    @inbounds cdf[end] = one(FT)
+
+    np = Int(nparticles)
+    xv = Matrix{FT}(undef, np, 6)
+    @inbounds for i in 1:np
+        u = (FT(i - 1) + rand(rng, FT)) / FT(np)
+        j = min(searchsortedfirst(cdf, u), n_active)
+        c = active_centers[j]
+        x = c
+        accepted = false
+        for _ in 1:64
+            ox = h[1] > zero(FT) ? (rand(rng, FT) - FT(0.5)) * h[1] : zero(FT)
+            oy = h[2] > zero(FT) ? (rand(rng, FT) - FT(0.5)) * h[2] : zero(FT)
+            oz = h[3] > zero(FT) ? (rand(rng, FT) - FT(0.5)) * h[3] : zero(FT)
+            cand = SVector{3, FT}(c[1] + ox, c[2] + oy, c[3] + oz)
+            if norm(cand - center) >= rcut_val &&
+                    Exo.photo_attenuation(model, cand; t = t) > 0 &&
+                    Exo.neutral_density(model, cand; t = t, species = s) > 0
+                x = cand
+                accepted = true
+                break
+            end
+        end
+        if !accepted
+            d_rel = c - center
+            r_c = norm(d_rel)
+            if r_c < rcut_val
+                dir = r_c > zero(FT) ? d_rel / r_c :
+                    SVector{3, FT}(one(FT), zero(FT), zero(FT))
+                x = center + (rcut_val + FT(1.0e-6) * max(rcut_val, one(FT))) * dir
+            end
+        end
+        v = rand(rng, Exo.local_vdf(model, x; t = t, species = s, kB = kB))
+        xv[i, 1] = x[1]
+        xv[i, 2] = x[2]
+        xv[i, 3] = x[3]
+        xv[i, 4] = FT(v[1])
+        xv[i, 5] = FT(v[2])
+        xv[i, 6] = FT(v[3])
+    end
+
+    w_each = dt === nothing ? total_rate / FT(np) : (total_rate * FT(dt)) / FT(np)
+    weights = fill(w_each, np)
+    return (; xv, weights, total_rate)
+end
+
+function TP.sample_photoions(
+        rng::AbstractRNG,
+        model::Exo.AbstractNeutralModel,
+        grid::Exo.CartesianNeutralGrid,
+        ν_photo::Real,
+        nparticles::Integer;
+        kw...,
+    )
+    return _sample_photoions(rng, model, grid, ν_photo, nparticles; kw...)
+end
+
+function TP.sample_photoions(
+        model::Exo.AbstractNeutralModel,
+        grid::Exo.CartesianNeutralGrid,
+        ν_photo::Real,
+        nparticles::Integer;
+        kw...,
+    )
+    return _sample_photoions(default_rng(), model, grid, ν_photo, nparticles; kw...)
+end
+
+function TP.sample_photoions(
+        rng::AbstractRNG,
+        model::Exo.AbstractNeutralModel,
+        grid::Exo.CartesianNeutralGrid,
+        ::Exo.UnitScale,
+        ν_photo::Real,
+        nparticles::Integer;
+        kw...,
+    )
+    return _sample_photoions(rng, model, grid, ν_photo, nparticles; kw..., kB = 1.0)
+end
+
+function TP.sample_photoions(
+        model::Exo.AbstractNeutralModel,
+        grid::Exo.CartesianNeutralGrid,
+        scale::Exo.UnitScale,
+        ν_photo::Real,
+        nparticles::Integer;
+        kw...,
+    )
+    return TP.sample_photoions(default_rng(), model, grid, scale, ν_photo, nparticles; kw...)
+end
+
+function _bounds_to_grid(lo, hi, dims, ::Type{FT}) where {FT <: AbstractFloat}
+    D = length(dims)
+    (1 <= D <= 3 && length(lo) == D && length(hi) == D) || throw(
+        ArgumentError(
+            "Domain bounds `lo`, `hi`, and `dims` must have matching length in 1:3; " *
+                "got lengths ($(length(lo)), $(length(hi)), $D)."
+        )
+    )
+    all(>(0), dims) || throw(ArgumentError("Grid `dims` must all be >= 1; got $dims."))
+    all(d -> hi[d] > lo[d], 1:D) ||
+        throw(ArgumentError("Domain bounds require `hi > lo` along every axis."))
+    dx = ntuple(d -> FT(hi[d] - lo[d]) / FT(dims[d]), Val(D))
+    origin = ntuple(d -> FT(lo[d]) + FT(0.5) * dx[d], Val(D))
+    dims_t = ntuple(d -> Int(dims[d]), Val(D))
+    return Exo.CartesianNeutralGrid(origin, dx, dims_t; FT = FT)
+end
+
+function TP.sample_photoions(
+        rng::AbstractRNG,
+        model::Exo.AbstractNeutralModel,
+        lo,
+        hi,
+        dims,
+        ν_photo::Real,
+        nparticles::Integer;
+        FT::Type{<:AbstractFloat} = Float64,
+        kw...,
+    )
+    grid = _bounds_to_grid(lo, hi, dims, FT)
+    return _sample_photoions(rng, model, grid, ν_photo, nparticles; FT, kw...)
+end
+
+function TP.sample_photoions(
+        model::Exo.AbstractNeutralModel,
+        lo,
+        hi,
+        dims,
+        ν_photo::Real,
+        nparticles::Integer;
+        kw...,
+    )
+    return TP.sample_photoions(default_rng(), model, lo, hi, dims, ν_photo, nparticles; kw...)
+end
+
+function TP.sample_photoions(
+        rng::AbstractRNG,
+        model::Exo.AbstractNeutralModel,
+        lo,
+        hi,
+        dims,
+        ::Exo.UnitScale,
+        ν_photo::Real,
+        nparticles::Integer;
+        kw...,
+    )
+    return TP.sample_photoions(rng, model, lo, hi, dims, ν_photo, nparticles; kw..., kB = 1.0)
+end
+
+function TP.sample_photoions(
+        model::Exo.AbstractNeutralModel,
+        lo,
+        hi,
+        dims,
+        scale::Exo.UnitScale,
+        ν_photo::Real,
+        nparticles::Integer;
+        kw...,
+    )
+    return TP.sample_photoions(
+        default_rng(), model, lo, hi, dims, scale, ν_photo, nparticles; kw...
+    )
+end
+
+function TP.sample_photoions(
+        rng::AbstractRNG,
+        field::Exo.GriddedNeutralField{<:Exo.CartesianNeutralGrid},
+        ν_photo::Real,
+        nparticles::Integer;
+        kw...,
+    )
+    return _sample_photoions(rng, field, field.grid, ν_photo, nparticles; kw...)
+end
+
+function TP.sample_photoions(
+        field::Exo.GriddedNeutralField{<:Exo.CartesianNeutralGrid},
+        ν_photo::Real,
+        nparticles::Integer;
+        kw...,
+    )
+    return _sample_photoions(default_rng(), field, field.grid, ν_photo, nparticles; kw...)
+end
+
+function TP.sample_photoions(
+        rng::AbstractRNG,
+        field::Exo.GriddedNeutralField{<:Exo.CartesianNeutralGrid},
+        ::Exo.UnitScale,
+        ν_photo::Real,
+        nparticles::Integer;
+        kw...,
+    )
+    return _sample_photoions(rng, field, field.grid, ν_photo, nparticles; kw..., kB = 1.0)
+end
+
+function TP.sample_photoions(
+        field::Exo.GriddedNeutralField{<:Exo.CartesianNeutralGrid},
+        scale::Exo.UnitScale,
+        ν_photo::Real,
+        nparticles::Integer;
+        kw...,
+    )
+    return TP.sample_photoions(default_rng(), field, scale, ν_photo, nparticles; kw...)
+end
+
+# --- Two-Way Kinetic Feedback Recorder (`ExosphereRecorder`) ---
+
+function TP.ExosphereRecorder(
+        field::Exo.GriddedNeutralField;
+        species = Proton,
+        mass::Union{Nothing, Real} = nothing,
+        weight::Real = 1.0,
+        default_species::Integer = 1,
+        record_ena::Bool = true,
+    )
+    Exo.coupling_mode(field) isa Exo.TwoWayCoupling || throw(
+        ArgumentError(
+            "ExosphereRecorder requires a TwoWayCoupling GriddedNeutralField " *
+                "(set `two_way = true` or `particle_capacity > 0`)."
+        )
+    )
+    m_val = float(@something mass species.m)
+    w_val = float(weight)
+    FT = eltype(field.n)
+    ns = Exo.n_components(field)
+    ds = Int(default_species)
+    1 <= ds <= ns ||
+        throw(ArgumentError("ExosphereRecorder `default_species` $ds out of range 1:$ns."))
+    return TP.ExosphereRecorder{typeof(field), FT}(
+        field, FT(m_val), FT(w_val), Int32(ds), record_ena
+    )
+end
+
+function Base.empty!(rec::TP.ExosphereRecorder{<:Exo.GriddedNeutralField})
+    Exo.reset_sources!(rec.field)
+    return rec
+end
+
+@inline function TP._record_event!(
+        rec::TP.ExosphereRecorder{<:Exo.GriddedNeutralField, FT},
+        t,
+        r::SVector{3},
+        v_before::SVector{3},
+        v_after::SVector{3},
+        ΔE,
+        E_sec,
+        kind::TP.ReactionKind,
+        species_idx::Int16,
+        channel_idx::Int16,
+        state_before::Int8,
+        state_after::Int8,
+    ) where {FT}
+    s = species_idx > Int16(0) ? Int(species_idx) : Int(rec.default_species)
+    1 <= s <= Exo.n_components(rec.field) || return nothing
+    pos = SVector{3, FT}(FT(r[1]), FT(r[2]), FT(r[3]))
+    vb = SVector{3, FT}(FT(v_before[1]), FT(v_before[2]), FT(v_before[3]))
+    va = SVector{3, FT}(FT(v_after[1]), FT(v_after[2]), FT(v_after[3]))
+    if kind == TP.REACTION_PHOTOIONIZATION
+        dn = -rec.weight
+        dmom = -(rec.weight * rec.mass) * vb
+        dE = -FT(0.5) * rec.weight * rec.mass * (vb[1] * vb[1] + vb[2] * vb[2] + vb[3] * vb[3])
+    else
+        dn = (kind == TP.REACTION_IONIZATION || kind == TP.REACTION_CAPTURE) ?
+            -rec.weight : zero(FT)
+        dmom = (rec.weight * rec.mass) * (vb - va)
+        dE = rec.weight * FT(ΔE)
+    end
+    Exo.deposit_neutral_source!(rec.field, pos, Exo.MomentSource(dn, dmom, dE), s)
+    if rec.record_ena && kind == TP.REACTION_CHARGE_EXCHANGE && rec.field.particles !== nothing
+        ena = Exo.NeutralParticle{FT}(pos, vb, rec.mass, rec.weight, Int32(s))
+        Exo.deposit_neutral_particle!(rec.field, ena)
+    end
+    return nothing
+end
+
+function TP._make_local_recorder(
+        rec::TP.ExosphereRecorder{<:Exo.GriddedNeutralField, FT}
+    ) where {FT}
+    f = rec.field
+    dims = size(f.n)[1:(ndims(f.n) - 1)]
+    ns = Exo.n_components(f)
+    src_loc = f.sources === nothing ? nothing :
+        Exo.NeutralSourceBuffer(eltype(f.sources.dn), dims, ns)
+    pbuf_loc = f.particles === nothing ? nothing :
+        Exo.NeutralParticleBuffer(
+            eltype(f.n), max(length(f.particles.particles), 64);
+            resizable = f.particles.resizable,
+        )
+    f_loc = Exo.GriddedNeutralField(
+        f.grid, f.n, f.u, f.T, f.masses, src_loc, pbuf_loc,
+        f.attenuation, f.background, f.Rp,
+    )
+    return TP.ExosphereRecorder{typeof(f_loc), FT}(
+        f_loc, rec.mass, rec.weight, rec.default_species, rec.record_ena
+    )
+end
+
+function TP._merge_recorder!(
+        dst::TP.ExosphereRecorder{<:Exo.GriddedNeutralField},
+        src::TP.ExosphereRecorder{<:Exo.GriddedNeutralField},
+    )
+    if dst.field.sources !== nothing && src.field.sources !== nothing
+        Exo.merge_sources!(dst.field.sources, src.field.sources)
+    end
+    if dst.field.particles !== nothing && src.field.particles !== nothing
+        for p in Exo.active_particles(src.field.particles)
+            Exo.deposit_neutral_particle!(dst.field, p)
+        end
+    end
+    return dst
+end
+
+function TP._adapt_recorder_for_backend(
+        rec::TP.ExosphereRecorder{<:Exo.GriddedNeutralField}, backend
+    )
+    if rec.field.particles !== nothing
+        throw(
+            ArgumentError(
+                "ExosphereRecorder with a NeutralParticleBuffer (particle_capacity > 0) " *
+                    "is only supported on CPU backends; construct GriddedNeutralField with " *
+                    "particle_capacity = 0 for GPU source deposition."
+            )
+        )
+    end
+    if nameof(typeof(backend)) !== :JLBackend &&
+            rec.field.sources !== nothing &&
+            !hasproperty(rec.field.sources, :dmom_x)
+        throw(
+            ArgumentError(
+                "ExosphereRecorder requires atomic SoA NeutralSourceBuffer on GPU " *
+                    "backends; use CPU or JLBackend with Exosphere v0.1.0."
+            )
+        )
+    end
+    return Adapt.adapt(backend, rec)
+end
+
+function TP._sync_recorder_from_backend!(
+        host_rec::TP.ExosphereRecorder{<:Exo.GriddedNeutralField},
+        dev_rec::TP.ExosphereRecorder{<:Exo.GriddedNeutralField},
+    )
+    (
+        host_rec.field === dev_rec.field ||
+            host_rec.field.sources === nothing ||
+            dev_rec.field.sources === nothing
+    ) && return nothing
+    copyto!(host_rec.field.sources.dn, dev_rec.field.sources.dn)
+    copyto!(host_rec.field.sources.dmom, dev_rec.field.sources.dmom)
+    copyto!(host_rec.field.sources.dE, dev_rec.field.sources.dE)
+    return nothing
 end
 
 end # module TestParticleExosphereExt

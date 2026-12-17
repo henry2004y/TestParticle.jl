@@ -11,6 +11,7 @@ import TestParticle as TP
     for sym in (
             :AbstractNeutralBackground, :ExosphereBackground, :SpeedCrossSection,
             :SpontaneousTransition, :PhotoionizationTransition, :REACTION_PHOTOIONIZATION,
+            :ExosphereRecorder, :sample_photoions,
         )
         @test isdefined(TP, sym)
         @test !Base.isexported(TP, sym)
@@ -18,6 +19,7 @@ import TestParticle as TP
     for sym in (
             :AbstractNeutralBackground, :ExosphereBackground, :SpeedCrossSection,
             :SpontaneousTransition, :PhotoionizationTransition, :ReactionKind,
+            :ExosphereRecorder, :sample_photoions,
         )
         binding = Base.Docs.Binding(TP, sym)
         @test haskey(Base.Docs.meta(TP), binding)
