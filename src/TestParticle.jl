@@ -209,8 +209,7 @@ struct _SameB{itd, FB <: AbstractField{itd}} <: AbstractField{itd}
     B::FB
 end
 
-@inline (f::_SameB{true})(xu, t) = f.B(xu, t)
-@inline (f::_SameB{false})(xu, t) = f.B(xu)
+@inline (f::_SameB)(xu, t) = f.B(xu, t)
 @inline (f::_SameB{false})(xu) = f.B(xu)
 
 Adapt.adapt_structure(to, f::_SameB) = _SameB(Adapt.adapt(to, f.B))

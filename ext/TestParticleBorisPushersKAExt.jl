@@ -344,8 +344,6 @@ BorisPushers.adapt_field_to_gpu(slab::GPUGridSlab, backend::Backend) =
     Adapt.adapt(backend, slab)
 
 function BorisPushers.adapt_field_to_gpu(field::Field, backend::Backend)
-    backend isa CPU && return field
-
     raw = field.field_function
     adapted_func = raw isa Function ? BorisPushers.adapt_field_to_gpu(raw, backend) :
         Adapt.adapt(backend, raw)
@@ -367,7 +365,6 @@ end
 
 BorisPushers.adapt_field_to_gpu(ef::PerpField, ::CPU) = ef
 function BorisPushers.adapt_field_to_gpu(ef::PerpField, backend::Backend)
-    backend isa CPU && return ef
     E_gpu = BorisPushers.adapt_field_to_gpu(ef.E, backend)
     B_gpu = BorisPushers.adapt_field_to_gpu(ef.B, backend)
     return PerpField{is_time_dependent(ef), typeof(E_gpu), typeof(B_gpu)}(E_gpu, B_gpu)

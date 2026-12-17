@@ -42,14 +42,26 @@ import BorisPushers: AbstractBoris, Boris, AdaptiveBoris, MultistepBoris,
     CachedFields, update_velocity, update_velocity_half,
     update_velocity_node, update_velocity_resync, advance_boris, _node_fields,
     SavingPlan, use_saveat, saveat_reached, saveat_interpolate, _span_direction,
-    _particle_params, _wrap_props, _HostCPU, _is_cpu_backend, _is_host_array,
-    _ka_get_backend, _require_ka
+    _particle_params, _wrap_props
 
-@inline function _resolve_tp_backend(xv_in::AbstractMatrix, backend)
-    backend !== nothing && return backend
-    _is_host_array(xv_in) && return _HostCPU()
-    applicable(_ka_get_backend, xv_in) && return _ka_get_backend(xv_in)
-    return _HostCPU()
+@static if isdefined(BorisPushers, :_resolve_backend)
+    import BorisPushers: _is_cpu_backend, _resolve_backend,
+        _throw_unsupported_backend
+else
+    @inline _is_cpu_backend(b) = b isa BorisPushers.CPU
+    @inline function _resolve_backend(xv_in::AbstractMatrix, backend)
+        backend === nothing && return BorisPushers.KA.get_backend(xv_in)
+        (backend === :cpu || backend === Val(:cpu)) && return BorisPushers.CPU()
+        return backend
+    end
+    @noinline function _throw_unsupported_backend(backend, ::Module, ::Symbol)
+        throw(
+            ArgumentError(
+                "Unsupported backend $(repr(backend)) of type $(typeof(backend)); " *
+                    "expected a `KernelAbstractions.Backend` or `:cpu`."
+            )
+        )
+    end
 end
 
 TestParticle.default_boris_alg(::Val{:default}) = Boris()
@@ -1478,7 +1490,7 @@ function TestParticle.trace_first_crossing!(
     end
     n == 0 && return crossings_out
 
-    eff_backend = _resolve_tp_backend(xv_in, backend)
+    eff_backend = _resolve_backend(xv_in, backend)
     if _is_cpu_backend(eff_backend)
         p_eff = _wrap_props(p, props)
         Threads.@threads for i in 1:n
@@ -1498,7 +1510,9 @@ function TestParticle.trace_first_crossing!(
         applicable(
             _trace_first_crossing_device!, crossings_out, xv_in, p, tspan, dt,
             detector, alg, isoutside, props, eff_backend, workgroup_size
-        ) || _require_ka(eff_backend)
+        ) || _throw_unsupported_backend(
+            eff_backend, TestParticle, :TestParticleBorisPushersKAExt
+        )
         _trace_first_crossing_device!(
             crossings_out, xv_in, p, tspan, dt, detector, alg, isoutside,
             props, eff_backend, workgroup_size
@@ -1600,7 +1614,7 @@ function TestParticle.trace_boris_subcycled!(
     end
     n == 0 && return xv_out
 
-    eff_backend = _resolve_tp_backend(xv_in, backend)
+    eff_backend = _resolve_backend(xv_in, backend)
     if _is_cpu_backend(eff_backend)
         p_eff = _wrap_props(p, props)
         Threads.@threads for i in 1:n
@@ -1629,7 +1643,9 @@ function TestParticle.trace_boris_subcycled!(
         applicable(
             _trace_boris_subcycled_device!, xv_out, xv_in, p, dt_macro, t0, nt,
             alg, safety, Int(k_max), boundary, props, eff_backend, workgroup_size
-        ) || _require_ka(eff_backend)
+        ) || _throw_unsupported_backend(
+            eff_backend, TestParticle, :TestParticleBorisPushersKAExt
+        )
         _trace_boris_subcycled_device!(
             xv_out, xv_in, p, dt_macro, t0, nt, alg, safety, Int(k_max),
             boundary, props, eff_backend, workgroup_size
@@ -2356,7 +2372,7 @@ function TestParticle.trace_boris_collisional!(
             )
         )
     end
-    eff_backend = _resolve_tp_backend(xv_in, backend)
+    eff_backend = _resolve_backend(xv_in, backend)
     if !_is_cpu_backend(eff_backend) && recorder isa CollisionEventRecorder
         throw(
             ArgumentError(
@@ -2402,7 +2418,9 @@ function TestParticle.trace_boris_collisional!(
             collisions, alg, boundary, seed_u64, props, collision_counts,
             states_in, states_out, fates, E_min_arg, recorder, has_states,
             eff_backend, workgroup_size
-        ) || _require_ka(eff_backend)
+        ) || _throw_unsupported_backend(
+            eff_backend, TestParticle, :TestParticleBorisPushersKAExt
+        )
         _trace_boris_collisional_device!(
             xv_out, xv_in, p, dt, t0, nt, collisions, alg, boundary, seed_u64,
             props, collision_counts, states_in, states_out, fates, E_min_arg,

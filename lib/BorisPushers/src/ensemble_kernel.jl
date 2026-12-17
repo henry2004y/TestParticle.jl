@@ -21,11 +21,12 @@ function EnsembleKernel(
         backend = _HostCPU();
         workgroup_size::Int = 256, pin::Union{Nothing, Bool} = nothing
     )
-    return EnsembleKernel{typeof(backend)}(backend, workgroup_size, pin)
+    b = _normalize_backend(backend)
+    return EnsembleKernel{typeof(b)}(b, workgroup_size, pin)
 end
 
-function EnsembleKernel(backend::B, workgroup_size::Int) where {B}
-    return EnsembleKernel{B}(backend, workgroup_size, nothing)
+function EnsembleKernel(backend, workgroup_size::Int)
+    return EnsembleKernel(backend; workgroup_size)
 end
 
 function _should_pin(
@@ -40,7 +41,7 @@ end
 
 function _pin_array!(backend, a::AbstractArray)
     _is_cpu_backend(backend) && return a
-    applicable(_pin_device_array!, backend, a) || _require_ka(backend)
+    applicable(_pin_device_array!, backend, a) || _throw_unsupported_backend(backend)
     return _pin_device_array!(backend, a)
 end
 
@@ -815,7 +816,7 @@ function _solve_raw!(
 
     applicable(
         _solve_device_raw!, Val(DeviceOut), backend, xv_current, xv_init, irange
-    ) || _require_ka(backend)
+    ) || _throw_unsupported_backend(backend)
     return _solve_device_raw!(
         Val(DeviceOut), backend, xv_current, xv_init, irange;
         dt, tspan, plan, workgroup_size, p_gpu, p_host, alg, nout, nt,
@@ -881,7 +882,8 @@ function _solve_kernel_serial(
         )
     end
 
-    applicable(_solve_device_serial, prob, backend, irange) || _require_ka(backend)
+    applicable(_solve_device_serial, prob, backend, irange) ||
+        _throw_unsupported_backend(backend)
     return _solve_device_serial(
         prob, backend, irange;
         dt, tspan, plan, save_start, save_end, save_everystep, workgroup_size,
@@ -951,6 +953,9 @@ end
         seed = nothing, u0 = nothing, props = nothing, pin::Bool = false
     )
     (; tspan, p) = prob
+    backend = _normalize_backend(backend)
+    (_is_cpu_backend(backend) || applicable(adapt_params, p, backend)) ||
+        _throw_unsupported_backend(backend)
     prob_u0 = prob.u0
     n_particles = trajectories
 
@@ -1073,7 +1078,7 @@ end
         copy(xv_init)
     else
         applicable(_alloc_device_zeros, backend, T, n_particles, 6) ||
-            _require_ka(backend)
+            _throw_unsupported_backend(backend)
         dev = _alloc_device_zeros(backend, T, n_particles, 6)
         copyto!(dev, xv_init)
         dev

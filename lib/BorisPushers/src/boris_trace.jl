@@ -65,15 +65,7 @@ function trace_boris!(
     end
     n == 0 && return xv_out
 
-    eff_backend = if backend !== nothing
-        backend
-    elseif _is_host_array(xv_in)
-        _HostCPU()
-    elseif applicable(_ka_get_backend, xv_in)
-        _ka_get_backend(xv_in)
-    else
-        _HostCPU()
-    end
+    eff_backend = _resolve_backend(xv_in, backend)
 
     if _is_cpu_backend(eff_backend)
         p_eff = _wrap_props(p, props)
@@ -93,7 +85,7 @@ function trace_boris!(
         applicable(
             _trace_boris_device!, xv_out, xv_in, p, dt, t0, nt, alg,
             props, eff_backend, workgroup_size
-        ) || _require_ka(eff_backend)
+        ) || _throw_unsupported_backend(eff_backend)
         _trace_boris_device!(
             xv_out, xv_in, p, dt, t0, nt, alg, props, eff_backend, workgroup_size
         )

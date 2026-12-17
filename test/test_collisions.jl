@@ -594,7 +594,11 @@ struct _DummyCollision <: TP.AbstractCollisionModel end
         @test ext !== nothing
         @test ext._adapt_coll_field(1.0, CPU()) == 1.0
         @test ext._adapt_coll_field(1.0, JLBackend()) == 1.0
+        @test ext._adapt_coll_field(sin, CPU()) === sin
         @test ext._adapt_collision(comp, CPU()) === comp
+        @test ext._adapt_collision(comp.models[1], CPU()) === comp.models[1]
+        @test ext._adapt_collision(comp.models[2], CPU()) === comp.models[2]
+        @test ext._adapt_collision(comp.models[3], CPU()) === comp.models[3]
         @test ext._adapt_collision(TP.NoCollision(), CPU()) === TP.NoCollision()
         @test ext._adapt_collision_bg(bg_p, CPU()) === bg_p
         @test ext._adapt_collision_bg(bg_n, CPU()) === bg_n

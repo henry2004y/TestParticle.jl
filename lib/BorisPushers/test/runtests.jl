@@ -3,6 +3,20 @@ using BorisPushers
 using StaticArrays
 using LinearAlgebra: norm
 
+struct _CustomMatrix{T, M <: AbstractMatrix{T}} <: AbstractMatrix{T}
+    data::M
+    allow_scalar::Bool
+end
+Base.size(m::_CustomMatrix) = size(m.data)
+function Base.getindex(m::_CustomMatrix, i::Int, j::Int)
+    m.allow_scalar || error("scalar indexing forbidden")
+    return m.data[i, j]
+end
+function Base.setindex!(m::_CustomMatrix, v, i::Int, j::Int)
+    m.allow_scalar || error("scalar indexing forbidden")
+    return (m.data[i, j] = v)
+end
+
 @testset "KernelAbstractions weakdep isolation" begin
     let loaded = Set(k.name for k in keys(Base.loaded_modules))
         for pkg in (
@@ -19,10 +33,71 @@ using LinearAlgebra: norm
         )
         sol_iso = solve(prob_iso, Boris(), EnsembleKernel(); dt = 0.1, trajectories = 2)
         @test length(sol_iso.u) == 2
+        sol_cpu_sym = solve(
+            prob_iso, Boris(), EnsembleKernel(:cpu); dt = 0.1, trajectories = 2
+        )
+        @test sol_cpu_sym.u[1].u[end] ≈ sol_iso.u[1].u[end]
         xv_iso = [0.0 0.0 0.0 1.0 0.0 0.0; 0.0 0.0 0.0 2.0 0.0 0.0]
         xv_iso_out = similar(xv_iso)
         trace_boris!(xv_iso_out, xv_iso, p_iso, 0.1, 0.0, 5, Boris())
         @test xv_iso_out[1, 1] > 0.0
+
+        # Unknown AbstractMatrix without KA is rejected before entering the CPU loop
+        bad_mat = _CustomMatrix(xv_iso, false)
+        err_stor = try
+            trace_boris!(similar(xv_iso), bad_mat, p_iso, 0.1, 0.0, 5, Boris())
+            nothing
+        catch e
+            e
+        end
+        @test err_stor isa ArgumentError
+        @test occursin("without KernelAbstractions.jl loaded", sprint(showerror, err_stor))
+
+        # Explicit host selection allows custom host matrices without KA
+        host_mat = _CustomMatrix(copy(xv_iso), true)
+        out_cpu_sym = similar(xv_iso)
+        trace_boris!(out_cpu_sym, host_mat, p_iso, 0.1, 0.0, 5, Boris(); backend = :cpu)
+        @test out_cpu_sym ≈ xv_iso_out
+        out_cpu_val = similar(xv_iso)
+        trace_boris!(
+            out_cpu_val, host_mat, p_iso, 0.1, 0.0, 5, Boris(); backend = Val(:cpu)
+        )
+        @test out_cpu_val ≈ xv_iso_out
+
+        # Inactive extension error mentions KernelAbstractions.jl
+        err_tb = try
+            trace_boris!(
+                similar(xv_iso), xv_iso, p_iso, 0.1, 0.0, 5, Boris(); backend = :gpu
+            )
+            nothing
+        catch e
+            e
+        end
+        @test err_tb isa ArgumentError
+        @test occursin("without KernelAbstractions.jl loaded", sprint(showerror, err_tb))
+
+        # EnsembleKernel(:gpu) validates backend before calling prob_func or fields
+        pf_calls = Ref(0)
+        b_calls = Ref(0)
+        p_cnt = (;
+            q2m = 1.0,
+            E = (r, t) -> (b_calls[] += 1; SA[0.0, 0.0, 0.0]),
+            B = (r, t) -> (b_calls[] += 1; SA[0.0, 0.0, 1.0]),
+        )
+        eprob_cnt = EnsembleProblem(
+            ODEProblem((u, p, t) -> u, SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 1.0), p_cnt);
+            prob_func = (pr, i, repeat) -> (pf_calls[] += 1; pr),
+        )
+        err_ek = try
+            solve(eprob_cnt, Boris(), EnsembleKernel(:gpu); dt = 0.1, trajectories = 2)
+            nothing
+        catch e
+            e
+        end
+        @test err_ek isa ArgumentError
+        @test occursin("without KernelAbstractions.jl loaded", sprint(showerror, err_ek))
+        @test pf_calls[] == 0
+        @test b_calls[] == 0
     end
 end
 
@@ -727,5 +802,44 @@ end
         @test_throws ArgumentError solve(
             prob_ms, Boris(), CPU(); dt = 0.1, trajectories = 2, device_output = true
         )
+
+        # With KA loaded, invalid backend reports Unsupported backend (not missing KA)
+        let pf_calls = Ref(0), b_calls = Ref(0)
+            p_cnt = (;
+                q2m = 1.0,
+                E = (r, t) -> (b_calls[] += 1; SA[0.0, 0.0, 0.0]),
+                B = (r, t) -> (b_calls[] += 1; SA[0.0, 0.0, 1.0]),
+            )
+            eprob_cnt = EnsembleProblem(
+                ODEProblem(
+                    (u, p, t) -> u, SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 1.0), p_cnt
+                );
+                prob_func = (pr, i, repeat) -> (pf_calls[] += 1; pr),
+            )
+            err_ek = try
+                solve(eprob_cnt, Boris(), EnsembleKernel(:gpu); dt = 0.1, trajectories = 2)
+                nothing
+            catch e
+                e
+            end
+            @test err_ek isa ArgumentError
+            msg_ek = sprint(showerror, err_ek)
+            @test occursin("Unsupported backend", msg_ek)
+            @test !occursin("without KernelAbstractions.jl loaded", msg_ek)
+            @test pf_calls[] == 0
+            @test b_calls[] == 0
+
+            xv_bad = [0.0 0.0 0.0 1.0 0.0 0.0]
+            err_tb = try
+                trace_boris!(similar(xv_bad), xv_bad, p_cnt, 0.1, 0.0, 2; backend = :gpu)
+                nothing
+            catch e
+                e
+            end
+            @test err_tb isa ArgumentError
+            msg_tb = sprint(showerror, err_tb)
+            @test occursin("Unsupported backend", msg_tb)
+            @test !occursin("without KernelAbstractions.jl loaded", msg_tb)
+        end
     end
 end
