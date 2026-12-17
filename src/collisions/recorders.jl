@@ -6,7 +6,7 @@
 Reaction channel category stored in [`CollisionEvent`](@ref):
 `REACTION_OTHER` (`0`), `REACTION_ELASTIC` (`1`), `REACTION_EXCITATION` (`2`),
 `REACTION_IONIZATION` (`3`), `REACTION_CHARGE_EXCHANGE` (`4`), `REACTION_CAPTURE` (`5`),
-and `REACTION_STRIPPING` (`6`).
+`REACTION_STRIPPING` (`6`), and `REACTION_PHOTOIONIZATION` (`7`).
 """
 @enum ReactionKind::Int8 begin
     REACTION_OTHER = Int8(0)
@@ -16,6 +16,7 @@ and `REACTION_STRIPPING` (`6`).
     REACTION_CHARGE_EXCHANGE = Int8(4)
     REACTION_CAPTURE = Int8(5)
     REACTION_STRIPPING = Int8(6)
+    REACTION_PHOTOIONIZATION = Int8(7)
 end
 
 """
@@ -60,8 +61,21 @@ Zero-overhead no-op collision recorder (default).
 struct NoRecorder <: AbstractCollisionRecorder end
 
 @inline _record_event!(::NoRecorder, args...) = nothing
+@inline function _record_event!(
+        rec::AbstractCollisionRecorder, t, r::SVector{3}, v_before::SVector{3},
+        v_after::SVector{3}, ΔE, E_sec, kind::ReactionKind,
+        species_idx::Int16, channel_idx::Int16, state_before::Int8, state_after::Int8,
+        ::SVector{3}, ::Real, ::Int16,
+    )
+    return _record_event!(
+        rec, t, r, v_before, v_after, ΔE, E_sec, kind,
+        species_idx, channel_idx, state_before, state_after,
+    )
+end
 _make_local_recorder(r::NoRecorder) = r
 _merge_recorder!(dst::NoRecorder, ::NoRecorder) = dst
+@inline _adapt_recorder_for_backend(r::NoRecorder, ::Any) = r
+@inline _sync_recorder_from_backend!(::AbstractCollisionRecorder, ::Any) = nothing
 
 """
     CollisionEventRecorder(T = Float64; max_events = typemax(Int))
@@ -302,4 +316,57 @@ function _merge_recorder!(
     dst.capture_counts .+= src.capture_counts
     dst.stripping_counts .+= src.stripping_counts
     return dst
+end
+
+"""
+    ExosphereRecorder(field::Exosphere.GriddedNeutralField; species = Proton, mass = nothing,
+                      weight = 1.0, default_species = 1, record_ena = true)
+
+Two-way kinetic collision recorder accumulating counter-balancing `MomentSource(dn, dmom, dE)`
+terms (and optionally emitted `NeutralParticle` ENAs from `ChargeExchangeCollision` events)
+into a `TwoWayCoupling` `Exosphere.GriddedNeutralField`. Requires `Exosphere.jl` to be
+loaded.
+
+In fluid mode (`record_ena = false` or `field.particles === nothing`), charge exchange deposits
+the net neutral-fluid momentum and energy exchange `(m * v_before - m_n * v_n, 0.5 * m * |v_before|^2 - 0.5 * m_n * |v_n|^2)`
+into `field.sources` with `dn = 0`. In kinetic-ENA mode (`record_ena = true` and `field.particles !== nothing`),
+charge exchange removes only the consumed background target's moments `(-1, -m_n * v_n, -0.5 * m_n * |v_n|^2)`
+from `field.sources` while depositing the outgoing ENA into `field.particles` without double-counting.
+"""
+struct ExosphereRecorder{F, T <: AbstractFloat} <: AbstractCollisionRecorder
+    field::F
+    mass::T
+    weight::T
+    default_species::Int32
+    record_ena::Bool
+    function ExosphereRecorder{F, T}(
+            field::F, mass::T, weight::T, default_species::Int32, record_ena::Bool
+        ) where {F, T <: AbstractFloat}
+        (isfinite(mass) && mass > zero(mass)) ||
+            throw(ArgumentError("Projectile `mass` must be positive and finite; got $mass."))
+        (isfinite(weight) && weight > zero(weight)) || throw(
+            ArgumentError("Macroparticle `weight` must be positive and finite; got $weight.")
+        )
+        default_species >= Int32(1) || throw(
+            ArgumentError(
+                "ExosphereRecorder `default_species` must be >= 1; got $default_species."
+            )
+        )
+        return new{F, T}(field, mass, weight, default_species, record_ena)
+    end
+end
+
+function ExosphereRecorder(args...; kwargs...)
+    throw(
+        ArgumentError(
+            "ExosphereRecorder requires Exosphere.jl. Run `using Exosphere` first."
+        )
+    )
+end
+
+function Adapt.adapt_structure(to, rec::ExosphereRecorder)
+    f_dev = Adapt.adapt(to, rec.field)
+    return ExosphereRecorder{typeof(f_dev), typeof(rec.mass)}(
+        f_dev, rec.mass, rec.weight, rec.default_species, rec.record_ena
+    )
 end

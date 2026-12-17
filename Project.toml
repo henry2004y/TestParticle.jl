@@ -23,6 +23,7 @@ StaticArrays = "90137ffa-7385-5640-81b9-e52037218182"
 
 [weakdeps]
 BorisPushers = "1e8b2ed2-ea1c-4b6e-b3f5-67c29d6bd197"
+Exosphere = "47cd2838-a960-420f-862c-bf8cfebb7396"
 JLD2 = "033835bb-8acc-5ee8-8aae-3f567f8a3819"
 KernelAbstractions = "63c18a36-062a-441e-b654-da1e3ab1ce7c"
 Meshes = "eacbb407-ea5a-433e-ab97-5258b1ca43fa"
@@ -31,6 +32,7 @@ RecursiveArrayTools = "731186ca-8d62-57ce-b412-fbd966d074cd"
 
 [extensions]
 TestParticleBorisPushersExt = "BorisPushers"
+TestParticleExosphereExt = "Exosphere"
 TestParticleJLD2Ext = "JLD2"
 TestParticleKernelAbstractionsExt = "KernelAbstractions"
 TestParticleMeshesExt = "Meshes"
@@ -42,6 +44,7 @@ Adapt = "4.4"
 BorisPushers = "0.3.2"
 ChunkSplitters = "3"
 DiffResults = "1"
+Exosphere = "0.1"
 FastInterpolations = "0.4.20"
 ForwardDiff = "1"
 FunctionWrappers = "1"
