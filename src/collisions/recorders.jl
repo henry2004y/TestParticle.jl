@@ -6,7 +6,7 @@
 Reaction channel category stored in [`CollisionEvent`](@ref):
 `REACTION_OTHER` (`0`), `REACTION_ELASTIC` (`1`), `REACTION_EXCITATION` (`2`),
 `REACTION_IONIZATION` (`3`), `REACTION_CHARGE_EXCHANGE` (`4`), `REACTION_CAPTURE` (`5`),
-and `REACTION_STRIPPING` (`6`).
+`REACTION_STRIPPING` (`6`), and `REACTION_PHOTOIONIZATION` (`7`).
 """
 @enum ReactionKind::Int8 begin
     REACTION_OTHER = Int8(0)
@@ -16,6 +16,7 @@ and `REACTION_STRIPPING` (`6`).
     REACTION_CHARGE_EXCHANGE = Int8(4)
     REACTION_CAPTURE = Int8(5)
     REACTION_STRIPPING = Int8(6)
+    REACTION_PHOTOIONIZATION = Int8(7)
 end
 
 """

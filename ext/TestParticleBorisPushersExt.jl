@@ -20,10 +20,11 @@ import TestParticle: TraceProblem, FullOrbit, RelativisticOrbit, AdaptiveHybrid,
     _segment_crossing_fraction, trace_first_crossing, trace_first_crossing!,
     trace_boris_subcycled!, trace_boris_collisional!, _run_backward_pass,
     AbstractCollisionModel, NoCollision, CompositeCollision,
-    BackgroundPlasma, BackgroundNeutral, LangevinCollision, CoulombCollision,
+    AbstractNeutralBackground, BackgroundPlasma, BackgroundNeutral,
+    LangevinCollision, CoulombCollision,
     TabulatedCrossSection, ElasticCollision, ChargeExchangeCollision,
     ExcitationCollision, IonizationCollision, MCCCollision,
-    NeutralAtmosphere, ChargeStateCollision,
+    NeutralAtmosphere, ChargeStateCollision, SpontaneousTransition, _ScaledRate,
     AbstractCollisionRecorder, NoRecorder, CollisionEventRecorder,
     RadialDepositionHistogram, ReactionKind,
     REACTION_IONIZATION, REACTION_EXCITATION, REACTION_CAPTURE, REACTION_STRIPPING,
@@ -1703,6 +1704,10 @@ end
 
 _adapt_coll_field(x::Union{Real, ZeroField, SVector}, ::CPU) = x
 _adapt_coll_field(x::Union{Real, ZeroField, SVector}, ::Backend) = x
+_adapt_coll_field(sr::_ScaledRate, ::CPU) = sr
+function _adapt_coll_field(sr::_ScaledRate, backend::Backend)
+    return _ScaledRate(sr.scale, _adapt_coll_field(sr.field, backend))
+end
 _adapt_coll_field(f, ::CPU) = f
 _adapt_coll_field(f, backend::Backend) = BorisPushers.adapt_field_to_gpu(f, backend)
 
@@ -1728,6 +1733,8 @@ function _adapt_collision_bg(bg::BackgroundNeutral, backend::Backend)
         bg.kB
     )
 end
+_adapt_collision_bg(bg::AbstractNeutralBackground, ::CPU) = bg
+_adapt_collision_bg(bg::AbstractNeutralBackground, backend::Backend) = Adapt.adapt(backend, bg)
 
 _adapt_collision(c::NoCollision, ::CPU) = c
 _adapt_collision(c::NoCollision, ::Backend) = c
@@ -1767,6 +1774,12 @@ end
 _adapt_collision(c::CompositeCollision, ::CPU) = c
 function _adapt_collision(c::CompositeCollision, backend::Backend)
     return CompositeCollision(map(m -> _adapt_collision(m, backend), c.models))
+end
+_adapt_collision(c::SpontaneousTransition, ::CPU) = c
+function _adapt_collision(c::SpontaneousTransition, backend::Backend)
+    return SpontaneousTransition(
+        _adapt_coll_field(c.rate, backend), c.new_state, c.kind, c.ν_max
+    )
 end
 _adapt_collision(c::AbstractCollisionModel, ::CPU) = c
 _adapt_collision(c::AbstractCollisionModel, backend::Backend) = Adapt.adapt(backend, c)

@@ -115,6 +115,14 @@ function Adapt.adapt_structure(to, bg::BackgroundPlasma)
 end
 
 """
+    AbstractNeutralBackground
+
+Abstract supertype for `isbits`-friendly background neutral gas descriptors used by
+[`MCCCollision`](@ref).
+"""
+abstract type AbstractNeutralBackground end
+
+"""
     BackgroundNeutral(m, n, T; u = ZeroField(), kB = KB_SI)
     BackgroundNeutral(; m, n, T, u = ZeroField(), kB = KB_SI)
 
@@ -122,7 +130,7 @@ Prescribed background neutral gas with particle mass `m` [kg], number density `n
 temperature `T` [K], and bulk velocity `u` [m/s]. `n`, `T`, and `u` may be constants or
 spatial/time callables.
 """
-struct BackgroundNeutral{M <: Real, N, T, U, K <: Real}
+struct BackgroundNeutral{M <: Real, N, T, U, K <: Real} <: AbstractNeutralBackground
     m::M
     n::N
     T::T
@@ -159,4 +167,66 @@ function Adapt.adapt_structure(to, bg::BackgroundNeutral)
         Adapt.adapt(to, bg.u),
         bg.kB
     )
+end
+
+@inline _neutral_mass(bg::BackgroundNeutral, ::Type{T}) where {T} = T(bg.m)
+
+@inline function _neutral_local_state(
+        bg::BackgroundNeutral, r::SVector{3, T}, t
+    ) where {T}
+    n_n = T(_eval_scalar(bg.n, r, t))
+    if n_n <= zero(T)
+        return (n = zero(T), u = zero(SVector{3, T}), T = zero(T))
+    end
+    T_n = max(zero(T), T(_eval_scalar(bg.T, r, t)))
+    u_n = SVector{3, T}(_eval_vec(bg.u, r, t))
+    return (n = n_n, u = u_n, T = T_n)
+end
+
+@inline _local_neutral_n(loc) = loc.n
+@inline _local_neutral_u(loc) = loc.u
+
+@inline function _local_neutral_vth_rms(
+        ::Type{T}, bg::BackgroundNeutral, loc, m_n::T
+    ) where {T}
+    return loc.T > zero(T) ? sqrt(T(3) * (T(bg.kB) / m_n) * loc.T) : zero(T)
+end
+
+"""
+    ExosphereBackground(model::Exosphere.AbstractNeutralModel; species = 1, kB = KB_SI)
+    ExosphereBackground(model::Exosphere.AbstractNeutralModel, scale::Exosphere.UnitScale; species = 1)
+    ExosphereBackground(pop::Exosphere.NeutralPopulation; kB = KB_SI)
+    ExosphereBackground(pop::Exosphere.NeutralPopulation, scale::Exosphere.UnitScale)
+
+Adapter wrapping an `Exosphere.jl` neutral model or `NeutralPopulation` as an
+[`AbstractNeutralBackground`](@ref) for [`MCCCollision`](@ref) and
+[`NeutralAtmosphere`](@ref). Requires `Exosphere.jl` to be loaded.
+"""
+struct ExosphereBackground{M, S, K <: Real} <: AbstractNeutralBackground
+    model::M
+    kB::K
+    function ExosphereBackground{M, S, K}(model::M, kB::K) where {M, S, K <: Real}
+        S isa Int && S >= 1 || throw(
+            ArgumentError(
+                "ExosphereBackground species index must be a positive Int; got $S."
+            )
+        )
+        isfinite(kB) && kB > zero(kB) || throw(
+            ArgumentError("Boltzmann constant `kB` must be positive and finite; got $kB.")
+        )
+        return new{M, S, K}(model, kB)
+    end
+end
+
+function ExosphereBackground(args...; kwargs...)
+    throw(
+        ArgumentError(
+            "ExosphereBackground requires Exosphere.jl. Run `using Exosphere` first."
+        )
+    )
+end
+
+function Adapt.adapt_structure(to, bg::ExosphereBackground{M, S}) where {M, S}
+    m_dev = Adapt.adapt(to, bg.model)
+    return ExosphereBackground{typeof(m_dev), S, typeof(bg.kB)}(m_dev, bg.kB)
 end
