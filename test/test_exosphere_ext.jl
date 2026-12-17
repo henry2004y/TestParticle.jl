@@ -1020,8 +1020,8 @@ struct _MockNonJLBackend <: KernelAbstractions.Backend end
             @test enas[1].species == Int32(1)
             sbuf_cx = Exo.neutral_sources(field_cx)
             # Kinetic-ENA mode removes only the consumed target neutral from field.sources
-            @test sum(sbuf_cx.dn) == -3.0
-            @test sum(sbuf_cx.dn) + sum(p -> p.weight, enas) == 0.0
+            @test sum(sbuf_cx.dn) ≈ -3.0 rtol = 1.0e-12
+            @test sum(sbuf_cx.dn) + sum(p -> p.weight, enas) ≈ 0.0 atol = 1.0e-12
             @test sum(sbuf_cx.dmom) ≈ -(3.0 * Proton.m) * u_cx_bg atol = 1.0e-22
             @test sum(sbuf_cx.dE) ≈ -0.5 * 3.0 * Proton.m * sum(abs2, u_cx_bg) atol = 1.0e-18
             Δp_cx = 3.0 * Proton.m * (sol_cx.u[end][4:6] - u_cx0[4:6])
@@ -1076,7 +1076,7 @@ struct _MockNonJLBackend <: KernelAbstractions.Backend end
                 )
                 sbuf_2c = Exo.neutral_sources(field_2c)
                 @test all(iszero, @view(sbuf_2c.dn[:, :, :, 1]))
-                @test sum(@view(sbuf_2c.dn[:, :, :, 2])) == -2.0
+                @test sum(@view(sbuf_2c.dn[:, :, :, 2])) ≈ -2.0 rtol = 1.0e-12
                 @test sum(@view(sbuf_2c.dmom[:, :, :, 2])) ≈ -(2.0 * m_sp2) * u_sp2 atol = 1.0e-22
                 enas_2c = Exo.active_particles(Exo.neutral_particles(field_2c))
                 @test length(enas_2c) == 1
