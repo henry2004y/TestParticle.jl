@@ -1564,7 +1564,7 @@ end
 
 Photoionization transition operator switching a particle's charge state to `new_state`
 (default `Int8(1)`) at rate `ν_photo * attenuation(r, t)` [s⁻¹] while preserving its
-velocity and logging [`REACTION_PHOTOIONIZATION`](@ref) events. `attenuation` may be a
+velocity and logging `REACTION_PHOTOIONIZATION` ([`ReactionKind`](@ref)) events. `attenuation` may be a
 scalar, callable `(r)` / `(r, t)`, `AbstractField`, or (with `Exosphere.jl` loaded) an
 `Exosphere.AbstractNeutralModel` or `Exosphere.ShadowCylinder`.
 """
