@@ -3,9 +3,11 @@ module TestParticleGUI
 using Inflate: inflate_zlib
 using Strata
 
-export AppState, SimParams, CustomConfig, BoundaryConfig, FieldModel, ActiveFieldBundle,
-    TrajectoryData, ExitFate, Vec3, Vec3f, State6, GCState5
+export AppState, SimParams, CustomConfig, SolverConfig, ParticleSpec, BoundaryConfig,
+    FieldModel, ActiveFieldBundle, TrajectoryData, ExitFate, StepMode, FixedDtMode,
+    BatchParamKind, Vec3, Vec3f, State6, GCState5
 export run_gui, render_screenshot, run_simulation!, run_custom_simulation!,
+    run_custom_ensemble!, generate_particle_batch, format_grid_inspector_lines,
     sync_custom_from_preset!, reset_custom_defaults!
 export compile_analytical_fields, preset_field_bundle, load_field_file,
     write_vtk, write_sample_field, sample_field_slice!, compile_expr_program, eval_eb!

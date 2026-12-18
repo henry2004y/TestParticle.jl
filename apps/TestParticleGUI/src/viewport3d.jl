@@ -99,6 +99,50 @@ function handle_viewport_input!(
     return nothing
 end
 
+@inline function _particle_color(p_idx::Int, light_mode::Bool)::ColorRGBA
+    k = mod1(p_idx, 10)
+    if light_mode
+        k == 1 && return rgba(2, 132, 199)
+        k == 2 && return rgba(217, 119, 6)
+        k == 3 && return rgba(5, 150, 105)
+        k == 4 && return rgba(225, 29, 72)
+        k == 5 && return rgba(124, 58, 237)
+        k == 6 && return rgba(13, 148, 136)
+        k == 7 && return rgba(234, 88, 12)
+        k == 8 && return rgba(37, 99, 235)
+        k == 9 && return rgba(190, 24, 93)
+        return rgba(101, 163, 13)
+    end
+    k == 1 && return rgba(56, 189, 248)
+    k == 2 && return rgba(251, 146, 60)
+    k == 3 && return rgba(52, 211, 153)
+    k == 4 && return rgba(244, 63, 94)
+    k == 5 && return rgba(167, 139, 250)
+    k == 6 && return rgba(45, 212, 191)
+    k == 7 && return rgba(251, 191, 36)
+    k == 8 && return rgba(96, 165, 250)
+    k == 9 && return rgba(244, 114, 182)
+    return rgba(163, 230, 53)
+end
+
+@inline function _time_sync_ndraw(ts::Vector{Float64}, t_cur::Float64)::Int
+    n = length(ts)
+    n == 0 && return 0
+    t_cur <= ts[1] && return 1
+    t_cur >= ts[n] && return n
+    lo = 1
+    hi = n
+    @inbounds while lo < hi
+        mid = (lo + hi + 1) >>> 1
+        if ts[mid] <= t_cur
+            lo = mid
+        else
+            hi = mid - 1
+        end
+    end
+    return lo
+end
+
 @inline function _lerp_orbit_color(t::Float32, light_mode::Bool)::ColorRGBA
     s = clamp(t, 0.0f0, 1.0f0)
     if light_mode
@@ -328,6 +372,151 @@ function _draw_boundary_wireframe!(
     return nothing
 end
 
+function _draw_single_orbit!(
+        list::DrawList,
+        cam::Camera3D,
+        center::Vec3f,
+        inv_span::Float32,
+        r::Rect,
+        data::TrajectoryData,
+        n_draw::Int,
+        use_b_grad::Bool,
+        solid_col::ColorRGBA,
+        stroke_w::Float32,
+        head_col::ColorRGBA,
+        head_r::Float32,
+        light_mode::Bool,
+    )::Nothing
+    n_total = length(data.xs)
+    n_draw >= 2 || return nothing
+    b_min_v = 0.0
+    b_span = 0.0
+    use_b_color = false
+    if use_b_grad && !isempty(data.bmag)
+        b_min_v, b_max_v = extrema(data.bmag)
+        b_span = b_max_v - b_min_v
+        use_b_color = b_span > 1.0e-9
+    end
+
+    prev_x = 0.0f0
+    prev_y = 0.0f0
+    @inbounds for i in 1:n_draw
+        sx, sy, _ = project_point(
+            cam, center, inv_span, r, data.xs[i], data.ys[i], data.zs[i],
+        )
+        is_break = i <= length(data.periodic_breaks) && data.periodic_breaks[i]
+        if i > 1 && !is_break
+            col = if use_b_color
+                cval = Float32((data.bmag[i] - b_min_v) / b_span)
+                _lerp_orbit_color(cval, light_mode)
+            else
+                solid_col
+            end
+            draw!(list, Line(Vec2(prev_x, prev_y), Vec2(sx, sy)), Stroke(col, stroke_w))
+        end
+        prev_x = sx
+        prev_y = sy
+    end
+    if !light_mode
+        draw!(
+            list, Circle(prev_x, prev_y, head_r + 3.2f0), Fill(with_alpha(head_col, 0x30)),
+        )
+    end
+    draw!(list, Circle(prev_x, prev_y, head_r), Fill(head_col))
+    return nothing
+end
+
+function _draw_single_gc!(
+        list::DrawList,
+        cam::Camera3D,
+        center::Vec3f,
+        inv_span::Float32,
+        r::Rect,
+        data::TrajectoryData,
+        n_draw::Int,
+        gc_col::ColorRGBA,
+    )::Nothing
+    (data.has_gc && length(data.gc_xs) >= 2 && n_draw >= 1) || return nothing
+    t_cur = data.ts[n_draw]
+    ngc = length(data.gc_xs)
+    prev_x = 0.0f0
+    prev_y = 0.0f0
+    drawn_gc = 0
+    @inbounds for i in 1:ngc
+        data.gc_ts[i] > t_cur && i > 1 && break
+        sx, sy, _ = project_point(
+            cam, center, inv_span, r, data.gc_xs[i], data.gc_ys[i], data.gc_zs[i],
+        )
+        if i > 1
+            draw!(list, Line(Vec2(prev_x, prev_y), Vec2(sx, sy)), Stroke(gc_col, 2.2f0))
+        end
+        prev_x = sx
+        prev_y = sy
+        drawn_gc = i
+    end
+    if drawn_gc >= 1
+        draw!(list, Circle(prev_x, prev_y, 3.6f0), Fill(gc_col))
+    end
+    return nothing
+end
+
+function _draw_viewport_chrome!(
+        list::DrawList,
+        ui::UIContext,
+        r::Rect,
+        cam::Camera3D,
+        params::SimParams,
+        length_unit::String,
+        has_gc_any::Bool,
+        hud_label::String,
+        orbit_legend_label::String,
+        light_mode::Bool,
+    )::Nothing
+    th = ui.theme
+    _draw_triad!(list, ui.atlas, cam, r, light_mode)
+
+    scen_idx = clamp(Int(params.scenario), 1, length(SCENARIO_NAMES))
+    base_title = isempty(hud_label) ? SCENARIO_NAMES[scen_idx] : hud_label
+    hud_title = base_title * " (" * length_unit * ")"
+    hud_sub = "Drag: Rotate  |  Scroll: Zoom"
+    pill_w = max(
+        248.0f0, min(r.w * 0.55f0, 24.0f0 + 7.2f0 * Float32(length(hud_title))),
+    )
+    pill_h = 42.0f0
+    px = r.x + 12.0f0
+    py = r.y + 10.0f0
+    pill_bg = light_mode ? rgba(248, 250, 252, 224) : rgba(12, 19, 34, 212)
+    pill_bd = light_mode ? rgba(148, 163, 184, 150) : rgba(56, 189, 248, 90)
+    draw!(list, RoundedRect(px, py, pill_w, pill_h, 6.0f0), Fill(pill_bg))
+    draw!(list, RoundedRect(px, py, pill_w, pill_h, 6.0f0), Stroke(pill_bd, 1.0f0))
+    draw_sdf_text!(
+        list, ui.atlas, px + 10.0f0, py + 6.0f0, hud_title, 13.0f0, th.text; bold = true,
+    )
+    draw_sdf_text!(list, ui.atlas, px + 10.0f0, py + 23.0f0, hud_sub, 11.0f0, th.text_muted)
+
+    leg_w = 152.0f0
+    leg_h = has_gc_any && params.show_gc ? 42.0f0 : 24.0f0
+    lx = r.x + r.w - leg_w - 12.0f0
+    ly = r.y + 10.0f0
+    if lx > px + pill_w + 10.0f0
+        draw!(list, RoundedRect(lx, ly, leg_w, leg_h, 6.0f0), Fill(pill_bg))
+        draw!(list, RoundedRect(lx, ly, leg_w, leg_h, 6.0f0), Stroke(pill_bd, 1.0f0))
+        orb_c = _lerp_orbit_color(0.25f0, light_mode)
+        draw!(list, Circle(lx + 14.0f0, ly + 12.0f0, 4.0f0), Fill(orb_c))
+        draw_sdf_text!(
+            list, ui.atlas, lx + 24.0f0, ly + 6.0f0, orbit_legend_label, 12.0f0, th.text,
+        )
+        if has_gc_any && params.show_gc
+            gc_c = light_mode ? rgba(225, 29, 72) : rgba(244, 63, 94)
+            draw!(list, Circle(lx + 14.0f0, ly + 30.0f0, 4.0f0), Fill(gc_c))
+            draw_sdf_text!(
+                list, ui.atlas, lx + 24.0f0, ly + 24.0f0, "Guiding Center", 12.0f0, th.text,
+            )
+        end
+    end
+    return nothing
+end
+
 function draw_viewport3d!(
         list::DrawList,
         ui::UIContext,
@@ -374,11 +563,11 @@ function draw_viewport3d!(
             _draw_dipole_guides!(list, cam, center, inv_span, r, params.p3, light_mode)
         elseif !is_custom && params.scenario == Int32(SCENARIO_XLINE)
             _draw_plane_grid!(
-                list, cam, center, inv_span, r, bmin, bmax, 0.0, grid_col, true
+                list, cam, center, inv_span, r, bmin, bmax, 0.0, grid_col, true,
             )
         else
             _draw_plane_grid!(
-                list, cam, center, inv_span, r, bmin, bmax, bmin.z, grid_col, false
+                list, cam, center, inv_span, r, bmin, bmax, bmin.z, grid_col, false,
             )
         end
     end
@@ -389,105 +578,146 @@ function draw_viewport3d!(
 
     n_total = length(data.xs)
     n_draw = n_total > 0 ? clamp(round(Int, Float64(play_frac) * n_total), 1, n_total) : 0
-
-    if params.show_full && n_draw >= 2
-        b_min_v = minimum(data.bmag)
-        b_max_v = maximum(data.bmag)
-        b_span = b_max_v - b_min_v
-        use_b_color = b_span > 1.0e-9
-
-        prev_x = 0.0f0
-        prev_y = 0.0f0
-        @inbounds for i in 1:n_draw
-            sx, sy, _ = project_point(
-                cam, center, inv_span, r, data.xs[i], data.ys[i], data.zs[i]
-            )
-            is_break = i <= length(data.periodic_breaks) && data.periodic_breaks[i]
-            if i > 1 && !is_break
-                cval = if use_b_color
-                    Float32((data.bmag[i] - b_min_v) / b_span)
-                else
-                    Float32(i - 1) / Float32(max(n_total - 1, 1))
-                end
-                col = _lerp_orbit_color(cval, light_mode)
-                draw!(list, Line(Vec2(prev_x, prev_y), Vec2(sx, sy)), Stroke(col, 1.7f0))
-            end
-            prev_x = sx
-            prev_y = sy
-        end
-        if !light_mode
-            draw!(list, Circle(prev_x, prev_y, 7.0f0), Fill(rgba(251, 191, 36, 48)))
-        end
-        draw!(list, Circle(prev_x, prev_y, 3.6f0), Fill(rgba(251, 191, 36)))
-    end
-
-    if params.show_gc && data.has_gc && length(data.gc_xs) >= 2 && n_draw >= 1
-        t_cur = data.ts[n_draw]
-        gc_col = light_mode ? rgba(225, 29, 72) : rgba(244, 63, 94)
-        ngc = length(data.gc_xs)
-        prev_x = 0.0f0
-        prev_y = 0.0f0
-        drawn_gc = 0
-        @inbounds for i in 1:ngc
-            data.gc_ts[i] > t_cur && i > 1 && break
-            sx, sy, _ = project_point(
-                cam, center, inv_span, r, data.gc_xs[i], data.gc_ys[i], data.gc_zs[i]
-            )
-            if i > 1
-                draw!(list, Line(Vec2(prev_x, prev_y), Vec2(sx, sy)), Stroke(gc_col, 2.4f0))
-            end
-            prev_x = sx
-            prev_y = sy
-            drawn_gc = i
-        end
-        if drawn_gc >= 1
-            draw!(list, Circle(prev_x, prev_y, 3.8f0), Fill(gc_col))
-        end
-    end
-
-    _draw_triad!(list, ui.atlas, cam, r, light_mode)
-
-    # Top-left compact HUD pill
-    scen_idx = clamp(Int(params.scenario), 1, length(SCENARIO_NAMES))
-    base_title = isempty(hud_label) ? SCENARIO_NAMES[scen_idx] : hud_label
-    hud_title = base_title * " (" * data.length_unit * ")"
-    hud_sub = "Drag: Rotate  |  Scroll: Zoom"
-    pill_w = max(
-        248.0f0, min(r.w * 0.55f0, 24.0f0 + 7.2f0 * Float32(length(hud_title))),
-    )
-    pill_h = 42.0f0
-    px = r.x + 12.0f0
-    py = r.y + 10.0f0
-    pill_bg = light_mode ? rgba(248, 250, 252, 224) : rgba(12, 19, 34, 212)
-    pill_bd = light_mode ? rgba(148, 163, 184, 150) : rgba(56, 189, 248, 90)
-    draw!(list, RoundedRect(px, py, pill_w, pill_h, 6.0f0), Fill(pill_bg))
-    draw!(list, RoundedRect(px, py, pill_w, pill_h, 6.0f0), Stroke(pill_bd, 1.0f0))
-    draw_sdf_text!(
-        list, ui.atlas, px + 10.0f0, py + 6.0f0, hud_title, 13.0f0, th.text; bold = true
-    )
-    draw_sdf_text!(list, ui.atlas, px + 10.0f0, py + 23.0f0, hud_sub, 11.0f0, th.text_muted)
-
-    # Top-right compact legend pill
-    leg_w = 152.0f0
-    leg_h = data.has_gc && params.show_gc ? 42.0f0 : 24.0f0
-    lx = r.x + r.w - leg_w - 12.0f0
-    ly = r.y + 10.0f0
-    if lx > px + pill_w + 10.0f0
-        draw!(list, RoundedRect(lx, ly, leg_w, leg_h, 6.0f0), Fill(pill_bg))
-        draw!(list, RoundedRect(lx, ly, leg_w, leg_h, 6.0f0), Stroke(pill_bd, 1.0f0))
-        orb_c = _lerp_orbit_color(0.25f0, light_mode)
-        draw!(list, Circle(lx + 14.0f0, ly + 12.0f0, 4.0f0), Fill(orb_c))
-        draw_sdf_text!(
-            list, ui.atlas, lx + 24.0f0, ly + 6.0f0, "Full Orbit", 12.0f0, th.text
+    if params.show_full
+        _draw_single_orbit!(
+            list, cam, center, inv_span, r, data, n_draw,
+            true, _lerp_orbit_color(0.25f0, light_mode), 1.7f0,
+            rgba(251, 191, 36), 3.6f0, light_mode,
         )
-        if data.has_gc && params.show_gc
-            gc_c = light_mode ? rgba(225, 29, 72) : rgba(244, 63, 94)
-            draw!(list, Circle(lx + 14.0f0, ly + 30.0f0, 4.0f0), Fill(gc_c))
-            draw_sdf_text!(
-                list, ui.atlas, lx + 24.0f0, ly + 24.0f0, "Guiding Center", 12.0f0, th.text
+    end
+    if params.show_gc
+        gc_col = light_mode ? rgba(225, 29, 72) : rgba(244, 63, 94)
+        _draw_single_gc!(list, cam, center, inv_span, r, data, n_draw, gc_col)
+    end
+
+    _draw_viewport_chrome!(
+        list, ui, r, cam, params, data.length_unit, data.has_gc,
+        hud_label, "Full Orbit", light_mode,
+    )
+    return nothing
+end
+
+function draw_viewport3d_ensemble!(
+        list::DrawList,
+        ui::UIContext,
+        r::Rect,
+        cam::Camera3D,
+        trajectories::Vector{TrajectoryData},
+        traj_particle_indices::Vector{Int32},
+        selected_particle::Int32,
+        unified_bmin::Vec3,
+        unified_bmax::Vec3,
+        params::SimParams,
+        play_frac::Float32,
+        light_mode::Bool;
+        hud_label::String = "",
+        is_custom::Bool = true,
+        color_by_b::Bool = false,
+        legend_label::String = "Particles",
+    )::Nothing
+    if length(trajectories) <= 1
+        d0 = isempty(trajectories) ? TrajectoryData() : trajectories[1]
+        return draw_viewport3d!(
+            list, ui, r, cam, d0, params, play_frac, light_mode;
+            hud_label = hud_label, is_custom = is_custom,
+        )
+    end
+    (r.w <= 8.0f0 || r.h <= 8.0f0) && return nothing
+    th = ui.theme
+
+    if light_mode
+        draw!(list, RoundedRect(r.x, r.y, r.w, r.h, th.radius_md), Fill(th.surface))
+    else
+        draw!(
+            list,
+            RoundedRect(r.x, r.y, r.w, r.h, th.radius_md),
+            GradientFill(rgba(7, 11, 24), rgba(15, 23, 44), 90.0f0, true),
+        )
+    end
+    draw!(list, RoundedRect(r.x, r.y, r.w, r.h, th.radius_md), Stroke(th.border, 1.0f0))
+
+    bmin = unified_bmin
+    bmax = unified_bmax
+    center = Vec3f(
+        Float32(0.5 * (bmin.x + bmax.x)),
+        Float32(0.5 * (bmin.y + bmax.y)),
+        Float32(0.5 * (bmin.z + bmax.z)),
+    )
+    span = max(
+        Float32(bmax.x - bmin.x),
+        Float32(bmax.y - bmin.y),
+        Float32(bmax.z - bmin.z),
+        1.0f-3,
+    )
+    inv_span = 1.0f0 / (0.55f0 * span)
+
+    if params.show_guides
+        grid_col = light_mode ? rgba(15, 23, 42, 24) : rgba(56, 189, 248, 28)
+        _draw_plane_grid!(
+            list, cam, center, inv_span, r, bmin, bmax, bmin.z, grid_col, false,
+        )
+    end
+
+    d_ref = trajectories[1]
+    _draw_boundary_wireframe!(
+        list, cam, center, inv_span, r, d_ref.boundary_snap, light_mode,
+    )
+
+    t_max_sim = 0.0
+    @inbounds for k in eachindex(trajectories)
+        dk = trajectories[k]
+        if !isempty(dk.ts) && dk.ts[end] > t_max_sim
+            t_max_sim = dk.ts[end]
+        end
+    end
+    t_cur = Float64(play_frac) * t_max_sim
+
+    sel_k = 0
+    has_gc_any = false
+    gc_col = light_mode ? rgba(225, 29, 72) : rgba(244, 63, 94)
+
+    for k in eachindex(trajectories)
+        dk = trajectories[k]
+        dk.has_gc && (has_gc_any = true)
+        p_idx = k <= length(traj_particle_indices) ? Int(traj_particle_indices[k]) : k
+        if Int32(p_idx) == selected_particle
+            sel_k = k
+            continue
+        end
+        n_draw = _time_sync_ndraw(dk.ts, t_cur)
+        pcol = _particle_color(p_idx, light_mode)
+        if params.show_full
+            _draw_single_orbit!(
+                list, cam, center, inv_span, r, dk, n_draw,
+                color_by_b, pcol, 1.45f0, pcol, 3.0f0, light_mode,
             )
+        end
+        if params.show_gc && dk.has_gc
+            _draw_single_gc!(list, cam, center, inv_span, r, dk, n_draw, gc_col)
         end
     end
 
+    if sel_k > 0
+        ds = trajectories[sel_k]
+        p_idx = sel_k <= length(traj_particle_indices) ?
+            Int(traj_particle_indices[sel_k]) : sel_k
+        n_draw = _time_sync_ndraw(ds.ts, t_cur)
+        pcol = _particle_color(p_idx, light_mode)
+        head_c = color_by_b ? rgba(251, 191, 36) : pcol
+        if params.show_full
+            _draw_single_orbit!(
+                list, cam, center, inv_span, r, ds, n_draw,
+                color_by_b, pcol, 2.3f0, head_c, 4.0f0, light_mode,
+            )
+        end
+        if params.show_gc && ds.has_gc
+            _draw_single_gc!(list, cam, center, inv_span, r, ds, n_draw, gc_col)
+        end
+    end
+
+    _draw_viewport_chrome!(
+        list, ui, r, cam, params, d_ref.length_unit, has_gc_any,
+        hud_label, legend_label, light_mode,
+    )
     return nothing
 end

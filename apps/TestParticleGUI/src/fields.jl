@@ -36,6 +36,25 @@ end
     FIELD_FILE = Int32(3)
 end
 
+@enum StepMode::Int32 begin
+    STEP_FIXED = Int32(1)
+    STEP_ADAPTIVE = Int32(2)
+end
+
+@enum FixedDtMode::Int32 begin
+    DT_AUTO_GYRO = Int32(1)
+    DT_MANUAL = Int32(2)
+end
+
+@enum BatchParamKind::Int32 begin
+    BATCH_PITCH = Int32(1)
+    BATCH_ENERGY = Int32(2)
+    BATCH_PHASE = Int32(3)
+    BATCH_X = Int32(4)
+    BATCH_Y = Int32(5)
+    BATCH_Z = Int32(6)
+end
+
 const FIELD_KIND_DIPOLE = Int32(1)
 const FIELD_KIND_CONST = Int32(2)
 const FIELD_KIND_XLINE = Int32(3)
@@ -66,6 +85,18 @@ const BOUNDARY_NAMES = String[
 ]
 
 const FIELD_SOURCE_NAMES = String["Preset", "Analytical", "Load File"]
+const STEP_MODE_NAMES = String["Fixed", "Adaptive"]
+const FIXED_DT_MODE_NAMES = String["Steps/gyro", "Manual dt"]
+const BATCH_PARAM_NAMES = String[
+    "Pitch [deg]",
+    "Energy [eV]",
+    "Phase [deg]",
+    "X [m]",
+    "Y [m]",
+    "Z [m]",
+]
+const COLOR_MODE_NAMES = String["Particle", "|B|"]
+const PLOT_SCOPE_NAMES = String["All", "Selected"]
 
 const ANALYTICAL_TEMPLATE_NAMES = String[
     "Uniform ExB",
@@ -176,6 +207,11 @@ mutable struct GridField3D
     cubic::Bool
     lo::Vec3
     hi::Vec3
+    is_uniform::Bool
+    b_min::Float64
+    b_max::Float64
+    e_min::Float64
+    e_max::Float64
 end
 
 function GridField3D()
@@ -188,6 +224,11 @@ function GridField3D()
         false,
         Vec3(-4.0, -4.0, -4.0),
         Vec3(4.0, 4.0, 4.0),
+        true,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
     )
 end
 
@@ -455,6 +496,33 @@ function _validate_grid_axes(
     return ""
 end
 
+function _is_uniform_axis(coords::Vector{Float64})::Bool
+    n = length(coords)
+    n <= 2 && return true
+    d0 = coords[2] - coords[1]
+    tol = max(abs(d0) * 1.0e-5, 1.0e-12)
+    @inbounds for i in 2:(n - 1)
+        abs((coords[i + 1] - coords[i]) - d0) > tol && return false
+    end
+    return true
+end
+
+function _vec_mag_extrema(
+        vx::Vector{Float64}, vy::Vector{Float64}, vz::Vector{Float64},
+    )::Tuple{Float64, Float64}
+    vmin = Inf
+    vmax = -Inf
+    @inbounds for i in eachindex(vx, vy, vz)
+        m = hypot(vx[i], vy[i], vz[i])
+        if isfinite(m)
+            m < vmin && (vmin = m)
+            m > vmax && (vmax = m)
+        end
+    end
+    isfinite(vmin) || return 0.0, 0.0
+    return vmin, vmax
+end
+
 function _grid_field_bundle(
         fname::String,
         xs::Vector{Float64},
@@ -481,10 +549,14 @@ function _grid_field_bundle(
     end
     glo = Vec3(xs[1], ys[1], zs[1])
     ghi = Vec3(xs[end], ys[end], zs[end])
+    is_uni = _is_uniform_axis(xs) && _is_uniform_axis(ys) && _is_uniform_axis(zs)
+    b_min, b_max = _vec_mag_extrema(bx, by, bz)
+    e_min, e_max = has_e ? _vec_mag_extrema(ex, ey, ez) : (0.0, 0.0)
     grid = GridField3D(
         xs, ys, zs, bx, by, bz, ex, ey, ez,
         Int32(nx), Int32(ny), Int32(nz),
         has_e, order == 3, glo, ghi,
+        is_uni, b_min, b_max, e_min, e_max,
     )
     dim_str = "$(nx)x$(ny)x$(nz)"
     ord_str = order == 3 ? "cubic" : "linear"
