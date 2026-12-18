@@ -119,7 +119,7 @@ function _csprng_bytes(n::Int)::Tuple{Bool, Vector{UInt8}}
         )
         return st == Int32(0), st == Int32(0) ? buf : UInt8[]
     end
-    isfile("/dev/urandom") || return false, UInt8[]
+    ischardev("/dev/urandom") || return false, UInt8[]
     return try
         io = open("/dev/urandom", "r")
         raw = try
