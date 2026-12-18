@@ -806,6 +806,12 @@ end
             app = AppState(; scenario = Int32(1))
             @test !app.mcp.active
 
+            # CSPRNG produces distinct 32-char lowercase hex secrets
+            s1 = TestParticleGUI._generate_secret_hex()
+            s2 = TestParticleGUI._generate_secret_hex()
+            @test length(s1) == 32 && length(s2) == 32 && s1 != s2
+            @test all(c -> ('0' <= c <= '9') || ('a' <= c <= 'f'), s1)
+
             # get_state
             is_err, c_state = TestParticleGUI.dispatch_agent_tool!(
                 app, "get_state", TestParticleGUI.j_obj(),
@@ -833,7 +839,8 @@ end
             @test app.params.species == Int32(2)
             @test app.params.p1 ≈ 2.0
 
-            # set_field analytical (compile error then valid magnetic bottle)
+            # set_field analytical (compile error does not mutate state or push undo)
+            undo_before_bad = length(app.agent_undo_stack)
             is_err_bad, c_bad = TestParticleGUI.dispatch_agent_tool!(
                 app,
                 "set_field",
@@ -844,6 +851,38 @@ end
             )
             @test is_err_bad
             @test !isempty(TestParticleGUI.j_str_field(c_bad.arr[1], "text"))
+            @test app.setup_mode == Int32(TestParticleGUI.SETUP_PRESET)
+            @test length(app.agent_undo_stack) == undo_before_bad
+
+            # Rejected set_preset / set_particles do not mutate state or push undo
+            is_err_sp, _ = TestParticleGUI.dispatch_agent_tool!(
+                app,
+                "set_preset",
+                TestParticleGUI.j_obj(
+                    "scenario" => TestParticleGUI.j_str("Earth Dipole"),
+                    "species" => TestParticleGUI.j_str("NoSuchSpecies"),
+                ),
+            )
+            @test is_err_sp
+            @test app.params.scenario == Int32(TestParticleGUI.SCENARIO_EXB)
+            @test length(app.agent_undo_stack) == undo_before_bad
+
+            is_err_part, _ = TestParticleGUI.dispatch_agent_tool!(
+                app,
+                "set_particles",
+                TestParticleGUI.j_obj(
+                    "particles" => TestParticleGUI.j_arr(
+                        TestParticleGUI.JsonVal[
+                            TestParticleGUI.j_obj(
+                                "species" => TestParticleGUI.j_str("Unknown"),
+                            ),
+                        ],
+                    ),
+                ),
+            )
+            @test is_err_part
+            @test app.setup_mode == Int32(TestParticleGUI.SETUP_PRESET)
+            @test length(app.agent_undo_stack) == undo_before_bad
 
             bottle_code = """
             L = 2.0
@@ -864,7 +903,43 @@ end
             @test app.setup_mode == Int32(TestParticleGUI.SETUP_CUSTOM)
             @test app.field_source == Int32(TestParticleGUI.FIELD_ANALYTICAL)
 
-            # set_particles batch sweep
+            # Resolved species charge/mass serialized cleanly & custom_synced_preset undo
+            app.custom_synced_preset = true
+            app.custom_user_edited = false
+            is_err_el, _ = TestParticleGUI.dispatch_agent_tool!(
+                app,
+                "set_particles",
+                TestParticleGUI.j_obj(
+                    "particles" => TestParticleGUI.j_arr(
+                        TestParticleGUI.JsonVal[
+                            TestParticleGUI.j_obj(
+                                "species" => TestParticleGUI.j_str("Electron"),
+                                "ek_ev" => TestParticleGUI.j_num(10.0),
+                            ),
+                        ],
+                    ),
+                ),
+            )
+            @test !is_err_el
+            @test !app.custom_synced_preset && app.custom_user_edited
+            is_err_gs, c_el = TestParticleGUI.dispatch_agent_tool!(
+                app, "get_state", TestParticleGUI.j_obj(),
+            )
+            @test !is_err_gs
+            ok_gs, _, gs_val = TestParticleGUI.json_parse(
+                TestParticleGUI.j_str_field(c_el.arr[1], "text"),
+            )
+            @test ok_gs
+            p0_el = TestParticleGUI.j_get(
+                TestParticleGUI.j_get(gs_val, "custom"), "particles",
+            ).arr[1]
+            @test TestParticleGUI.j_str_field(p0_el, "species") == "Electron"
+            @test TestParticleGUI.j_f64_field(p0_el, "q_c") ≈ TestParticleGUI.Q_ELECTRON
+            @test TestParticleGUI.j_f64_field(p0_el, "m_kg") ≈ TestParticleGUI.M_ELECTRON
+            ok_u_el, _ = TestParticleGUI.undo_agent_edit!(app)
+            @test ok_u_el && app.custom_synced_preset && !app.custom_user_edited
+
+            # set_particles batch sweep (restoring custom_synced_preset=false after undo)
             is_err, _ = TestParticleGUI.dispatch_agent_tool!(
                 app,
                 "set_particles",
@@ -894,7 +969,23 @@ end
             @test length(app.particles) == 4
             @test length(app.trajectories) == 4
 
-            # set_solver + set_boundary (invalid then valid)
+            # set_solver + set_boundary (invalid does not mutate or push undo)
+            undo_sv = length(app.agent_undo_stack)
+            is_err_sv, _ = TestParticleGUI.dispatch_agent_tool!(
+                app,
+                "set_solver",
+                TestParticleGUI.j_obj(
+                    "pusher" => TestParticleGUI.j_str("MB6"),
+                    "step_mode" => TestParticleGUI.j_str("Adaptive"),
+                    "use_dt_bounds" => TestParticleGUI.j_bool(true),
+                    "dt_min" => TestParticleGUI.j_num(1.0),
+                    "dt_max" => TestParticleGUI.j_num(0.1),
+                ),
+            )
+            @test is_err_sv
+            @test app.params.solver == Int32(TestParticleGUI.SOLVER_BORIS)
+            @test length(app.agent_undo_stack) == undo_sv
+
             is_err, _ = TestParticleGUI.dispatch_agent_tool!(
                 app,
                 "set_solver",
@@ -908,6 +999,8 @@ end
             @test !is_err
             @test app.params.solver == Int32(TestParticleGUI.SOLVER_MB4)
 
+            undo_bc = length(app.agent_undo_stack)
+            prev_bc_kind = app.bc.kind
             is_err_bc, _ = TestParticleGUI.dispatch_agent_tool!(
                 app,
                 "set_boundary",
@@ -930,6 +1023,8 @@ end
                 ),
             )
             @test is_err_bc
+            @test app.bc.kind == prev_bc_kind
+            @test length(app.agent_undo_stack) == undo_bc
 
             is_err, _ = TestParticleGUI.dispatch_agent_tool!(
                 app,
@@ -999,6 +1094,26 @@ end
                 TestParticleGUI.j_get(TestParticleGUI.j_get(tr1, "samples"), "t_s").arr,
             ) <= 25
 
+            # Out-of-range Int32 particle_id returns tool error cleanly (no InexactError)
+            is_err_pid, _ = TestParticleGUI.dispatch_agent_tool!(
+                app,
+                "analyze_trajectories",
+                TestParticleGUI.j_obj("particle_id" => TestParticleGUI.j_int(2147483648)),
+            )
+            @test is_err_pid
+
+            # Rejected set_view does not partially mutate plot_mode
+            prev_pm = app.plot_mode
+            is_err_view, _ = TestParticleGUI.dispatch_agent_tool!(
+                app,
+                "set_view",
+                TestParticleGUI.j_obj(
+                    "plot_mode" => TestParticleGUI.j_str("Field Slice"),
+                    "sidebar_tab" => TestParticleGUI.j_str("NonexistentTab"),
+                ),
+            )
+            @test is_err_view && app.plot_mode == prev_pm
+
             # set_view (field slice + camera)
             is_err, _ = TestParticleGUI.dispatch_agent_tool!(
                 app,
@@ -1067,6 +1182,31 @@ end
                 ),
             )
             @test !is_err && app.field_bundle.has_grid_bounds
+
+            # Unwritable plot_csv path returns tool error cleanly without throwing IOError
+            is_err_io, _ = TestParticleGUI.dispatch_agent_tool!(
+                app,
+                "export_outputs",
+                TestParticleGUI.j_obj(
+                    "kind" => TestParticleGUI.j_str("plot_csv"),
+                    "path" => TestParticleGUI.j_str(joinpath(shot_path, "nested.csv")),
+                ),
+            )
+            @test is_err_io
+
+            # Invalid file field leaves existing field_bundle and undo stack intact
+            undo_f = length(app.agent_undo_stack)
+            is_err_f, _ = TestParticleGUI.dispatch_agent_tool!(
+                app,
+                "set_field",
+                TestParticleGUI.j_obj(
+                    "source" => TestParticleGUI.j_str("file"),
+                    "path" => TestParticleGUI.j_str(joinpath(tmp, "does_not_exist.vtk")),
+                ),
+            )
+            @test is_err_f
+            @test app.field_source == Int32(TestParticleGUI.FIELD_FILE)
+            @test length(app.agent_undo_stack) == undo_f
 
             # Undo restores previous state step-by-step
             n_before = length(app.agent_undo_stack)
@@ -1224,6 +1364,40 @@ end
                     @test !TestParticleGUI.j_bool_field(res_obj, "isError", true)
                     @test length(TestParticleGUI.j_get(res_obj, "content").arr) == 2
 
+                    # Content-Length integer overflow (typemax(Int)) -> 413 cleanly
+                    raw_overflow = Vector{UInt8}(
+                        codeunits(
+                            "POST /mcp HTTP/1.1\r\n" * host_h *
+                                "\r\nContent-Length: " * string(typemax(Int)) * "\r\n\r\n",
+                        ),
+                    )
+                    done_cli, _, _ = TestParticleGUI._parse_http_client_response(
+                        Vector{UInt8}(
+                            codeunits(
+                                "HTTP/1.1 200 OK\r\nContent-Length: " *
+                                    string(typemax(Int)) * "\r\n\r\nok",
+                            ),
+                        ),
+                        length(
+                            codeunits(
+                                "HTTP/1.1 200 OK\r\nContent-Length: " *
+                                    string(typemax(Int)) * "\r\n\r\nok",
+                            ),
+                        ),
+                        true,
+                    )
+                    @test !done_cli
+                    ep_ovf = Strata.IOPollEndpoint(; rx_capacity = 65536)
+                    @test Strata.io_open_tcp!(
+                        ep_ovf, "127.0.0.1", app.mcp.port; timeout_ms = Int32(1000),
+                    )
+                    try
+                        st413, _ = _test_http_roundtrip!(ep_ovf, app.mcp, app, String(raw_overflow))
+                        @test st413 == 413
+                    finally
+                        Strata.io_close!(ep_ovf)
+                    end
+
                     # _process_stdio_line! attaches to live GUI via agent.json
                     headless_box = AppState[]
                     # Pump server in a background task while stdio forwards synchronously
@@ -1245,6 +1419,25 @@ end
                         @test emit1 && occursin("Curvature Drift", resp1)
                         @test app.params.scenario == Int32(TestParticleGUI.SCENARIO_CURVATURE)
                         @test isempty(headless_box)
+
+                        # Wrong token on live server returns JSON-RPC error, does NOT replay headless
+                        saved_disc = read(dfile, String)
+                        ok_d, _, dv = TestParticleGUI.json_parse(saved_disc)
+                        @test ok_d
+                        TestParticleGUI.j_set!(dv, "token", TestParticleGUI.j_str("wrongtoken123456"))
+                        write(dfile, TestParticleGUI.json_string(dv) * "\n")
+                        emit_401, resp_401 = TestParticleGUI._process_stdio_line!(
+                            "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\"," *
+                                "\"params\":{\"name\":\"set_preset\"," *
+                                "\"arguments\":{\"scenario\":\"Earth Dipole\"}}}",
+                            headless_box,
+                            tmp,
+                        )
+                        @test emit_401 && occursin("\"id\":12", resp_401) &&
+                            occursin("-32000", resp_401) && occursin("401", resp_401)
+                        @test app.params.scenario == Int32(TestParticleGUI.SCENARIO_CURVATURE)
+                        @test isempty(headless_box)
+                        write(dfile, saved_disc)
                     finally
                         stop_pump[] = true
                         wait(pump_task)
@@ -1271,7 +1464,62 @@ end
             end
             @test !isfile(dfile)
 
-            # After GUI server stops, _process_stdio_line! falls back to headless AppState
+            # Premature EOF / dropped connection after send does not replay to headless
+            drop_listener = Strata.IOPollEndpoint(; rx_capacity = 256)
+            @test Strata.io_listen_tcp!(drop_listener; host = "127.0.0.1", port = UInt16(0))
+            try
+                drop_port = Strata.io_local_port(drop_listener)
+                write(
+                    dfile,
+                    TestParticleGUI.json_string(
+                        TestParticleGUI.j_obj(
+                            "pid" => TestParticleGUI.j_int(Int64(getpid())),
+                            "port" => TestParticleGUI.j_int(Int64(drop_port)),
+                            "require_auth" => TestParticleGUI.j_bool(false),
+                        ),
+                    ) * "\n",
+                )
+                drop_task = @async begin
+                    deadline_d = time_ns() + UInt64(2_000_000_000)
+                    ep_cli = Strata.IOPollEndpoint(; rx_capacity = 1024)
+                    while time_ns() < deadline_d
+                        if Strata.io_has_pending_accept(drop_listener)
+                            Strata.io_accept_tcp!(drop_listener, ep_cli)
+                            Strata.io_poll_read!(ep_cli; timeout_ms = Int32(200))
+                            Strata.io_close!(ep_cli)
+                            break
+                        end
+                        sleep(0.002)
+                    end
+                end
+                headless_eof = AppState[]
+                emit_eof, resp_eof = TestParticleGUI._process_stdio_line!(
+                    "{\"jsonrpc\":\"2.0\",\"id\":13,\"method\":\"ping\"}",
+                    headless_eof,
+                    tmp,
+                )
+                wait(drop_task)
+                @test emit_eof && occursin("\"id\":13", resp_eof) && occursin("-32000", resp_eof)
+                @test isempty(headless_eof)
+            finally
+                Strata.io_close!(drop_listener)
+                rm(dfile; force = true)
+            end
+
+            # Discovery ownership check: stopping srv1 preserves srv2's agent.json
+            srv1 = TestParticleGUI.McpServer(; config_dir = tmp)
+            srv2 = TestParticleGUI.McpServer(; config_dir = tmp)
+            @test TestParticleGUI.mcp_server_start!(srv1; port = UInt16(0), config_dir = tmp)
+            @test TestParticleGUI.mcp_server_start!(srv2; port = UInt16(0), config_dir = tmp)
+            @test srv1.port != srv2.port
+            TestParticleGUI.mcp_server_stop!(srv1)
+            @test isfile(dfile)
+            ok_own, p_own, _ = TestParticleGUI._read_live_agent_discovery(tmp)
+            @test ok_own && p_own == srv2.port
+            TestParticleGUI.mcp_server_stop!(srv2)
+            @test !isfile(dfile)
+
+            # Unreachable discovery fallback to headless AppState
             headless_box2 = AppState[]
             emit2, resp2 = TestParticleGUI._process_stdio_line!(
                 "{\"jsonrpc\":\"2.0\",\"id\":11,\"method\":\"ping\"}",

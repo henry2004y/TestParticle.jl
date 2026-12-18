@@ -2412,9 +2412,20 @@ function _render_agent_modal!(ui::UIContext, app::AppState)::Nothing
         height = 26.0f0, weight = 1.0f0,
     )
     if new_auth != srv.require_auth
-        srv.require_auth = new_auth
-        if srv.active && srv.require_auth && isempty(srv.token)
-            srv.token = load_or_create_agent_token(srv.config_dir)
+        if new_auth && isempty(srv.token)
+            tok = load_or_create_agent_token(srv.config_dir)
+            if isempty(tok)
+                push_toast!(
+                    app.toasts,
+                    "Failed to generate secure bearer token";
+                    severity = TOAST_ERROR,
+                )
+            else
+                srv.token = tok
+                srv.require_auth = true
+            end
+        else
+            srv.require_auth = new_auth
         end
         _update_mcp_status_strings!(srv)
         srv.active && _write_agent_discovery!(srv)
@@ -2427,8 +2438,15 @@ function _render_agent_modal!(ui::UIContext, app::AppState)::Nothing
             min_w = 135.0f0, height = 26.0f0,
             bg = th.surface_alt, bg_hover = th.border, bg_active = th.accent,
         )
-        mcp_regenerate_token!(srv)
-        push_toast!(app.toasts, "Agent bearer token regenerated"; severity = TOAST_INFO)
+        new_tok = mcp_regenerate_token!(srv)
+        if isempty(new_tok)
+            push_toast!(
+                app.toasts, "Failed to generate secure bearer token";
+                severity = TOAST_ERROR,
+            )
+        else
+            push_toast!(app.toasts, "Agent bearer token regenerated"; severity = TOAST_INFO)
+        end
     end
     end_container!(ui)
 

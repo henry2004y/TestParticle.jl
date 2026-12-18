@@ -26,6 +26,8 @@ struct AgentSnapshot
     setup_mode::Int32
     params::SimParams
     custom::CustomConfig
+    custom_synced_preset::Bool
+    custom_user_edited::Bool
     solver_cfg::SolverConfig
     bc::BoundaryConfig
     particles::Vector{ParticleSpec}
@@ -69,6 +71,7 @@ mutable struct McpServer
     require_auth::Bool
     token::String
     session_id::String
+    owner_id::String
     request_count::Int64
     last_client_ns::UInt64
     last_error::String
@@ -91,49 +94,48 @@ function _default_agent_config_dir()::String
     return joinpath(pwd(), ".testparticle-gui")
 end
 
-@inline function _splitmix64(x::UInt64)::UInt64
-    z = x + UInt64(0x9e3779b97f4a7c15)
-    z = (z ⊻ (z >> 30)) * UInt64(0xbf58476d1ce4e5b9)
-    z = (z ⊻ (z >> 27)) * UInt64(0x94d049bb133111eb)
-    return z ⊻ (z >> 31)
+function _bytes_to_hex(raw::Vector{UInt8})::String
+    n = length(raw)
+    out = Vector{UInt8}(undef, 2 * n)
+    @inbounds for i in 1:n
+        b = raw[i]
+        hi = (b >> 4) & 0x0f
+        lo = b & 0x0f
+        out[2 * i - 1] = hi < 0x0a ? UInt8('0') + hi : UInt8('a') + (hi - 0x0a)
+        out[2 * i] = lo < 0x0a ? UInt8('0') + lo : UInt8('a') + (lo - 0x0a)
+    end
+    return String(out)
 end
 
-function _append_hex_u64!(buf::Vector{UInt8}, off::Int, v::UInt64)::Nothing
-    @inbounds for k in 0:15
-        nib = UInt8((v >> ((15 - k) * 4)) & UInt64(0x0f))
-        buf[off + k] = nib < 0x0a ? UInt8('0') + nib : UInt8('a') + (nib - 0x0a)
+function _csprng_bytes(n::Int)::Tuple{Bool, Vector{UInt8}}
+    n <= 0 && return true, UInt8[]
+    if Sys.iswindows()
+        buf = Vector{UInt8}(undef, n)
+        st = ccall(
+            (:BCryptGenRandom, "bcrypt.dll"),
+            Int32,
+            (Ptr{Cvoid}, Ptr{UInt8}, UInt32, UInt32),
+            C_NULL, buf, UInt32(n), UInt32(0x00000002),
+        )
+        return st == Int32(0), st == Int32(0) ? buf : UInt8[]
     end
-    return nothing
+    isfile("/dev/urandom") || return false, UInt8[]
+    return try
+        io = open("/dev/urandom", "r")
+        raw = try
+            read(io, n)
+        finally
+            close(io)
+        end
+        length(raw) == n ? (true, raw) : (false, UInt8[])
+    catch
+        false, UInt8[]
+    end
 end
 
 function _generate_secret_hex()::String
-    s1 = time_ns() ⊻ (UInt64(getpid()) * UInt64(0x9e3779b97f4a7c15))
-    s2 = s1 ⊻ UInt64(objectid(Vector{UInt8}(undef, 1)))
-    if !Sys.iswindows() && isfile("/dev/urandom")
-        try
-            raw = open("/dev/urandom", "r") do io
-                read(io, 16)
-            end
-            if length(raw) == 16
-                out = Vector{UInt8}(undef, 32)
-                @inbounds for i in 1:16
-                    b = raw[i]
-                    hi = (b >> 4) & 0x0f
-                    lo = b & 0x0f
-                    out[2 * i - 1] = hi < 0x0a ? UInt8('0') + hi : UInt8('a') + (hi - 0x0a)
-                    out[2 * i] = lo < 0x0a ? UInt8('0') + lo : UInt8('a') + (lo - 0x0a)
-                end
-                return String(out)
-            end
-        catch
-        end
-    end
-    w1 = _splitmix64(s1)
-    w2 = _splitmix64(s2 ⊻ time_ns())
-    out = Vector{UInt8}(undef, 32)
-    _append_hex_u64!(out, 1, w1)
-    _append_hex_u64!(out, 17, w2)
-    return String(out)
+    ok, raw = _csprng_bytes(16)
+    return ok ? _bytes_to_hex(raw) : ""
 end
 
 function _mask_token_preview(tok::String)::String
@@ -162,6 +164,7 @@ function McpServer(; config_dir::String = _default_agent_config_dir())
         UInt16(0),
         false,
         true,
+        "",
         "",
         "",
         Int64(0),
@@ -220,6 +223,7 @@ function load_or_create_agent_token(config_dir::String)::String
         end
     end
     tok = _generate_secret_hex()
+    isempty(tok) && return ""
     save_agent_token!(config_dir, tok)
     return tok
 end
@@ -265,44 +269,150 @@ function save_agent_prefs!(
     end
 end
 
+function _acquire_discovery_lock(config_dir::String)::String
+    _ensure_dir(config_dir) || return ""
+    lock_dir = joinpath(config_dir, "agent.lock")
+    for _ in 1:50
+        ok_mk = try
+            mkdir(lock_dir)
+            true
+        catch
+            false
+        end
+        ok_mk && return lock_dir
+        if isdir(lock_dir)
+            age = try
+                time() - mtime(lock_dir)
+            catch
+                0.0
+            end
+            if age > 10.0
+                try
+                    rm(lock_dir; force = true, recursive = true)
+                catch
+                end
+            end
+        end
+        sleep(0.002)
+    end
+    return ""
+end
+
+function _release_discovery_lock!(lock_dir::String)::Nothing
+    isempty(lock_dir) && return nothing
+    try
+        rm(lock_dir; force = true, recursive = true)
+    catch
+    end
+    return nothing
+end
+
 function _write_agent_discovery!(srv::McpServer)::Bool
     srv.active || return false
     _ensure_dir(srv.config_dir) || return false
+    lock_dir = _acquire_discovery_lock(srv.config_dir)
+    isempty(lock_dir) && return false
+
     dpath = joinpath(srv.config_dir, "agent.json")
+    tmp_path = joinpath(
+        srv.config_dir,
+        "agent.json." * string(getpid()) * "." * string(srv.port) * "." * srv.owner_id * ".tmp",
+    )
     url = "http://127.0.0.1:" * string(srv.port) * "/mcp"
     obj = j_obj(
         "pid" => j_int(Int64(getpid())),
         "port" => j_int(Int64(srv.port)),
+        "instance_id" => j_str(srv.owner_id),
         "url" => j_str(url),
         "require_auth" => j_bool(srv.require_auth),
         "token" => j_str(srv.require_auth ? srv.token : ""),
     )
     return try
-        open(dpath, "w") do io
+        io = open(tmp_path, "w")
+        try
             write(io, json_string(obj))
             write(io, UInt8('\n'))
+        finally
+            close(io)
         end
         if !Sys.iswindows()
             try
-                chmod(dpath, 0o600)
+                chmod(tmp_path, 0o600)
             catch
             end
         end
+        mv(tmp_path, dpath; force = true)
         srv.discovery_path = dpath
         true
     catch
+        if isfile(tmp_path)
+            try
+                rm(tmp_path; force = true)
+            catch
+            end
+        end
         false
+    finally
+        _release_discovery_lock!(lock_dir)
     end
 end
 
 function _remove_agent_discovery!(srv::McpServer)::Nothing
     dpath = srv.discovery_path
-    if !isempty(dpath) && isfile(dpath)
-        try
-            rm(dpath; force = true)
-        catch
+    isempty(dpath) && return nothing
+    lock_dir = _acquire_discovery_lock(srv.config_dir)
+    try
+        if isfile(dpath)
+            raw = try
+                read(dpath, String)
+            catch
+                ""
+            end
+            ok, _, val = json_parse(raw)
+            if ok && val.kind == J_OBJ
+                file_pid = j_i64_field(val, "pid", Int64(-1))
+                file_port = j_i64_field(val, "port", Int64(-1))
+                file_iid = j_str_field(val, "instance_id", "")
+                same_owner = file_pid == Int64(getpid()) &&
+                    file_port == Int64(srv.port) &&
+                    (isempty(file_iid) || file_iid == srv.owner_id)
+                if same_owner
+                    try
+                        rm(dpath; force = true)
+                    catch
+                    end
+                end
+            end
         end
+    finally
+        _release_discovery_lock!(lock_dir)
     end
     srv.discovery_path = ""
     return nothing
+end
+
+macro _caught_error_msg(err)
+    return quote
+        let _e = $(esc(err))
+            if _e isa Base.IOError
+                _e.msg
+            elseif _e isa SystemError
+                _e.prefix
+            elseif _e isa ArgumentError
+                _m = _e.msg
+                _m isa String ? _m : "Invalid argument"
+            elseif _e isa InexactError
+                "Numeric value out of range"
+            elseif _e isa DomainError
+                "Numeric domain error"
+            elseif _e isa BoundsError
+                "Index out of bounds"
+            elseif _e isa ErrorException
+                _m = _e.msg
+                _m isa String ? _m : "Internal tool error"
+            else
+                "Internal tool error"
+            end
+        end
+    end
 end

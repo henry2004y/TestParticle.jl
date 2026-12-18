@@ -7,6 +7,11 @@ const MCP_SERVER_NAME = "testparticle-gui"
 const MCP_SERVER_VERSION = "0.1.0"
 const MCP_IDLE_TIMEOUT_NS = UInt64(60_000_000_000)
 
+const MCP_FWD_OK = Int32(0)
+const MCP_FWD_UNREACHABLE = Int32(1)
+const MCP_FWD_SEND_FAILED = Int32(2)
+const MCP_FWD_RECV_FAILED = Int32(3)
+
 function _reset_mcp_conn!(c::McpConn)::Nothing
     io_close!(c.ep)
     c.rx_len = 0
@@ -50,10 +55,25 @@ function mcp_server_start!(
     )::Bool
     mcp_server_stop!(srv)
     isempty(config_dir) || (srv.config_dir = config_dir)
+    if isempty(srv.token)
+        srv.token = load_or_create_agent_token(srv.config_dir)
+    end
     if srv.require_auth && isempty(srv.token)
-        srv.token = load_or_create_agent_token(srv.config_dir)
-    elseif isempty(srv.token)
-        srv.token = load_or_create_agent_token(srv.config_dir)
+        srv.last_error = "Failed to generate secure bearer token"
+        srv.active = false
+        srv.port = UInt16(0)
+        _update_mcp_status_strings!(srv)
+        return false
+    end
+
+    sid = _generate_secret_hex()
+    oid = _generate_secret_hex()
+    if isempty(sid) || isempty(oid)
+        srv.last_error = "Failed to generate secure session ID"
+        srv.active = false
+        srv.port = UInt16(0)
+        _update_mcp_status_strings!(srv)
+        return false
     end
 
     ok = io_listen_tcp!(srv.listener; host = "127.0.0.1", port = port, backlog = Int32(8))
@@ -72,7 +92,8 @@ function mcp_server_start!(
 
     srv.port = io_local_port(srv.listener)
     srv.active = true
-    srv.session_id = _generate_secret_hex()
+    srv.session_id = sid
+    srv.owner_id = oid
     srv.last_error = ""
     _write_agent_discovery!(srv)
     _update_mcp_status_strings!(srv)
@@ -87,13 +108,20 @@ function mcp_server_stop!(srv::McpServer)::Nothing
     _remove_agent_discovery!(srv)
     srv.active = false
     srv.port = UInt16(0)
+    srv.owner_id = ""
     _update_mcp_status_strings!(srv)
     return nothing
 end
 
 function mcp_regenerate_token!(srv::McpServer)::String
     tok = _generate_secret_hex()
+    if isempty(tok)
+        srv.last_error = "Failed to generate secure bearer token"
+        _update_mcp_status_strings!(srv)
+        return ""
+    end
     srv.token = tok
+    srv.last_error = ""
     save_agent_token!(srv.config_dir, tok)
     srv.active && _write_agent_discovery!(srv)
     _update_mcp_status_strings!(srv)
@@ -271,7 +299,14 @@ function _handle_mcp_jsonrpc!(
         tname = j_str_field(params, "name", "")
         isempty(tname) && return 200, _jsonrpc_err(id_val, -32602, "Missing tool name")
         targs = j_has(params, "arguments") ? j_get(params, "arguments") : j_obj()
-        is_err, content = dispatch_agent_tool!(app, tname, targs)
+        is_err, content = try
+            dispatch_agent_tool!(app, tname, targs)
+        catch err
+            detail = @_caught_error_msg(err)
+            return 200, _jsonrpc_err(
+                    id_val, -32603, "Internal error in tool '" * tname * "': " * detail,
+                )
+        end
         res = j_obj("content" => content, "isError" => j_bool(is_err))
         return 200, _jsonrpc_ok(id_val, res)
     end
@@ -350,6 +385,7 @@ function _try_process_http!(srv::McpServer, app::AppState, c::McpConn)::Bool
     auth = ""
     conn_hdr = ""
     content_len = 0
+    has_content_len = false
     has_chunked = false
 
     for i in 2:length(lines)
@@ -368,12 +404,14 @@ function _try_process_http!(srv::McpServer, app::AppState, c::McpConn)::Bool
             conn_hdr = lowercase(v)
         elseif k == "content-length"
             parsed = tryparse(Int, v)
-            if parsed === nothing || parsed < 0
+            if parsed === nothing || parsed < 0 ||
+                    (has_content_len && parsed != content_len)
                 _queue_http_response!(
                     c, 400, "Bad Request", "text/plain", "Invalid Content-Length", "", true,
                 )
                 return true
             end
+            has_content_len = true
             content_len = parsed
         elseif k == "transfer-encoding" && !isempty(v) && lowercase(v) != "identity"
             has_chunked = true
@@ -387,7 +425,7 @@ function _try_process_http!(srv::McpServer, app::AppState, c::McpConn)::Bool
         )
         return true
     end
-    if hdr_end + content_len > MCP_MAX_RX_BYTES
+    if hdr_end > MCP_MAX_RX_BYTES || content_len > MCP_MAX_RX_BYTES - hdr_end
         _queue_http_response!(
             c, 413, "Payload Too Large", "text/plain", "Request body too large", "", true,
         )
@@ -453,7 +491,8 @@ function _try_process_http!(srv::McpServer, app::AppState, c::McpConn)::Bool
         )
         return true
     elseif method == "DELETE"
-        srv.session_id = _generate_secret_hex()
+        new_sid = _generate_secret_hex()
+        isempty(new_sid) || (srv.session_id = new_sid)
         _queue_http_response!(
             c, 200, "OK", "application/json",
             json_string(j_obj("closed" => j_bool(true))), srv.session_id, close_conn,
@@ -620,7 +659,7 @@ function _parse_http_client_response(
         end
     end
     if clen >= 0
-        len < hdr_end + clen && return false, status, ""
+        clen > len - hdr_end && return false, status, ""
         body = clen > 0 ? String(buf[(hdr_end + 1):(hdr_end + clen)]) : ""
         return true, status, body
     elseif eof
@@ -632,9 +671,10 @@ end
 
 function _stdio_forward_http(
         port::UInt16, token::String, body_str::String,
-    )::Tuple{Bool, Int, String}
+    )::Tuple{Int32, Int, String}
     ep = IOPollEndpoint(; rx_capacity = 65536)
-    io_open_tcp!(ep, "127.0.0.1", port; timeout_ms = Int32(300)) || return false, 0, ""
+    io_open_tcp!(ep, "127.0.0.1", port; timeout_ms = Int32(300)) ||
+        return MCP_FWD_UNREACHABLE, 0, ""
     try
         req_io = IOBuffer()
         write(req_io, "POST /mcp HTTP/1.1\r\n")
@@ -655,13 +695,13 @@ function _stdio_forward_http(
         while off < tot && time_ns() < deadline_tx
             if io_poll_writable(ep)
                 w = io_send_tcp(ep, req_bytes, off, tot - off)
-                w < 0 && return false, 0, ""
+                w < 0 && return MCP_FWD_SEND_FAILED, 0, ""
                 off += w
             else
                 sleep(0.002)
             end
         end
-        off < tot && return false, 0, ""
+        off < tot && return MCP_FWD_SEND_FAILED, 0, ""
 
         rx = UInt8[]
         deadline_rx = time_ns() + UInt64(30_000_000_000)
@@ -678,14 +718,23 @@ function _stdio_forward_http(
                 eof = true
             end
             done, status, resp_body = _parse_http_client_response(rx, length(rx), eof)
-            done && return true, status, resp_body
-            eof && return false, 0, ""
+            done && return MCP_FWD_OK, status, resp_body
+            eof && return MCP_FWD_RECV_FAILED, 0, ""
             nr == 0 && sleep(0.002)
         end
-        return false, 0, ""
+        return MCP_FWD_RECV_FAILED, 0, ""
     finally
         io_close!(ep)
     end
+end
+
+function _extract_jsonrpc_id(clean::String)::Tuple{Bool, JsonVal}
+    ok, _, req = json_parse(clean)
+    (ok && req.kind == J_OBJ) || return true, j_null()
+    method = j_str_field(req, "method", "")
+    has_id = j_has(req, "id")
+    (!has_id || startswith(method, "notifications/")) && return false, j_null()
+    return true, j_get(req, "id")
 end
 
 function _process_stdio_line!(
@@ -700,10 +749,26 @@ function _process_stdio_line!(
 
     found, port, tok = _read_live_agent_discovery(config_dir)
     if found
-        ok_fwd, status, resp_body = _stdio_forward_http(port, tok, clean)
-        if ok_fwd
+        outcome, status, resp_body = _stdio_forward_http(port, tok, clean)
+        if outcome == MCP_FWD_OK
             status == 202 && return false, ""
             status == 200 && return true, String(strip(resp_body))
+            wants_reply, id_val = _extract_jsonrpc_id(clean)
+            wants_reply || return false, ""
+            detail = String(strip(resp_body))
+            msg = isempty(detail) ?
+                ("Live GUI MCP server returned HTTP " * string(status)) :
+                ("Live GUI MCP server returned HTTP " * string(status) * ": " * detail)
+            return true, _jsonrpc_err(id_val, -32000, msg)
+        elseif outcome == MCP_FWD_SEND_FAILED || outcome == MCP_FWD_RECV_FAILED
+            wants_reply, id_val = _extract_jsonrpc_id(clean)
+            wants_reply || return false, ""
+            msg = outcome == MCP_FWD_SEND_FAILED ?
+                "Failed while sending request to live GUI MCP server; " *
+                "request was not replayed." :
+                "Timed out or lost connection waiting for live GUI MCP server; " *
+                "request was not replayed."
+            return true, _jsonrpc_err(id_val, -32000, msg)
         end
     end
 

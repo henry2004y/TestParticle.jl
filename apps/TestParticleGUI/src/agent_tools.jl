@@ -24,6 +24,8 @@ function capture_agent_snapshot(app::AppState, label::String)::AgentSnapshot
         app.setup_mode,
         copy_sim_params(app.params),
         copy_custom_config(app.custom),
+        app.custom_synced_preset,
+        app.custom_user_edited,
         copy_solver_config(app.solver_cfg),
         copy_boundary(app.bc),
         parts,
@@ -45,14 +47,12 @@ function _push_agent_snapshot!(app::AppState, label::String)::Nothing
     return nothing
 end
 
-function undo_agent_edit!(app::AppState)::Tuple{Bool, String}
-    if isempty(app.agent_undo_stack)
-        return false, "Nothing to undo."
-    end
-    snap = pop!(app.agent_undo_stack)
+function _restore_agent_snapshot!(app::AppState, snap::AgentSnapshot)::Nothing
     app.setup_mode = snap.setup_mode
     app.params = copy_sim_params(snap.params)
     app.custom = copy_custom_config(snap.custom)
+    app.custom_synced_preset = snap.custom_synced_preset
+    app.custom_user_edited = snap.custom_user_edited
     app.solver_cfg = copy_solver_config(snap.solver_cfg)
     app.bc = copy_boundary(snap.bc)
     app.particles = ParticleSpec[copy_particle(p) for p in snap.particles]
@@ -79,6 +79,15 @@ function undo_agent_edit!(app::AppState)::Tuple{Bool, String}
     _update_field_ui_cache!(app)
     refresh_simulation!(app)
     app.plot_mode == Int32(4) && _refresh_slice!(app)
+    return nothing
+end
+
+function undo_agent_edit!(app::AppState)::Tuple{Bool, String}
+    if isempty(app.agent_undo_stack)
+        return false, "Nothing to undo."
+    end
+    snap = pop!(app.agent_undo_stack)
+    _restore_agent_snapshot!(app, snap)
     app.agent_last_action = "Undid: " * snap.label
     push_toast!(app.toasts, "Undid agent edit: " * snap.label; severity = TOAST_INFO)
     return true, snap.label
@@ -126,12 +135,22 @@ function _exit_fate_slug(f::ExitFate)::String
     return "active"
 end
 
+function _json_to_i64_checked(v::JsonVal)::Tuple{Bool, Int64}
+    v.kind == J_NUM || return false, Int64(0)
+    if v.is_int
+        return true, v.i
+    elseif isfinite(v.n) && v.n >= -9.0e18 && v.n <= 9.0e18
+        return true, round(Int64, v.n)
+    end
+    return false, Int64(0)
+end
+
 function _match_named_choice(
         v::JsonVal, names::Vector{String}, default_idx::Int32 = Int32(0),
     )::Int32
     if v.kind == J_NUM
-        iv = v.is_int ? Int(v.i) : round(Int, v.n)
-        if iv >= 1 && iv <= length(names)
+        ok_i, iv = _json_to_i64_checked(v)
+        if ok_i && iv >= Int64(1) && iv <= Int64(length(names))
             return Int32(iv)
         end
         return default_idx
@@ -166,12 +185,13 @@ end
 function _particle_to_json(p::ParticleSpec, idx::Int)::JsonVal
     sp_idx = clamp(Int(p.species_idx), 1, length(CUSTOM_SPECIES_NAMES))
     ic_idx = clamp(Int(p.ic_mode), 1, length(IC_MODE_NAMES))
+    q_val, m_val = _resolve_particle_qm(p)
     return j_obj(
         "id" => j_int(idx),
         "enabled" => j_bool(p.enabled),
         "species" => j_str(CUSTOM_SPECIES_NAMES[sp_idx]),
-        "q_c" => j_num(p.q_c),
-        "m_kg" => j_num(p.m_kg),
+        "q_c" => j_num(q_val),
+        "m_kg" => j_num(m_val),
         "ic_mode" => j_str(IC_MODE_NAMES[ic_idx]),
         "position_m" => j_arr(JsonVal[j_num(p.x0), j_num(p.y0), j_num(p.z0)]),
         "velocity_m_s" => j_arr(JsonVal[j_num(p.vx0), j_num(p.vy0), j_num(p.vz0)]),
@@ -369,6 +389,53 @@ function _tool_set_preset(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
         new_scen = sc
     end
 
+    new_params = copy_sim_params(app.params)
+    if new_scen != app.params.scenario
+        default_params!(new_params, new_scen)
+    end
+    if j_has(args, "species")
+        sp = _match_named_choice(j_get(args, "species"), SPECIES_NAMES, Int32(0))
+        sp == Int32(0) && return _tool_text_result(
+            "Invalid species for preset mode (expected Proton or Electron).";
+            is_error = true,
+        )
+        new_params.species = sp
+    end
+
+    specs = slider_specs(new_scen)
+    if j_has(args, "p1")
+        new_params.p1 = clamp(j_f64_field(args, "p1", new_params.p1), Float64(specs[1].min_val), Float64(specs[1].max_val))
+    end
+    if j_has(args, "p2")
+        new_params.p2 = clamp(j_f64_field(args, "p2", new_params.p2), Float64(specs[2].min_val), Float64(specs[2].max_val))
+    end
+    if j_has(args, "p3")
+        new_params.p3 = clamp(j_f64_field(args, "p3", new_params.p3), Float64(specs[3].min_val), Float64(specs[3].max_val))
+    end
+    if j_has(args, "p4")
+        new_params.p4 = clamp(j_f64_field(args, "p4", new_params.p4), Float64(specs[4].min_val), Float64(specs[4].max_val))
+    end
+
+    # Readable aliases per preset scenario
+    if new_scen == Int32(SCENARIO_DIPOLE)
+        j_has(args, "ek_mev") && (new_params.p1 = clamp(j_f64_field(args, "ek_mev"), Float64(specs[1].min_val), Float64(specs[1].max_val)))
+        j_has(args, "pitch_deg") && (new_params.p2 = clamp(j_f64_field(args, "pitch_deg"), Float64(specs[2].min_val), Float64(specs[2].max_val)))
+        j_has(args, "l_shell") && (new_params.p3 = clamp(j_f64_field(args, "l_shell"), Float64(specs[3].min_val), Float64(specs[3].max_val)))
+    elseif new_scen == Int32(SCENARIO_EXB)
+        j_has(args, "ex_nv_m") && (new_params.p1 = clamp(j_f64_field(args, "ex_nv_m"), Float64(specs[1].min_val), Float64(specs[1].max_val)))
+        j_has(args, "bz_nt") && (new_params.p2 = clamp(j_f64_field(args, "bz_nt"), Float64(specs[2].min_val), Float64(specs[2].max_val)))
+        j_has(args, "vy0") && (new_params.p3 = clamp(j_f64_field(args, "vy0"), Float64(specs[3].min_val), Float64(specs[3].max_val)))
+    elseif new_scen == Int32(SCENARIO_XLINE)
+        j_has(args, "ek_kev") && (new_params.p1 = clamp(j_f64_field(args, "ek_kev"), Float64(specs[1].min_val), Float64(specs[1].max_val)))
+        j_has(args, "ey_mv_m") && (new_params.p2 = clamp(j_f64_field(args, "ey_mv_m"), Float64(specs[2].min_val), Float64(specs[2].max_val)))
+        j_has(args, "bn_nt") && (new_params.p3 = clamp(j_f64_field(args, "bn_nt"), Float64(specs[3].min_val), Float64(specs[3].max_val)))
+    else
+        j_has(args, "b0_nt") && (new_params.p1 = clamp(j_f64_field(args, "b0_nt"), Float64(specs[1].min_val), Float64(specs[1].max_val)))
+        j_has(args, "vy0") && (new_params.p2 = clamp(j_f64_field(args, "vy0"), Float64(specs[2].min_val), Float64(specs[2].max_val)))
+        j_has(args, "vz0") && (new_params.p3 = clamp(j_f64_field(args, "vz0"), Float64(specs[3].min_val), Float64(specs[3].max_val)))
+    end
+    j_has(args, "t_end") && (new_params.p4 = clamp(j_f64_field(args, "t_end"), Float64(specs[4].min_val), Float64(specs[4].max_val)))
+
     _push_agent_snapshot!(app, "set_preset")
     old_unit = app.setup_mode == Int32(SETUP_CUSTOM) ?
         1.0 : _preset_unit_to_si(app.params.scenario)
@@ -376,7 +443,6 @@ function _tool_set_preset(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
     scen_changed = new_scen != app.params.scenario || app.setup_mode != Int32(SETUP_PRESET)
 
     if new_scen != app.params.scenario
-        default_params!(app.params, new_scen)
         reset_camera!(app.cam, new_scen)
         if !app.solver_cfg.user_edited
             app.solver_cfg.steps_per_gyro = (
@@ -389,52 +455,10 @@ function _tool_set_preset(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
         reset_camera!(app.cam, new_scen)
     end
     _rescale_active_bc!(app, old_unit, new_unit)
+    app.params = new_params
     app.setup_mode = Int32(SETUP_PRESET)
     app.field_source = Int32(FIELD_PRESET)
     app.preset_field_idx = new_scen
-
-    if j_has(args, "species")
-        sp = _match_named_choice(j_get(args, "species"), SPECIES_NAMES, Int32(0))
-        sp == Int32(0) && return _tool_text_result(
-            "Invalid species for preset mode (expected Proton or Electron).";
-            is_error = true,
-        )
-        app.params.species = sp
-    end
-
-    specs = slider_specs(new_scen)
-    if j_has(args, "p1")
-        app.params.p1 = clamp(j_f64_field(args, "p1", app.params.p1), Float64(specs[1].min_val), Float64(specs[1].max_val))
-    end
-    if j_has(args, "p2")
-        app.params.p2 = clamp(j_f64_field(args, "p2", app.params.p2), Float64(specs[2].min_val), Float64(specs[2].max_val))
-    end
-    if j_has(args, "p3")
-        app.params.p3 = clamp(j_f64_field(args, "p3", app.params.p3), Float64(specs[3].min_val), Float64(specs[3].max_val))
-    end
-    if j_has(args, "p4")
-        app.params.p4 = clamp(j_f64_field(args, "p4", app.params.p4), Float64(specs[4].min_val), Float64(specs[4].max_val))
-    end
-
-    # Readable aliases per preset scenario
-    if new_scen == Int32(SCENARIO_DIPOLE)
-        j_has(args, "ek_mev") && (app.params.p1 = clamp(j_f64_field(args, "ek_mev"), Float64(specs[1].min_val), Float64(specs[1].max_val)))
-        j_has(args, "pitch_deg") && (app.params.p2 = clamp(j_f64_field(args, "pitch_deg"), Float64(specs[2].min_val), Float64(specs[2].max_val)))
-        j_has(args, "l_shell") && (app.params.p3 = clamp(j_f64_field(args, "l_shell"), Float64(specs[3].min_val), Float64(specs[3].max_val)))
-    elseif new_scen == Int32(SCENARIO_EXB)
-        j_has(args, "ex_nv_m") && (app.params.p1 = clamp(j_f64_field(args, "ex_nv_m"), Float64(specs[1].min_val), Float64(specs[1].max_val)))
-        j_has(args, "bz_nt") && (app.params.p2 = clamp(j_f64_field(args, "bz_nt"), Float64(specs[2].min_val), Float64(specs[2].max_val)))
-        j_has(args, "vy0") && (app.params.p3 = clamp(j_f64_field(args, "vy0"), Float64(specs[3].min_val), Float64(specs[3].max_val)))
-    elseif new_scen == Int32(SCENARIO_XLINE)
-        j_has(args, "ek_kev") && (app.params.p1 = clamp(j_f64_field(args, "ek_kev"), Float64(specs[1].min_val), Float64(specs[1].max_val)))
-        j_has(args, "ey_mv_m") && (app.params.p2 = clamp(j_f64_field(args, "ey_mv_m"), Float64(specs[2].min_val), Float64(specs[2].max_val)))
-        j_has(args, "bn_nt") && (app.params.p3 = clamp(j_f64_field(args, "bn_nt"), Float64(specs[3].min_val), Float64(specs[3].max_val)))
-    else
-        j_has(args, "b0_nt") && (app.params.p1 = clamp(j_f64_field(args, "b0_nt"), Float64(specs[1].min_val), Float64(specs[1].max_val)))
-        j_has(args, "vy0") && (app.params.p2 = clamp(j_f64_field(args, "vy0"), Float64(specs[2].min_val), Float64(specs[2].max_val)))
-        j_has(args, "vz0") && (app.params.p3 = clamp(j_f64_field(args, "vz0"), Float64(specs[3].min_val), Float64(specs[3].max_val)))
-    end
-    j_has(args, "t_end") && (app.params.p4 = clamp(j_f64_field(args, "t_end"), Float64(specs[4].min_val), Float64(specs[4].max_val)))
 
     _sync_sliders_from_params!(app)
     app.field_bundle = preset_field_bundle(new_scen, app.params)
@@ -465,8 +489,6 @@ function _tool_set_field(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
         end
     end
 
-    _push_agent_snapshot!(app, "set_field (" * src_str * ")")
-
     if src_str == "preset"
         pf = j_has(args, "scenario") ?
             _match_named_choice(j_get(args, "scenario"), SCENARIO_NAMES, Int32(0)) :
@@ -474,6 +496,7 @@ function _tool_set_field(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
         pf == Int32(0) && return _tool_text_result(
             "Invalid preset field scenario."; is_error = true,
         )
+        _push_agent_snapshot!(app, "set_field (preset)")
         _ensure_custom_mode!(app)
         app.field_source = Int32(FIELD_PRESET)
         app.preset_field_idx = pf
@@ -494,15 +517,20 @@ function _tool_set_field(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
             "Analytical field requires non-empty 'code' (assigning Bx/By/Bz).";
             is_error = true,
         )
-        code_buffer_set!(app.code_buf, code)
-        _apply_analytical_code!(app)
-        refresh_simulation!(app)
-        app.plot_mode == Int32(4) && _refresh_slice!(app)
-        if !isempty(app.field_bundle.error_msg)
+        bundle = compile_analytical_fields(code)
+        if !isempty(bundle.error_msg)
             return _tool_text_result(
-                "Analytical field error: " * app.field_bundle.error_msg; is_error = true,
+                "Analytical field error: " * bundle.error_msg; is_error = true,
             )
         end
+        _push_agent_snapshot!(app, "set_field (analytical)")
+        code_buffer_set!(app.code_buf, code)
+        app.field_bundle = bundle
+        app.field_source = Int32(FIELD_ANALYTICAL)
+        _update_field_ui_cache!(app)
+        _activate_custom_field!(app, bundle)
+        refresh_simulation!(app)
+        app.plot_mode == Int32(4) && _refresh_slice!(app)
         _notify_agent_mutation!(app, "set_field (Analytical)")
         return _tool_json_result(_state_summary_json(app))
     elseif src_str == "file"
@@ -511,32 +539,38 @@ function _tool_set_field(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
             "File field requires 'path' to .vtk, .vti, .vtr, or .field.";
             is_error = true,
         )
+        new_order = app.interp_order
         if j_has(args, "interp_order")
             ov = j_get(args, "interp_order")
             if ov.kind == J_NUM
-                iv = ov.is_int ? Int(ov.i) : round(Int, ov.n)
-                app.interp_order = iv >= 2 ? Int32(2) : Int32(1)
+                ok_i, iv = _json_to_i64_checked(ov)
+                ok_i && (new_order = iv >= Int64(2) ? Int32(2) : Int32(1))
             elseif ov.kind == J_STR
-                app.interp_order = lowercase(strip(ov.s)) == "cubic" ? Int32(2) : Int32(1)
+                new_order = lowercase(strip(ov.s)) == "cubic" ? Int32(2) : Int32(1)
             end
         end
+        ord = new_order == Int32(2) ? 3 : 1
+        bundle = load_field_file(fpath; order = ord)
+        if !isempty(bundle.error_msg)
+            return _tool_text_result(
+                "Field file error: " * bundle.error_msg; is_error = true,
+            )
+        end
+        _push_agent_snapshot!(app, "set_field (file)")
+        app.interp_order = new_order
         app.file_path_buf = TextBuffer(fpath; capacity = 1024)
-        _apply_loaded_file!(app, fpath)
-        if isempty(app.field_bundle.error_msg) &&
-                j_bool_field(args, "use_grid_bounds", false) &&
-                app.field_bundle.has_grid_bounds
+        app.field_bundle = bundle
+        app.field_source = Int32(FIELD_FILE)
+        _update_field_ui_cache!(app)
+        _activate_custom_field!(app, bundle)
+        if j_bool_field(args, "use_grid_bounds", false) && bundle.has_grid_bounds
             app.bc.kind = Int32(BC_ABSORBING_BOX)
-            app.bc.lo = app.field_bundle.grid_lo
-            app.bc.hi = app.field_bundle.grid_hi
+            app.bc.lo = bundle.grid_lo
+            app.bc.hi = bundle.grid_hi
             _reset_all_spinboxes!(app.spins)
         end
         refresh_simulation!(app)
         app.plot_mode == Int32(4) && _refresh_slice!(app)
-        if !isempty(app.field_bundle.error_msg)
-            return _tool_text_result(
-                "Field file error: " * app.field_bundle.error_msg; is_error = true,
-            )
-        end
         _notify_agent_mutation!(app, "set_field (" * basename(fpath) * ")")
         return _tool_json_result(_state_summary_json(app))
     end
@@ -554,9 +588,15 @@ function _parse_particle_obj(obj::JsonVal, base::ParticleSpec)::Tuple{Bool, Stri
         sp = _match_named_choice(j_get(obj, "species"), CUSTOM_SPECIES_NAMES, Int32(0))
         sp == Int32(0) && return false, "Invalid particle species.", p
         p.species_idx = sp
+        if sp != Int32(4)
+            p.q_c, p.m_kg = _resolve_particle_qm(p)
+        end
     end
     j_has(obj, "q_c") && (p.q_c = j_f64_field(obj, "q_c", p.q_c))
     j_has(obj, "m_kg") && (p.m_kg = j_f64_field(obj, "m_kg", p.m_kg))
+    if p.species_idx == Int32(4) && p.m_kg <= 0.0
+        return false, "Custom species mass 'm_kg' must be positive.", p
+    end
     if j_has(obj, "ic_mode")
         icm = _match_named_choice(j_get(obj, "ic_mode"), IC_MODE_NAMES, Int32(0))
         icm == Int32(0) && return false, "Invalid ic_mode (Cartesian or Pitch/Energy).", p
@@ -590,8 +630,8 @@ end
 
 function _match_batch_param(v::JsonVal)::Int32
     if v.kind == J_NUM
-        iv = v.is_int ? Int(v.i) : round(Int, v.n)
-        (iv >= 1 && iv <= 6) && return Int32(iv)
+        ok_i, iv = _json_to_i64_checked(v)
+        (ok_i && iv >= Int64(1) && iv <= Int64(6)) && return Int32(iv)
         return Int32(0)
     elseif v.kind == J_STR
         s = lowercase(String(strip(v.s)))
@@ -607,15 +647,27 @@ end
 
 function _tool_set_particles(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
     args.kind == J_OBJ || return _tool_text_result("Expected JSON object"; is_error = true)
-    _push_agent_snapshot!(app, "set_particles")
-    _ensure_custom_mode!(app)
+
+    from_preset_sync = app.setup_mode != Int32(SETUP_CUSTOM) &&
+        app.field_source == Int32(FIELD_PRESET)
+    new_custom = copy_custom_config(app.custom)
+    from_preset_sync && sync_custom_from_preset!(new_custom, app.params)
 
     if j_has(args, "relativistic")
-        app.custom.relativistic = j_bool_field(args, "relativistic", app.custom.relativistic)
+        new_custom.relativistic = j_bool_field(args, "relativistic", new_custom.relativistic)
     end
     if j_has(args, "t_end")
-        app.custom.t_end = max(j_f64_field(args, "t_end", app.custom.t_end), 1.0e-9)
+        new_custom.t_end = max(j_f64_field(args, "t_end", new_custom.t_end), 1.0e-9)
     end
+
+    has_new_parts = false
+    has_batch = false
+    new_parts = ParticleSpec[]
+    new_bp = app.batch_param
+    new_cnt = Int(app.batch_count)
+    new_vmin = app.batch_min
+    new_vmax = app.batch_max
+    new_log = app.batch_log
 
     if j_has(args, "particles")
         pv = j_get(args, "particles")
@@ -625,15 +677,19 @@ function _tool_set_particles(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
                 is_error = true,
             )
         end
-        base = isempty(app.particles) ? ParticleSpec() : app.particles[1]
-        new_parts = ParticleSpec[]
+        base = if from_preset_sync
+            particle_from_custom(new_custom)
+        elseif isempty(app.particles)
+            ParticleSpec()
+        else
+            app.particles[1]
+        end
         for item in pv.arr
             okp, errp, spec = _parse_particle_obj(item, base)
             okp || return _tool_text_result(errp; is_error = true)
             push!(new_parts, spec)
         end
-        app.particles = new_parts
-        app.selected_particle = Int32(1)
+        has_new_parts = true
     elseif j_has(args, "batch")
         bv = j_get(args, "batch")
         bv.kind == J_OBJ || return _tool_text_result("'batch' must be an object."; is_error = true)
@@ -650,26 +706,51 @@ function _tool_set_particles(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
             okb, errb, spec = _parse_particle_obj(j_get(bv, "base"), ParticleSpec())
             okb || return _tool_text_result(errb; is_error = true)
             spec
+        elseif from_preset_sync
+            particle_from_custom(new_custom)
         elseif !isempty(app.particles)
             sel = clamp(Int(app.selected_particle), 1, length(app.particles))
             app.particles[sel]
         else
             ParticleSpec()
         end
-        app.batch_param = bp
-        app.batch_count = Int32(cnt)
-        app.batch_min = vmin
-        app.batch_max = vmax
-        app.batch_log = log_sc
-        app.particles = generate_particle_batch(base, bp, cnt, vmin, vmax; log_scale = log_sc)
-        app.selected_particle = Int32(1)
+        new_bp = bp
+        new_cnt = cnt
+        new_vmin = vmin
+        new_vmax = vmax
+        new_log = log_sc
+        new_parts = generate_particle_batch(base, bp, cnt, vmin, vmax; log_scale = log_sc)
+        has_batch = true
     end
 
+    target_len = (has_new_parts || has_batch) ? length(new_parts) :
+        (from_preset_sync || isempty(app.particles) ? 1 : length(app.particles))
+    new_sel = (has_new_parts || has_batch) ? Int32(1) : app.selected_particle
     if j_has(args, "selected_particle")
-        sel = clamp(Int(j_i64_field(args, "selected_particle", Int64(1))), 1, length(app.particles))
-        app.selected_particle = Int32(sel)
+        sel = clamp(Int(j_i64_field(args, "selected_particle", Int64(1))), 1, target_len)
+        new_sel = Int32(sel)
     end
 
+    saved_bp = app.batch_param
+    saved_bcnt = app.batch_count
+    saved_bmin = app.batch_min
+    saved_bmax = app.batch_max
+    saved_blog = app.batch_log
+
+    _push_agent_snapshot!(app, "set_particles")
+    _ensure_custom_mode!(app)
+    app.custom = new_custom
+    if has_new_parts
+        app.particles = new_parts
+    elseif has_batch
+        app.batch_param = new_bp
+        app.batch_count = Int32(new_cnt)
+        app.batch_min = new_vmin
+        app.batch_max = new_vmax
+        app.batch_log = new_log
+        app.particles = new_parts
+    end
+    app.selected_particle = clamp(new_sel, Int32(1), Int32(length(app.particles)))
     app.custom_synced_preset = false
     app.custom_user_edited = true
     _reset_all_spinboxes!(app.spins)
@@ -677,7 +758,16 @@ function _tool_set_particles(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
     refresh_simulation!(app)
     app.plot_mode == Int32(4) && _refresh_slice!(app)
     if !isempty(app.data.error_msg)
-        return _tool_text_result("Simulation error: " * app.data.error_msg; is_error = true)
+        sim_err = app.data.error_msg
+        if has_batch
+            app.batch_param = saved_bp
+            app.batch_count = saved_bcnt
+            app.batch_min = saved_bmin
+            app.batch_max = saved_bmax
+            app.batch_log = saved_blog
+        end
+        isempty(app.agent_undo_stack) || _restore_agent_snapshot!(app, pop!(app.agent_undo_stack))
+        return _tool_text_result("Simulation error: " * sim_err; is_error = true)
     end
     _notify_agent_mutation!(app, "set_particles (" * string(length(app.particles)) * ")")
     return _tool_json_result(_state_summary_json(app))
@@ -685,16 +775,17 @@ end
 
 function _tool_set_solver(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
     args.kind == J_OBJ || return _tool_text_result("Expected JSON object"; is_error = true)
-    _push_agent_snapshot!(app, "set_solver")
 
+    new_pusher = app.params.solver
     if j_has(args, "pusher")
         sv = _match_named_choice(j_get(args, "pusher"), SOLVER_NAMES, Int32(0))
         sv == Int32(0) && return _tool_text_result(
             "Invalid pusher (expected Boris, MB4, or MB6)."; is_error = true,
         )
-        app.params.solver = sv
+        new_pusher = sv
     end
-    sc = app.solver_cfg
+
+    sc = copy_solver_config(app.solver_cfg)
     if j_has(args, "step_mode")
         sm = _match_named_choice(j_get(args, "step_mode"), STEP_MODE_NAMES, Int32(0))
         sm == Int32(0) && return _tool_text_result(
@@ -735,7 +826,11 @@ function _tool_set_solver(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
     if !ok_sc
         return _tool_text_result("Invalid solver config: " * err_sc; is_error = true)
     end
+
+    _push_agent_snapshot!(app, "set_solver")
+    app.params.solver = new_pusher
     sc.user_edited = true
+    app.solver_cfg = sc
     _reset_all_spinboxes!(app.spins)
     _rebuild_solver_summary!(app)
     refresh_simulation!(app)
@@ -745,8 +840,7 @@ end
 
 function _tool_set_boundary(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
     args.kind == J_OBJ || return _tool_text_result("Expected JSON object"; is_error = true)
-    _push_agent_snapshot!(app, "set_boundary")
-    bc = app.bc
+    bc = copy_boundary(app.bc)
     if j_has(args, "kind")
         bk = _match_named_choice(j_get(args, "kind"), BOUNDARY_NAMES, Int32(0))
         bk == Int32(0) && return _tool_text_result(
@@ -776,6 +870,9 @@ function _tool_set_boundary(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
     if !ok_bc
         return _tool_text_result("Invalid boundary: " * err_bc; is_error = true)
     end
+
+    _push_agent_snapshot!(app, "set_boundary")
+    app.bc = bc
     _reset_all_spinboxes!(app.spins)
     refresh_simulation!(app)
     _notify_agent_mutation!(app, "set_boundary (" * BOUNDARY_NAMES[Int(bc.kind)] * ")")
@@ -953,8 +1050,17 @@ function _tool_analyze_trajectories(app::AppState, args::JsonVal)::Tuple{Bool, J
     app.dirty && refresh_simulation!(app)
     include_samples = j_bool_field(args, "include_samples", false)
     max_pts = clamp(Int(j_i64_field(args, "max_points", Int64(100))), 2, 500)
-    filter_pid = j_has(args, "particle_id") ?
-        Int32(j_i64_field(args, "particle_id", Int64(0))) : Int32(0)
+    filter_pid = Int32(0)
+    if j_has(args, "particle_id")
+        ok_id, pid_i64 = _json_to_i64_checked(j_get(args, "particle_id"))
+        if !ok_id || pid_i64 < Int64(1) || pid_i64 > Int64(typemax(Int32))
+            return _tool_text_result(
+                "Invalid particle_id (must be an integer in 1..2147483647).";
+                is_error = true,
+            )
+        end
+        filter_pid = Int32(pid_i64)
+    end
 
     fm = _active_field_model(app)
     items = JsonVal[]
@@ -1037,83 +1143,117 @@ end
 
 function _tool_set_view(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
     args.kind == J_OBJ || return _tool_text_result("Expected JSON object"; is_error = true)
-    plot_changed = false
-    slice_changed = false
-
-    if j_bool_field(args, "reset_camera", false)
+    reset_cam = j_bool_field(args, "reset_camera", false)
+    cam_az = app.cam.az
+    cam_el = app.cam.el
+    cam_zoom = app.cam.zoom
+    if reset_cam
         cam_scen = app.setup_mode == Int32(SETUP_CUSTOM) ? Int32(0) : app.params.scenario
-        reset_camera!(app.cam, cam_scen)
+        tmp_cam = Camera3D()
+        reset_camera!(tmp_cam, cam_scen)
+        cam_az = tmp_cam.az
+        cam_el = tmp_cam.el
+        cam_zoom = tmp_cam.zoom
     end
+    has_cam = false
     if j_has(args, "camera")
         cv = j_get(args, "camera")
         cv.kind == J_OBJ || return _tool_text_result("'camera' must be an object."; is_error = true)
-        j_has(cv, "az") && (app.cam.az = Float32(j_f64_field(cv, "az", Float64(app.cam.az))))
-        j_has(cv, "el") && (app.cam.el = clamp(Float32(j_f64_field(cv, "el", Float64(app.cam.el))), -1.52f0, 1.52f0))
-        j_has(cv, "zoom") && (app.cam.zoom = clamp(Float32(j_f64_field(cv, "zoom", Float64(app.cam.zoom))), 0.35f0, 4.0f0))
+        has_cam = true
+        j_has(cv, "az") && (cam_az = Float32(j_f64_field(cv, "az", Float64(cam_az))))
+        j_has(cv, "el") && (cam_el = clamp(Float32(j_f64_field(cv, "el", Float64(cam_el))), -1.52f0, 1.52f0))
+        j_has(cv, "zoom") && (cam_zoom = clamp(Float32(j_f64_field(cv, "zoom", Float64(cam_zoom))), 0.35f0, 4.0f0))
     end
+
+    new_pm = app.plot_mode
+    plot_changed = false
+    slice_changed = false
     if j_has(args, "plot_mode")
         pm = _match_named_choice(j_get(args, "plot_mode"), PLOT_MODE_NAMES, Int32(0))
         pm == Int32(0) && return _tool_text_result("Invalid plot_mode."; is_error = true)
-        app.plot_mode = pm
+        new_pm = pm
         plot_changed = true
         pm == Int32(4) && (slice_changed = true)
     end
+    new_ps = app.plot_scope
     if j_has(args, "plot_scope")
         ps = _match_named_choice(j_get(args, "plot_scope"), PLOT_SCOPE_NAMES, Int32(0))
         ps == Int32(0) && return _tool_text_result("Invalid plot_scope."; is_error = true)
-        app.plot_scope = ps
+        new_ps = ps
         plot_changed = true
     end
+    new_sp = app.slice_plane
     if j_has(args, "slice_plane")
         sp = _match_named_choice(j_get(args, "slice_plane"), SLICE_PLANE_NAMES, Int32(0))
         sp == Int32(0) && return _tool_text_result("Invalid slice_plane."; is_error = true)
-        app.slice_plane = sp
+        new_sp = sp
         slice_changed = true
     end
+    new_sq = app.slice_qty
     if j_has(args, "slice_qty")
         sq = _match_named_choice(j_get(args, "slice_qty"), SLICE_QTY_NAMES, Int32(0))
         sq == Int32(0) && return _tool_text_result("Invalid slice_qty."; is_error = true)
-        app.slice_qty = sq
+        new_sq = sq
         slice_changed = true
     end
+    new_sf = app.slice_frac
     if j_has(args, "slice_frac")
-        app.slice_frac = clamp(Float32(j_f64_field(args, "slice_frac", Float64(app.slice_frac))), 0.0f0, 1.0f0)
+        new_sf = clamp(Float32(j_f64_field(args, "slice_frac", Float64(new_sf))), 0.0f0, 1.0f0)
         slice_changed = true
     end
-    if j_has(args, "show_full")
-        app.params.show_full = j_bool_field(args, "show_full", app.params.show_full)
-    end
-    if j_has(args, "show_gc")
-        new_gc = j_bool_field(args, "show_gc", app.params.show_gc)
-        if new_gc != app.params.show_gc
-            app.params.show_gc = new_gc
-            refresh_simulation!(app)
-        end
-    end
-    if j_has(args, "show_guides")
-        app.params.show_guides = j_bool_field(args, "show_guides", app.params.show_guides)
-    end
+    new_show_full = j_has(args, "show_full") ?
+        j_bool_field(args, "show_full", app.params.show_full) : app.params.show_full
+    new_show_gc = j_has(args, "show_gc") ?
+        j_bool_field(args, "show_gc", app.params.show_gc) : app.params.show_gc
+    new_show_guides = j_has(args, "show_guides") ?
+        j_bool_field(args, "show_guides", app.params.show_guides) : app.params.show_guides
+    new_cm = app.color_mode
     if j_has(args, "color_mode")
         cm = _match_named_choice(j_get(args, "color_mode"), COLOR_MODE_NAMES, Int32(0))
         cm == Int32(0) && return _tool_text_result("Invalid color_mode."; is_error = true)
-        app.color_mode = cm
+        new_cm = cm
     end
-    if j_has(args, "light_mode")
-        lm = j_bool_field(args, "light_mode", app.light_mode)
-        if lm != app.light_mode
-            app.light_mode = lm
-            plot_changed = true
-        end
-    end
-    if j_has(args, "play_frac")
-        app.playing = false
-        app.play_frac = clamp(Float32(j_f64_field(args, "play_frac", Float64(app.play_frac))), 0.02f0, 1.0f0)
-    end
+    new_lm = j_has(args, "light_mode") ?
+        j_bool_field(args, "light_mode", app.light_mode) : app.light_mode
+    new_lm != app.light_mode && (plot_changed = true)
+    has_play_frac = j_has(args, "play_frac")
+    new_play_frac = has_play_frac ?
+        clamp(Float32(j_f64_field(args, "play_frac", Float64(app.play_frac))), 0.02f0, 1.0f0) :
+        app.play_frac
+    new_st = app.sidebar_tab
     if j_has(args, "sidebar_tab")
         st = _match_named_choice(j_get(args, "sidebar_tab"), SIDEBAR_TABS, Int32(0))
         st == Int32(0) && return _tool_text_result("Invalid sidebar_tab."; is_error = true)
-        app.sidebar_tab = st
+        new_st = st
     end
+
+    if reset_cam
+        cam_scen = app.setup_mode == Int32(SETUP_CUSTOM) ? Int32(0) : app.params.scenario
+        reset_camera!(app.cam, cam_scen)
+    end
+    if has_cam
+        app.cam.az = cam_az
+        app.cam.el = cam_el
+        app.cam.zoom = cam_zoom
+    end
+    app.plot_mode = new_pm
+    app.plot_scope = new_ps
+    app.slice_plane = new_sp
+    app.slice_qty = new_sq
+    app.slice_frac = new_sf
+    app.params.show_full = new_show_full
+    if new_show_gc != app.params.show_gc
+        app.params.show_gc = new_show_gc
+        refresh_simulation!(app)
+    end
+    app.params.show_guides = new_show_guides
+    app.color_mode = new_cm
+    app.light_mode = new_lm
+    if has_play_frac
+        app.playing = false
+        app.play_frac = new_play_frac
+    end
+    app.sidebar_tab = new_st
 
     app.dirty && refresh_simulation!(app)
     plot_changed && app.plot_mode != Int32(4) && update_plot_views!(app)
@@ -1232,10 +1372,21 @@ function _tool_export_outputs(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal
             )
         end
         update_plot_views!(app)
-        parent = dirname(abspath(raw_path))
-        isdir(parent) || mkpath(parent)
-        ok = export_plot_csv(raw_path, app.series_views)
-        ok || return _tool_text_result("Failed to export plot CSV."; is_error = true)
+        ok = false
+        io_err = ""
+        try
+            parent = dirname(abspath(raw_path))
+            isdir(parent) || mkpath(parent)
+            ok = export_plot_csv(raw_path, app.series_views)
+        catch err
+            io_err = @_caught_error_msg(err)
+            ok = false
+        end
+        if !ok
+            msg = isempty(io_err) ? "Failed to export plot CSV." :
+                ("Failed to export plot CSV: " * io_err)
+            return _tool_text_result(msg; is_error = true)
+        end
         _notify_agent_mutation!(app, "exported " * basename(raw_path))
         return _tool_json_result(j_obj("files" => j_arr(JsonVal[j_str(abspath(raw_path))])))
     elseif kind == "plot_png"
@@ -1249,14 +1400,26 @@ function _tool_export_outputs(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal
         update_plot_views!(app)
         pw = clamp(Int(j_i64_field(args, "width", Int64(960))), 320, 2560)
         ph = clamp(Int(j_i64_field(args, "height", Int64(540))), 240, 1440)
-        parent = dirname(abspath(raw_path))
-        isdir(parent) || mkpath(parent)
-        th = app.light_mode ? light_theme() : dark_theme()
-        ok = export_plot_png(
-            raw_path, app.series_views, app.plot_config, app.plot_state, _get_agent_atlas();
-            width = pw, height = ph, theme = th,
-        )
-        ok || return _tool_text_result("Failed to export plot PNG."; is_error = true)
+        ok = false
+        io_err = ""
+        try
+            parent = dirname(abspath(raw_path))
+            isdir(parent) || mkpath(parent)
+            th = app.light_mode ? light_theme() : dark_theme()
+            ok = export_plot_png(
+                raw_path, app.series_views, app.plot_config, app.plot_state,
+                _get_agent_atlas();
+                width = pw, height = ph, theme = th,
+            )
+        catch err
+            io_err = @_caught_error_msg(err)
+            ok = false
+        end
+        if !ok
+            msg = isempty(io_err) ? "Failed to export plot PNG." :
+                ("Failed to export plot PNG: " * io_err)
+            return _tool_text_result(msg; is_error = true)
+        end
         _notify_agent_mutation!(app, "exported " * basename(raw_path))
         return _tool_json_result(j_obj("files" => j_arr(JsonVal[j_str(abspath(raw_path))])))
     end
