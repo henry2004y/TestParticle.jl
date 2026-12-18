@@ -6,13 +6,15 @@ Standalone pure-Julia interactive desktop GUI for charged particle tracing, buil
 
 - **Preset & Custom Setup modes**:
   - **Preset**: 4 ready-to-explore scenarios (**Earth Dipole**, **ExB Drift**, **Reconnection X-Line**, **Curvature Drift**) with live parameter sliders.
-  - **Custom Setup**: Full control over orbit model (`FullOrbit` / `Relativistic`), Boris family solver (`Boris`, `MB4`, `MB6`), species (`Proton`, `Electron`, `Positron`, or custom `q`/`m`), initial conditions (`Cartesian` `(x0, y0, z0, vx0, vy0, vz0)` or field-aligned `Pitch/Energy`), duration, and steps per gyroperiod.
+  - **Custom Setup**: Full control over orbit model (`FullOrbit` / `Relativistic`), multiple particles (editable list with per-particle species, `Cartesian` or field-aligned `Pitch/Energy` initial conditions, and a **Batch Generator** for pitch/energy/phase/position sweeps), and duration.
+- **Solver Tab**:
+  - Choose pusher (`Boris`, `MB4`, `MB6`), stepping mode (`Fixed` with `Steps/gyro` or `Manual dt`, vs local-gyroperiod `Adaptive` with `Steps/gyro` and optional `dt min`/`dt max` bounds), and stopping criteria (`Max steps` and optional `Ek min` / `Ek max` energy cutoffs) across both Preset and Custom modes.
 - **Boundary Conditions**:
   - `Open`, `Absorbing Box`, `Reflecting Box`, `Periodic Box`, `Absorbing Sphere`, and `Absorbing Shell` with 3D wireframe overlays and `ExitFate` reporting.
 - **EM Field Tab**:
   - **Preset**: Choose from the built-in analytical fields.
   - **Analytical**: Syntax-highlighted expression editor with a sandboxed zero-`eval` bytecode VM and 4 templates (supporting `x, y, z, t, r, rho`, `pi, e, Re, c`, `+ - * / ^`, `sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, exp, log, log10, sqrt, abs, sign, step, hypot, min, max, clamp`).
-  - **Load File**: Browse and load external `.vtk` (legacy `STRUCTURED_POINTS` / `RECTILINEAR_GRID`, ASCII or binary), `.vti` / `.vtr` (VTK XML `ImageData` / `RectilinearGrid`, ASCII/binary/appended, uncompressed or zlib-compressed — directly compatible with `WriteVTK.jl` and ParaView), or `.field`/`.txt` analytical expression files, with linear or Catmull-Rom cubic interpolation and one-click **Use Grid Bounds**.
+  - **Load File**: Browse and load external `.vtk` (legacy `STRUCTURED_POINTS` / `RECTILINEAR_GRID`, ASCII or binary), `.vti` / `.vtr` (VTK XML `ImageData` / `RectilinearGrid`, ASCII/binary/appended, uncompressed or zlib-compressed — directly compatible with `WriteVTK.jl` and ParaView), or `.field`/`.txt` analytical expression files, with linear or Catmull-Rom cubic interpolation, **Save Sample .vtk**, an inline **Loaded Grid Info** inspector, a collapsible **Format Guide**, and one-click **Use Grid Bounds**.
 - **Interactive 3D Viewport & Telemetry**:
   - Drag to orbit, scroll to zoom, playback animation, coordinate triad, and field guides.
   - `ui_plot!` charts for `Energy(t)`, `|B|(t)`, and `X-Z Phase` (with zoom/pan and CSV export), plus a 2D **`Field Slice`** heatmap (`ui_heatmap!`) for $|B|$ and $|E|$ across `X-Y`, `X-Z`, and `Y-Z` planes.
