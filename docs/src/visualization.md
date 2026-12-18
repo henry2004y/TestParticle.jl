@@ -57,6 +57,11 @@ julia --project=apps/TestParticleGUI apps/TestParticleGUI/run.jl
 | `--light` | Start in the light UI theme |
 | `--headless --frames=N` | Run `N` headless frames (defaults to `5` when `--headless` is set) and exit |
 | `--screenshot=PATH` | Render a single headless PNG screenshot and exit |
+| `--export=PATH` | Export initial scenario trajectories to `.vtp` or `.vtk` in SI units (runs headlessly with `--headless`) |
+| `--mcp` | Start with the local MCP Agent Bridge enabled on `127.0.0.1:47321` |
+| `--mcp-port=N` | Start with the local MCP Agent Bridge on port `N` (`0` for an ephemeral port) |
+| `--mcp-no-auth` | Disable Bearer token verification on localhost `/mcp` |
+| `--mcp-stdio` | Run the auto-discovering MCP stdio bridge (attaches live to an open GUI window or runs headlessly) |
 
 ### Building a Standalone Bundle Locally
 
@@ -74,7 +79,18 @@ The bundle and archive are written to `apps/TestParticleGUI/build/dist/` (`.zip`
 - **Presets & Custom Setup**: Explore 4 built-in scenarios (**Earth Dipole**, **ExB Drift**, **Reconnection X-Line**, **Curvature Drift**) with live sliders, or switch to **Custom** mode to configure `FullOrbit`/`Relativistic` dynamics, `Boris`/`MB4`/`MB6` solvers, species (`Proton`, `Electron`, `Positron`, or custom `q`/`m`), Cartesian or `Pitch/Energy` initial conditions, and 3D boundary conditions (`Open`, `Absorbing`/`Reflecting`/`Periodic Box`, `Absorbing Sphere`/`Shell`) with live `ExitFate` reporting.
 - **EM Fields**: Choose a preset field, write analytical SI expressions (`Bx`, `By`, `Bz`, optional `E`) evaluated by a trim-safe bytecode VM, or load external `.vtk` (legacy ASCII/binary), `.vti`/`.vtr` (VTK XML, including zlib-compressed `WriteVTK.jl`/ParaView outputs), or `.field`/`.txt` files with `Linear` or `Cubic` interpolation (`TestParticleGUI.write_vtk` and `TestParticleGUI.write_sample_field` helpers included).
 - **3D Viewport & Telemetry**: Interactive 3D orbit and guiding-center rendering with playback controls, zoomable `Energy(t)`, `|B|(t)`, and `X-Z Phase` plots (with CSV export), plus a 2D `Field Slice` heatmap of `|B|` or `|E|` across `X-Y`, `X-Z`, and `Y-Z` planes.
-- See [apps/TestParticleGUI/README.md](https://github.com/henry2004y/TestParticle.jl/blob/master/apps/TestParticleGUI/README.md) for detailed external field format specifications.
+- See [apps/TestParticleGUI/README.md](https://github.com/henry2004y/TestParticle.jl/blob/master/apps/TestParticleGUI/README.md) for detailed external field format specifications and the full MCP tool reference.
+
+### Connecting AI Agents (MCP)
+
+`TestParticleGUI` includes a built-in **Model Context Protocol (MCP)** server (`127.0.0.1:47321`) so AI agents such as **Gemini Antigravity** and **Gemini CLI** can set up simulations, analyze trajectories, capture screenshots, and export `.vtp`/`.vtk`/`.csv`/`.png` outputs directly inside a live GUI window:
+
+1. Click **`Agent: Off`** in the top-right header bar and toggle **Enable Local Agent Bridge (MCP)** on (fresh installs start off; once enabled, the preference is remembered across launches).
+2. Connect using either:
+   - **Streamable HTTP (Live Window):** Click **Copy Antigravity JSON** (paste into `mcp_config.json`, using `"serverUrl"` and the persisted `Authorization: Bearer` token) or **Copy Gemini CLI Cmd** (`gemini mcp add --transport http testparticle-gui http://127.0.0.1:47321/mcp -H "Authorization: Bearer <TOKEN>"`).
+   - **Zero-Config Stdio Auto-Bridge (`--mcp-stdio`):** Configure your MCP client with command `testparticle-gui` (or `bin\testparticle-gui.exe` in standalone bundles) and argument `--mcp-stdio`. Each request attaches automatically to an open GUI window if the bridge is enabled, or runs headlessly in-process otherwise.
+
+See [apps/TestParticleGUI/README.md](https://github.com/henry2004y/TestParticle.jl/blob/master/apps/TestParticleGUI/README.md#ai-agent-integration-mcp) for all JSON config variants, example prompts, troubleshooting, and the 11-tool reference.
 
 ## Plotting Recipes (Makie & Plots.jl)
 
