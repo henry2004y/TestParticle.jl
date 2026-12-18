@@ -687,6 +687,7 @@ function _trace_boris_loop!(
         relativistic::Bool;
         sc::StopCriteria = StopCriteria(),
         hit_max_steps_cap::Bool = false,
+        dt_last::Float64 = 0.0,
     )::Tuple{Vector{Float64}, Vector{State6}, Vector{Bool}, ExitFate, Int64}
     inv_c2 = inv(C_SI^2)
     is_box = bnd.kind == Int32(BC_REFLECTING_BOX) || bnd.kind == Int32(BC_PERIODIC_BOX)
@@ -711,7 +712,9 @@ function _trace_boris_loop!(
         return Float64[0.0], State6[State6(r, u_vel)], Bool[false], ef0, Int64(0)
     end
 
-    nsave_est = fld(nt, stride) + Int64(2)
+    has_last = dt_last > 0.0
+    total_steps = has_last ? nt + Int64(1) : nt
+    nsave_est = fld(total_steps, stride) + Int64(2)
     ts = Float64[]
     us = State6[]
     breaks = Bool[]
@@ -723,7 +726,10 @@ function _trace_boris_loop!(
     push!(us, State6(r, u_vel))
     push!(breaks, false)
 
-    v_half = _update_vel(u_vel, r, -0.5 * dt, 0.0, q2m, fm, solver, relativistic, inv_c2)
+    dt_init = (nt == Int64(0) && has_last) ? dt_last : dt
+    v_half = _update_vel(
+        u_vel, r, -0.5 * dt_init, 0.0, q2m, fm, solver, relativistic, inv_c2,
+    )
     if !isfinite3(v_half)
         push!(ts, 0.0)
         push!(us, State6(r, v_half))
@@ -736,13 +742,40 @@ function _trace_boris_loop!(
     have_u_cur = true
     t_cur = 0.0
 
-    for it in Int64(1):nt
-        t_vel = Float64(it - Int64(1)) * dt
+    for it in Int64(1):total_steps
+        is_tail = has_last && it == total_steps
+        dt_step = is_tail ? dt_last : dt
+        t_vel = t_cur
+        if is_tail && nt > Int64(0)
+            if !have_u_cur
+                u_cur = _update_vel(
+                    v_half, r, 0.5 * dt, t_cur, q2m, fm, solver, relativistic, inv_c2,
+                )
+                if !isfinite3(u_cur)
+                    push!(ts, t_cur)
+                    push!(us, State6(r, u_cur))
+                    push!(breaks, wrapped_since_save)
+                    return ts, us, breaks, FATE_ACTIVE, it - Int64(1)
+                end
+                have_u_cur = true
+            end
+            v_half = _update_vel(
+                u_cur, r, -0.5 * dt_step, t_cur, q2m, fm, solver, relativistic, inv_c2,
+            )
+            if !isfinite3(v_half)
+                push!(ts, t_cur)
+                push!(us, State6(r, v_half))
+                push!(breaks, wrapped_since_save)
+                return ts, us, breaks, FATE_ACTIVE, it - Int64(1)
+            end
+        end
+
         r_new, v_half_new = _advance_boris(
-            v_half, r, dt, t_vel, q2m, fm, solver, relativistic, inv_c2,
+            v_half, r, dt_step, t_vel, q2m, fm, solver, relativistic, inv_c2,
         )
+        t_next = is_tail ? (Float64(nt) * dt + dt_last) : (Float64(it) * dt)
         if !(isfinite3(r_new) && isfinite3(v_half_new))
-            push!(ts, Float64(it) * dt)
+            push!(ts, t_next)
             push!(us, State6(r_new, v_half_new))
             push!(breaks, false)
             return ts, us, breaks, FATE_ACTIVE, it
@@ -753,7 +786,8 @@ function _trace_boris_loop!(
             if f_out != FATE_ACTIVE
                 if !have_u_cur
                     u_cur = _update_vel(
-                        v_half, r, 0.5 * dt, t_cur, q2m, fm, solver, relativistic, inv_c2,
+                        v_half, r, 0.5 * dt_step, t_cur, q2m, fm, solver,
+                        relativistic, inv_c2,
                     )
                 end
                 if isempty(ts) || ts[end] != t_cur
@@ -775,7 +809,8 @@ function _trace_boris_loop!(
         if fm.kind == FIELD_KIND_GRID && _outside_grid(r_next, fm.grid)
             if !have_u_cur
                 u_cur = _update_vel(
-                    v_half, r, 0.5 * dt, t_cur, q2m, fm, solver, relativistic, inv_c2,
+                    v_half, r, 0.5 * dt_step, t_cur, q2m, fm, solver,
+                    relativistic, inv_c2,
                 )
             end
             if isempty(ts) || ts[end] != t_cur
@@ -786,11 +821,11 @@ function _trace_boris_loop!(
             return ts, us, breaks, FATE_OUTSIDE, it - Int64(1)
         end
 
-        t_next = Float64(it) * dt
-        need_save = rem(it, stride) == Int64(0) || it == nt
+        need_save = rem(it, stride) == Int64(0) || it == total_steps
         if is_abs || need_save || check_energy
             u_node = _update_vel(
-                v_next, r_next, 0.5 * dt, t_next, q2m, fm, solver, relativistic, inv_c2,
+                v_next, r_next, 0.5 * dt_step, t_next, q2m, fm, solver,
+                relativistic, inv_c2,
             )
             if !isfinite3(u_node)
                 push!(ts, t_next)
@@ -823,7 +858,7 @@ function _trace_boris_loop!(
     end
 
     final_fate = hit_max_steps_cap ? FATE_MAX_STEPS : FATE_ACTIVE
-    return ts, us, breaks, final_fate, nt
+    return ts, us, breaks, final_fate, total_steps
 end
 
 @inline function _propose_adaptive_dt(
@@ -1043,7 +1078,7 @@ function _trace_boris_adaptive_loop!(
         steps_taken = it
         is_last = (t_end - t_next) <= t_tol || it == max_steps
         need_save = t_next >= next_save_t || is_last
-        if is_abs || need_save || check_energy
+        if relativistic || is_abs || need_save || check_energy
             u_node = _update_vel(
                 v_next, r_next, 0.5 * dt_prev, t_next, q2m, fm, solver,
                 relativistic, inv_c2,
@@ -1455,18 +1490,67 @@ function _run_boris_with_config!(
 
     if sc_cfg.fixed_dt_mode == Int32(DT_MANUAL)
         dt_target = max(sc_cfg.manual_dt, 1.0e-30)
-        steps_f = abs(t_end) / dt_target
-        if !isfinite(steps_f) || steps_f > Float64(max_steps)
+        rem_tol = 1.0e-12 * max(t_end, dt_target)
+        ratio = abs(t_end) / dt_target
+        dt_last = 0.0
+        if !isfinite(ratio) || ratio > Float64(max_steps) + 1.0
             nt = max_steps
             dt = dt_target
             capped = true
         else
-            nt = max(Int64(1), ceil(Int64, steps_f))
-            dt = t_end / Float64(nt)
-            capped = false
+            n_full = floor(Int64, ratio)
+            rem_t = t_end - Float64(n_full) * dt_target
+            if rem_t >= dt_target - rem_tol
+                n_full += Int64(1)
+                rem_t = 0.0
+            end
+            if n_full == Int64(0)
+                nt = Int64(1)
+                dt = t_end
+                capped = false
+            elseif rem_t <= rem_tol
+                if n_full > max_steps
+                    nt = max_steps
+                    dt = dt_target
+                    capped = true
+                else
+                    nt = n_full
+                    dt = dt_target
+                    capped = false
+                end
+            else
+                if n_full >= max_steps
+                    nt = max_steps
+                    dt = dt_target
+                    capped = true
+                else
+                    nt = n_full
+                    dt = dt_target
+                    dt_last = rem_t
+                    capped = false
+                end
+            end
         end
-        stride = max(Int64(1), cld(nt, max_pts - Int64(1)))
-        grid = TimeGridPlan(nt, dt, Float64(nt) * dt, stride, capped)
+        total_steps = nt + (dt_last > 0.0 ? Int64(1) : Int64(0))
+        stride = max(Int64(1), cld(total_steps, max_pts - Int64(1)))
+        ts, us, breaks, fate, steps_taken = _trace_boris_loop!(
+            fm, r0, u_vec, q2m, dt, nt, stride, bnd, solver, relativistic;
+            sc = stop_crit,
+            hit_max_steps_cap = capped,
+            dt_last = dt_last,
+        )
+        return (
+            ts = ts,
+            us = us,
+            breaks = breaks,
+            fate = fate,
+            steps_taken = steps_taken,
+            dt_used = dt,
+            dt_min_used = dt_last > 0.0 ? min(dt, dt_last) : dt,
+            dt_max_used = dt,
+            was_adaptive = false,
+            capped = capped || fate == FATE_MAX_STEPS,
+        )
     else
         spg_eff = max(Float64(sc_cfg.steps_per_gyro), 4.0)
         dt_target = spg_default > 0.0 ? dt_auto * (spg_default / spg_eff) : dt_auto
@@ -2133,6 +2217,8 @@ function _solve_single_custom!(
         b_unit::String,
         compute_gc::Bool;
         max_pts::Int64 = Int64(1600),
+        gc_max_nt::Int64 = Int64(4000),
+        gc_max_pts::Int64 = Int64(800),
     )::Bool
     t0_ns = time_ns()
     data.error_msg = ""
@@ -2194,7 +2280,7 @@ function _solve_single_custom!(
         _trace_gc_rk4!(
             data, ic.r0, ic.u_vec, ic.q, ic.m, fm, res.ts[end], gc_dt, length_scale;
             relativistic = custom.relativistic,
-            max_nt = Int64(4000), max_pts = Int64(800),
+            max_nt = gc_max_nt, max_pts = gc_max_pts,
         )
         _expand_bounds_for_gc!(data)
     else
@@ -2319,36 +2405,28 @@ function run_custom_ensemble!(
     b_unit, b_scale = _choose_b_unit(max_b0)
 
     n_en = length(enabled_idxs)
-    old_len = length(trajectories)
-    if old_len < n_en
-        sizehint!(trajectories, n_en)
-        for _ in (old_len + 1):n_en
-            push!(trajectories, TrajectoryData())
-        end
-    elseif old_len > n_en
-        resize!(trajectories, n_en)
-    end
-    resize!(traj_particle_indices, n_en)
-
+    staged = TrajectoryData[TrajectoryData() for _ in 1:n_en]
     max_pts_per = n_en > 4 ? Int64(800) : Int64(1600)
+    gc_max_nt = n_en > 8 ? Int64(1000) : Int64(4000)
+    gc_max_pts = n_en > 8 ? Int64(400) : Int64(800)
     umin = Vec3(Inf, Inf, Inf)
     umax = Vec3(-Inf, -Inf, -Inf)
-    first_err = ""
 
     for k in 1:n_en
         p_idx = enabled_idxs[k]
-        traj_particle_indices[k] = p_idx
-        d = trajectories[k]
-        compute_gc = n_en <= 8 || p_idx == selected_particle
+        d = staged[k]
         ok_p = _solve_single_custom!(
             d, particles[p_idx], params, custom, bc, bnd, fm, solver_cfg,
             length_scale, length_unit, energy_scale, e_unit, b_scale, b_unit,
-            compute_gc;
+            true;
             max_pts = max_pts_per,
+            gc_max_nt = gc_max_nt,
+            gc_max_pts = gc_max_pts,
         )
-        if !ok_p && isempty(first_err)
-            first_err = n_en > 1 ?
+        if !ok_p
+            err_msg = n_en > 1 ?
                 ("Particle #" * string(p_idx) * ": " * d.error_msg) : d.error_msg
+            return Vec3(-1.0, -1.0, -1.0), Vec3(1.0, 1.0, 1.0), err_msg
         end
         if isfinite3(d.bounds_min) && isfinite3(d.bounds_max)
             umin = Vec3(
@@ -2368,9 +2446,13 @@ function run_custom_ensemble!(
         umin = Vec3(-1.0, -1.0, -1.0)
         umax = Vec3(1.0, 1.0, 1.0)
     end
+    resize!(trajectories, n_en)
+    copyto!(trajectories, staged)
+    resize!(traj_particle_indices, n_en)
+    copyto!(traj_particle_indices, enabled_idxs)
     total_ms = Float64(time_ns() - t0_ns) / 1.0e6
     if !isempty(trajectories)
         trajectories[1].solve_ms = total_ms
     end
-    return umin, umax, first_err
+    return umin, umax, ""
 end

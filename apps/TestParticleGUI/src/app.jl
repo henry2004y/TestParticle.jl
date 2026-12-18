@@ -20,12 +20,12 @@ const FORMAT_SUMMARY_STR =
 const FORMAT_GUIDE_ITEMS = String[
     "1. Grid Info: Embedded inside .vtk, .vti, and .vtr files " *
         "(no separate grid file needed).",
-    "2. Legacy .vtk (ASCII/BINARY): DATASET STRUCTURED_POINTS " *
-        "(DIMENSIONS, ORIGIN, SPACING) or RECTILINEAR_GRID (DIMENSIONS, X/Y/Z_COORDINATES).",
+    "2. Legacy .vtk (ASCII/BINARY): DATASET STRUCTURED_POINTS (DIMENSIONS, ORIGIN, " *
+        "SPACING) or RECTILINEAR_GRID (DIMENSIONS, X/Y/Z_COORDINATES).",
     "3. VTK XML .vti / .vtr: ImageData (.vti) or RectilinearGrid (.vtr), ascii/binary/" *
         "appended, uncompressed or zlib (WriteVTK.jl & ParaView compatible).",
-    "4. PointData Arrays: Required B or Bfield (3-comp) or scalars Bx, By, Bz (Float32/" *
-        "Float64). Optional E or Efield or Ex, Ey, Ez (defaults to 0). Indexing: x-fastest.",
+    "4. PointData Arrays: Required B or Bfield (3-comp) or scalars Bx, By, Bz " *
+        "(Float32/Float64). Optional E or Efield or Ex, Ey, Ez (0 if omitted); x-fastest.",
     "5. Units: Coordinates in m, B in T, E in V/m.",
     "6. .field / .txt: Plain-text SI assignments to Bx/By/Bz (and optional Ex/Ey/Ez); " *
         "no grid required.",
@@ -435,8 +435,7 @@ function update_plot_views!(app::AppState)::Nothing
 
     if app.plot_mode == Int32(1)
         if multi
-            n_show = min(length(app.trajectories), 16)
-            for k in 1:n_show
+            for k in eachindex(app.trajectories)
                 dk = app.trajectories[k]
                 p_idx = k <= length(app.traj_particle_indices) ?
                     Int(app.traj_particle_indices[k]) : k
@@ -473,8 +472,7 @@ function update_plot_views!(app::AppState)::Nothing
         app.plot_state = PlotState(dom)
     elseif app.plot_mode == Int32(2)
         if multi
-            n_show = min(length(app.trajectories), 16)
-            for k in 1:n_show
+            for k in eachindex(app.trajectories)
                 dk = app.trajectories[k]
                 p_idx = k <= length(app.traj_particle_indices) ?
                     Int(app.traj_particle_indices[k]) : k
@@ -511,8 +509,7 @@ function update_plot_views!(app::AppState)::Nothing
         app.plot_state = PlotState(dom)
     else
         if multi
-            n_show = min(length(app.trajectories), 16)
-            for k in 1:n_show
+            for k in eachindex(app.trajectories)
                 dk = app.trajectories[k]
                 p_idx = k <= length(app.traj_particle_indices) ?
                     Int(app.traj_particle_indices[k]) : k
@@ -593,17 +590,19 @@ function refresh_simulation!(app::AppState)::Nothing
             solver_cfg = app.solver_cfg,
             selected_particle = app.selected_particle,
         )
-        app.unified_bmin = umin
-        app.unified_bmax = umax
         if !isempty(err)
             if isempty(app.trajectories)
                 push!(app.trajectories, TrajectoryData())
                 resize!(app.traj_particle_indices, 1)
                 app.traj_particle_indices[1] = app.selected_particle
+                app.unified_bmin = app.trajectories[1].bounds_min
+                app.unified_bmax = app.trajectories[1].bounds_max
             end
             app.data = app.trajectories[1]
             app.data.error_msg = err
         else
+            app.unified_bmin = umin
+            app.unified_bmax = umax
             sel_pos = 0
             for k in eachindex(app.traj_particle_indices)
                 if app.traj_particle_indices[k] == app.selected_particle
@@ -1478,6 +1477,25 @@ function _apply_loaded_file!(app::AppState, path::String)::Nothing
     return nothing
 end
 
+function _save_and_load_sample_vtk!(app::AppState, raw_path::String)::Bool
+    pstr = String(strip(raw_path))
+    endswith(lowercase(pstr), ".vtk") || (pstr = pstr * ".vtk")
+    try
+        write_sample_field(pstr)
+    catch err
+        msg = "Failed to save sample VTK: " * sprint(showerror, err)
+        app.status_msg = msg
+        app.field_bundle = _error_field_bundle(Int32(FIELD_FILE), msg)
+        app.field_source = Int32(FIELD_FILE)
+        _update_field_ui_cache!(app)
+        app.data.error_msg = msg
+        return false
+    end
+    app.file_path_buf = TextBuffer(pstr; capacity = 1024)
+    _apply_loaded_file!(app, pstr)
+    return isempty(app.field_bundle.error_msg)
+end
+
 function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
     th = ui.theme
     new_src = ui_segmented!(
@@ -2032,12 +2050,13 @@ function render_app!(
     if accepted_file
         pstr = app.file_dialog.result_path
         if app.file_dialog_purpose == Int32(2)
-            endswith(lowercase(pstr), ".vtk") || (pstr = pstr * ".vtk")
-            write_sample_field(pstr)
+            app.file_dialog_purpose = Int32(1)
+            _save_and_load_sample_vtk!(app, pstr)
+        else
+            app.file_dialog_purpose = Int32(1)
+            app.file_path_buf = TextBuffer(pstr; capacity = 1024)
+            _apply_loaded_file!(app, pstr)
         end
-        app.file_dialog_purpose = Int32(1)
-        app.file_path_buf = TextBuffer(pstr; capacity = 1024)
-        _apply_loaded_file!(app, pstr)
     end
 
     if app.plot_mode != Int32(4) &&
