@@ -20,7 +20,11 @@ include("vtk_io.jl")
 include("physics.jl")
 include("trajectory_io.jl")
 include("viewport3d.jl")
+include("json_mini.jl")
+include("agent_state.jl")
 include("app.jl")
+include("agent_tools.jl")
+include("mcp_server.jl")
 
 function (@main)(args::Vector{String})::Cint
     return run_gui(; args = args)

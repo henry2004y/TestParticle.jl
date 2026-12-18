@@ -1,4 +1,7 @@
 const PLOT_MODE_NAMES = String["Energy(t)", "|B|(t)", "X-Z Phase", "Field Slice"]
+const AGENT_BTN_OFF = "Agent: Off"
+const AGENT_BTN_READY = "Agent: Ready"
+const AGENT_BTN_ACTIVE = "Agent: Active"
 const SIDEBAR_TABS = String["Setup", "Solver", "EM Field", "Display"]
 const INTERP_ORDER_NAMES = String["Linear", "Cubic"]
 const SLICE_PLANE_NAMES = String["X-Y", "X-Z", "Y-Z"]
@@ -123,6 +126,31 @@ function _reset_particle_spinboxes!(sp::ControlSpinBoxes)::Nothing
     return nothing
 end
 
+function _reset_all_spinboxes!(sp::ControlSpinBoxes)::Nothing
+    _reset_particle_spinboxes!(sp)
+    _reset_spinbox_state!(sp.t_end)
+    _reset_spinbox_state!(sp.steps_per_gyro)
+    _reset_spinbox_state!(sp.sol_spg)
+    _reset_spinbox_state!(sp.sol_manual_dt)
+    _reset_spinbox_state!(sp.sol_dt_min)
+    _reset_spinbox_state!(sp.sol_dt_max)
+    _reset_spinbox_state!(sp.sol_max_steps)
+    _reset_spinbox_state!(sp.sol_ek_min)
+    _reset_spinbox_state!(sp.sol_ek_max)
+    _reset_spinbox_state!(sp.batch_count)
+    _reset_spinbox_state!(sp.batch_min)
+    _reset_spinbox_state!(sp.batch_max)
+    _reset_spinbox_state!(sp.bx_lo)
+    _reset_spinbox_state!(sp.by_lo)
+    _reset_spinbox_state!(sp.bz_lo)
+    _reset_spinbox_state!(sp.bx_hi)
+    _reset_spinbox_state!(sp.by_hi)
+    _reset_spinbox_state!(sp.bz_hi)
+    _reset_spinbox_state!(sp.r_min)
+    _reset_spinbox_state!(sp.r_max)
+    return nothing
+end
+
 mutable struct AppState
     params::SimParams
     custom::CustomConfig
@@ -195,6 +223,12 @@ mutable struct AppState
     export_include_gc::Bool
     export_status_str::String
     export_status_is_err::Bool
+    mcp::McpServer
+    agent_modal_open::Bool
+    agent_undo_stack::Vector{AgentSnapshot}
+    agent_last_action::String
+    agent_auto_start_pref::Bool
+    toasts::ToastQueue
 end
 
 function _fmt_sci(v::Float64)::String
@@ -784,6 +818,12 @@ function AppState(;
         true,
         "",
         false,
+        McpServer(),
+        false,
+        AgentSnapshot[],
+        "",
+        false,
+        ToastQueue(8),
     )
     _rebuild_solver_summary!(app)
     _rebuild_particle_ui_cache!(app)
@@ -2055,6 +2095,22 @@ function render_app!(
         cam_scen = app.setup_mode == Int32(SETUP_CUSTOM) ? Int32(0) : app.params.scenario
         reset_camera!(app.cam, cam_scen)
     end
+    agent_lbl = if !app.mcp.active
+        AGENT_BTN_OFF
+    elseif app.mcp.request_count > 0
+        AGENT_BTN_ACTIVE
+    else
+        AGENT_BTN_READY
+    end
+    if ui_button!(
+            ui, widget_id("tp_agent_btn"), agent_lbl;
+            min_w = 112.0f0, height = 30.0f0,
+            bg = app.mcp.active ? th.success : th.surface_alt,
+            bg_hover = app.mcp.active ? th.success : th.border,
+            bg_active = app.mcp.active ? th.success : th.accent,
+        )
+        app.agent_modal_open = !app.agent_modal_open
+    end
     end_container!(ui)
 
     # Main 2-pane split: sidebar (left) | 3D viewport + plot (right)
@@ -2255,26 +2311,250 @@ function render_app!(
         end_context_menu!(ui)
     end
 
+    if app.agent_modal_open
+        _render_agent_modal!(ui, app)
+    end
+    ui_toasts!(ui, app.toasts)
+
     end_base!(ui, list)
     vr, can_interact = begin_canvas!(ui, list, viewport_id)
     handle_viewport_input!(app.cam, ui, vr, can_interact)
-    hud_lbl = if app.setup_mode == Int32(SETUP_CUSTOM)
-        app.field_bundle.summary
-    else
-        ""
+    if !app.agent_modal_open && !app.file_dialog.is_open
+        hud_lbl = if app.setup_mode == Int32(SETUP_CUSTOM)
+            app.field_bundle.summary
+        else
+            ""
+        end
+        draw_viewport3d_ensemble!(
+            list, ui, vr, app.cam, app.trajectories, app.traj_particle_indices,
+            app.selected_particle, app.unified_bmin, app.unified_bmax,
+            app.params, app.play_frac, app.light_mode;
+            hud_label = hud_lbl,
+            is_custom = app.setup_mode == Int32(SETUP_CUSTOM),
+            color_by_b = app.color_mode == Int32(2),
+            legend_label = app.viewport_legend_str,
+        )
     end
-    draw_viewport3d_ensemble!(
-        list, ui, vr, app.cam, app.trajectories, app.traj_particle_indices,
-        app.selected_particle, app.unified_bmin, app.unified_bmax,
-        app.params, app.play_frac, app.light_mode;
-        hud_label = hud_lbl,
-        is_custom = app.setup_mode == Int32(SETUP_CUSTOM),
-        color_by_b = app.color_mode == Int32(2),
-        legend_label = app.viewport_legend_str,
-    )
     end_canvas!(ui, list)
     end_overlays!(ui, list)
     return nothing
+end
+
+function _render_agent_modal!(ui::UIContext, app::AppState)::Nothing
+    th = ui.theme
+    srv = app.mcp
+    dismiss = begin_modal!(
+        ui, widget_id("tp_agent_modal"), "Connect AI Agent (MCP)";
+        width = 510.0f0, height = 400.0f0,
+    )
+    ui_text_wrapped!(
+        ui,
+        "Connect Gemini CLI, Gemini Antigravity, or any MCP client to set up " *
+            "simulations, inspect diagnostics, and export results in real time.";
+        size_px = 12.0f0, color = th.text_muted, width = 470.0f0,
+    )
+
+    new_active = ui_toggle!(
+        ui, widget_id("tp_mcp_enable"), "Enable Local Agent Bridge (MCP)", srv.active;
+        height = 28.0f0,
+    )
+    if new_active != srv.active
+        if new_active
+            ok = mcp_server_start!(srv)
+            if ok
+                app.agent_auto_start_pref = true
+                save_agent_prefs!(
+                    srv.config_dir, true, srv.require_auth, MCP_DEFAULT_PORT,
+                )
+                push_toast!(
+                    app.toasts, "Agent Bridge listening on 127.0.0.1:" * string(srv.port);
+                    severity = TOAST_SUCCESS,
+                )
+            else
+                push_toast!(
+                    app.toasts,
+                    isempty(srv.last_error) ? "Failed to start Agent Bridge" :
+                        srv.last_error;
+                    severity = TOAST_ERROR,
+                )
+            end
+        else
+            mcp_server_stop!(srv)
+            app.agent_auto_start_pref = false
+            save_agent_prefs!(srv.config_dir, false, srv.require_auth, MCP_DEFAULT_PORT)
+            push_toast!(app.toasts, "Agent Bridge stopped"; severity = TOAST_INFO)
+        end
+    end
+
+    ui_separator!(ui; label = "Connection Details")
+    ui_label!(
+        ui, srv.status_url_str;
+        size_px = 12.0f0, mono = true,
+        color = srv.active ? th.success : th.text_muted,
+    )
+    ui_label!(
+        ui, srv.status_stats_str;
+        size_px = 11.0f0, mono = true, color = th.text_muted,
+    )
+    if !isempty(srv.last_error)
+        ui_label!(ui, srv.last_error; size_px = 11.0f0, mono = true, color = th.danger)
+    end
+    if !isempty(app.agent_last_action)
+        ui_label!(
+            ui, app.agent_last_action;
+            size_px = 11.0f0, mono = true, color = th.text_muted,
+        )
+    end
+
+    begin_hstack!(ui; gap = 8.0f0, weight = 0.0f0)
+    new_auth = ui_toggle!(
+        ui, widget_id("tp_mcp_auth"), "Require Bearer Token", srv.require_auth;
+        height = 26.0f0, weight = 1.0f0,
+    )
+    if new_auth != srv.require_auth
+        srv.require_auth = new_auth
+        if srv.active && srv.require_auth && isempty(srv.token)
+            srv.token = load_or_create_agent_token(srv.config_dir)
+        end
+        _update_mcp_status_strings!(srv)
+        srv.active && _write_agent_discovery!(srv)
+        save_agent_prefs!(
+            srv.config_dir, app.agent_auto_start_pref, srv.require_auth, MCP_DEFAULT_PORT,
+        )
+    end
+    if ui_button!(
+            ui, widget_id("tp_mcp_regen"), "Regenerate Token";
+            min_w = 135.0f0, height = 26.0f0,
+            bg = th.surface_alt, bg_hover = th.border, bg_active = th.accent,
+        )
+        mcp_regenerate_token!(srv)
+        push_toast!(app.toasts, "Agent bearer token regenerated"; severity = TOAST_INFO)
+    end
+    end_container!(ui)
+
+    ui_label!(
+        ui, "Token: " * srv.token_preview_str;
+        size_px = 11.0f0, mono = true, color = th.text_muted,
+    )
+
+    ui_separator!(ui; label = "Quick Setup (One-Click Copy)")
+    begin_hstack!(ui; gap = 8.0f0, weight = 0.0f0)
+    if ui_button!(
+            ui, widget_id("tp_mcp_copy_cli"), "Copy Gemini CLI Cmd";
+            min_w = 148.0f0, height = 30.0f0, weight = 1.0f0,
+        )
+        input_set_clipboard!(ui.input, mcp_gemini_cli_command(srv))
+        push_toast!(
+            app.toasts, "Copied Gemini CLI command to clipboard";
+            severity = TOAST_SUCCESS,
+        )
+    end
+    if ui_button!(
+            ui, widget_id("tp_mcp_copy_json"), "Copy Antigravity JSON";
+            min_w = 152.0f0, height = 30.0f0, weight = 1.0f0,
+        )
+        input_set_clipboard!(ui.input, mcp_json_snippet(srv))
+        push_toast!(
+            app.toasts, "Copied Antigravity MCP JSON to clipboard";
+            severity = TOAST_SUCCESS,
+        )
+    end
+    if ui_button!(
+            ui, widget_id("tp_mcp_copy_url"), "Copy URL";
+            min_w = 88.0f0, height = 30.0f0,
+            bg = th.surface_alt, bg_hover = th.border, bg_active = th.accent,
+        )
+        input_set_clipboard!(ui.input, mcp_endpoint_url(srv))
+        push_toast!(app.toasts, "Copied MCP URL to clipboard"; severity = TOAST_SUCCESS)
+    end
+    end_container!(ui)
+
+    ui_text_wrapped!(
+        ui,
+        "Tip: Stdio MCP clients can also run `testparticle-gui --mcp-stdio` " *
+            "to attach automatically whenever this window is open.";
+        size_px = 11.0f0, color = th.text_muted, width = 470.0f0,
+    )
+
+    ui_spacer!(ui; weight = 1.0f0)
+    begin_hstack!(ui; gap = 8.0f0, weight = 0.0f0)
+    if !isempty(app.agent_undo_stack)
+        if ui_button!(
+                ui, widget_id("tp_mcp_undo"), "Undo Last Agent Edit";
+                min_w = 160.0f0, height = 30.0f0,
+                bg = th.surface_alt, bg_hover = th.border, bg_active = th.accent,
+            )
+            undo_agent_edit!(app)
+        end
+    end
+    ui_spacer!(ui; weight = 1.0f0)
+    closed = ui_button!(
+        ui, widget_id("tp_mcp_close"), "Close";
+        min_w = 88.0f0, height = 30.0f0,
+        bg = th.surface_alt, bg_hover = th.border, bg_active = th.accent,
+    )
+    end_container!(ui)
+    end_modal!(ui)
+    (dismiss || closed) && (app.agent_modal_open = false)
+    return nothing
+end
+
+function _suppress_escape_quit!(inp::InputState, quit_all::Bool)::Nothing
+    if inp.quit && !quit_all && !inp.close_requested && inp.last_key == KEY_ESCAPE
+        inp.quit = false
+    end
+    return nothing
+end
+
+function _step_app!(
+        app::AppState, _inp::InputState, dt::Float32, _w::Float32, _h::Float32,
+    )::Nothing
+    step_toasts!(app.toasts, dt)
+    mcp_server_poll!(app.mcp, app)
+    return nothing
+end
+
+function _run_interactive_gui!(app::AppState, cfg::AppConfig)::Cint
+    atlas = _load_gui_atlas()
+    wm = WindowManager(atlas; backend = cfg.backend, vsync = cfg.vsync)
+    pidx = wm_open_window!(
+        wm, cfg.title, cfg.width, cfg.height;
+        tag = widget_id("app_main"), primary = true, drawlist_cap = cfg.drawlist_cap,
+    )
+    mw = wm.windows[pidx]
+    metrics = AppMetrics()
+    t_prev = time_ns()
+    first_frame = true
+
+    try
+        while !wm.quit_all && mw.open && !mw.input.quit && !mw.input.close_requested
+            wait_ms = first_frame ? Int32(0) :
+                (mw.input.window_focused ? Int32(0) : Int32(16))
+            wm_poll_events!(wm; timeout_ms = wait_ms)
+            _suppress_escape_quit!(mw.input, wm.quit_all)
+            (wm.quit_all || !mw.open || mw.input.quit || mw.input.close_requested) && break
+
+            t_now = time_ns()
+            dt = clamp(Float32((t_now - t_prev) * 1.0e-9), 0.0001f0, 0.1f0)
+            t_prev = t_now
+            metrics.dpi_scale = mw.dpi_scale
+            mw.ui.input = mw.input
+
+            w = Float32(mw.width)
+            h = Float32(mw.height)
+            tr0 = time_ns()
+            _step_app!(app, mw.input, dt, w, h)
+            render_app!(mw.list, app, mw.ui, w, h, metrics)
+            wm_present_window!(wm, pidx, mw.ui.theme.bg)
+            metrics.render_ms = Float32((time_ns() - tr0) * 1.0e-6)
+            metrics.fps = metrics.fps * 0.9f0 + (1.0f0 / dt) * 0.1f0
+            metrics.frame_count += Int64(1)
+            first_frame = false
+        end
+    finally
+        wm_destroy!(wm)
+    end
+    return Cint(0)
 end
 
 function _load_gui_atlas()::SDFFontAtlas
@@ -2369,6 +2649,10 @@ function _parse_cli_args(args::Vector{String})
     screenshot = ""
     light_mode = false
     export_path = ""
+    mcp_enable = false
+    mcp_port = -1
+    mcp_no_auth = false
+    mcp_stdio = false
 
     for arg in args
         if arg == "--headless"
@@ -2377,6 +2661,18 @@ function _parse_cli_args(args::Vector{String})
             cpu = true
         elseif arg == "--light"
             light_mode = true
+        elseif arg == "--mcp"
+            mcp_enable = true
+        elseif arg == "--mcp-no-auth"
+            mcp_no_auth = true
+        elseif arg == "--mcp-stdio"
+            mcp_stdio = true
+        elseif startswith(arg, "--mcp-port=")
+            v = _parse_cli_int64(arg, 12, Int64(-1))
+            if v >= 0 && v <= 65535
+                mcp_port = Int(v)
+                mcp_enable = true
+            end
         elseif startswith(arg, "--frames=")
             frames = _parse_cli_int64(arg, 10, frames)
         elseif startswith(arg, "--scenario=")
@@ -2388,11 +2684,17 @@ function _parse_cli_args(args::Vector{String})
             export_path = _substr_after(arg, 9)
         end
     end
-    return (; headless, cpu, frames, scenario, screenshot, light_mode, export_path)
+    return (;
+        headless, cpu, frames, scenario, screenshot, light_mode, export_path,
+        mcp_enable, mcp_port, mcp_no_auth, mcp_stdio,
+    )
 end
 
 function run_gui(; args::Vector{String} = ARGS)::Cint
     opts = _parse_cli_args(args)
+    if opts.mcp_stdio
+        return run_mcp_stdio(; scenario = opts.scenario, light_mode = opts.light_mode)
+    end
     if !isempty(opts.screenshot)
         ok = render_screenshot(
             opts.screenshot;
@@ -2417,6 +2719,18 @@ function run_gui(; args::Vector{String} = ARGS)::Cint
             opts.frames == Int64(0) && return Cint(0)
         end
     end
+
+    if !opts.headless
+        auto_start, req_auth, saved_port = load_agent_prefs(app.mcp.config_dir)
+        app.agent_auto_start_pref = auto_start
+        app.mcp.require_auth = opts.mcp_no_auth ? false : req_auth
+        _update_mcp_status_strings!(app.mcp)
+        if opts.mcp_enable || auto_start
+            use_port = opts.mcp_port >= 0 ? UInt16(opts.mcp_port) : saved_port
+            mcp_server_start!(app.mcp; port = use_port)
+        end
+    end
+
     backend = opts.cpu ? BACKEND_CPU : BACKEND_GL
     frames = opts.headless && opts.frames == Int64(0) ? Int64(5) : opts.frames
     cfg = AppConfig(;
@@ -2428,5 +2742,16 @@ function run_gui(; args::Vector{String} = ARGS)::Cint
         frames = frames,
         drawlist_cap = 65536,
     )
-    return run_app!(app, render_app!; config = cfg, print_stats = false)
+    return try
+        if opts.headless
+            run_app!(
+                app, render_app!;
+                config = cfg, step_fn = _step_app!, print_stats = false,
+            )
+        else
+            _run_interactive_gui!(app, cfg)
+        end
+    finally
+        mcp_server_stop!(app.mcp)
+    end
 end
