@@ -515,6 +515,233 @@ end
         end
     end
 
+    @testset "Trajectory VTK export" begin
+        mktempdir() do tmp
+            p_base = TrajectoryData()
+            p_base.ts = [0.0, 0.5, 1.0]
+            p_base.xs = [1.0, 2.0, 3.0]
+            p_base.ys = [0.0, 0.5, 1.0]
+            p_base.zs = [-1.0, 0.0, 1.0]
+            p_base.vxs = [100.0, 200.0, 300.0]
+            p_base.vys = [-10.0, 0.0, 10.0]
+            p_base.vzs = [5.0, 6.0, 7.0]
+            p_base.energy = [2.0, 2.5, 3.0]
+            p_base.bmag = [4.0, 5.0, 6.0]
+            p_base.periodic_breaks = [false, false, false]
+            p_base.length_unit = "Re"
+            p_base.length_scale = 0.5
+            p_base.energy_unit = "keV"
+            p_base.b_unit = "mT"
+            p_base.has_gc = true
+            p_base.gc_ts = [0.0, 1.0]
+            p_base.gc_xs = [1.5, 2.5]
+            p_base.gc_ys = [0.25, 0.75]
+            p_base.gc_zs = [0.0, 0.5]
+            p_base.exit_fate = TestParticleGUI.FATE_OUTER_BOUNDARY
+
+            vtp_nogc = joinpath(tmp, "orbit_nogc.vtp")
+            write_trajectory(vtp_nogc, p_base; include_gc = false)
+            @test isfile(vtp_nogc)
+            @test !isfile(joinpath(tmp, "orbit_nogc_gc.vtp"))
+
+            vtp_str = read(vtp_nogc, String)
+            @test occursin("type=\"PolyData\"", vtp_str)
+            @test occursin("NumberOfPoints=\"3\"", vtp_str)
+            @test occursin("NumberOfVerts=\"0\"", vtp_str)
+            @test occursin("NumberOfLines=\"1\"", vtp_str)
+            @test occursin("Name=\"t_s\"", vtp_str)
+            @test occursin("Name=\"velocity_m_s\"", vtp_str)
+            @test occursin("Name=\"energy_eV\"", vtp_str)
+            @test occursin("Name=\"Bmag_T\"", vtp_str)
+            @test occursin("Name=\"particle_id\"", vtp_str)
+            @test occursin("Name=\"exit_fate\"", vtp_str)
+            @test occursin("2000.0 2500.0 3000.0", vtp_str)
+            @test occursin("0.004 0.005 0.006", vtp_str)
+            @test occursin("2.0 0.0 -2.0 4.0 1.0 0.0 6.0 2.0 2.0", vtp_str)
+
+            vtp_gc = joinpath(tmp, "orbit_withgc.vtp")
+            write_trajectory_vtp(vtp_gc, p_base; include_gc = true)
+            gc_vtp_path = joinpath(tmp, "orbit_withgc_gc.vtp")
+            @test isfile(vtp_gc)
+            @test isfile(gc_vtp_path)
+            gc_vtp_str = read(gc_vtp_path, String)
+            @test occursin("NumberOfPoints=\"2\"", gc_vtp_str)
+            @test occursin("NumberOfLines=\"1\"", gc_vtp_str)
+            @test occursin("3.0 0.5 0.0 5.0 1.5 1.0", gc_vtp_str)
+
+            vtk_gc = joinpath(tmp, "orbit_withgc.vtk")
+            write_trajectory(vtk_gc, p_base; include_gc = true)
+            gc_vtk_path = joinpath(tmp, "orbit_withgc_gc.vtk")
+            @test isfile(vtk_gc)
+            @test isfile(gc_vtk_path)
+            raw_vtk = read(vtk_gc)
+            raw_str = String(copy(raw_vtk))
+            @test occursin("DATASET POLYDATA", raw_str)
+            @test occursin("BINARY", raw_str)
+            @test occursin("POINTS 3 double", raw_str)
+            @test occursin("LINES 1 4", raw_str)
+            @test occursin("POINT_DATA 3", raw_str)
+            @test occursin("SCALARS t_s double 1", raw_str)
+            @test occursin("VECTORS velocity_m_s double", raw_str)
+            @test occursin("SCALARS energy_eV double 1", raw_str)
+            @test occursin("SCALARS Bmag_T double 1", raw_str)
+            @test occursin("CELL_DATA 1", raw_str)
+            @test occursin("SCALARS particle_id int 1", raw_str)
+            @test occursin("SCALARS exit_fate int 1", raw_str)
+            # Check big-endian Float64 point x[1] = 2.0 right after "POINTS 3 double\n"
+            pts_tok = codeunits("POINTS 3 double\n")
+            pts_rng = findfirst(pts_tok, raw_vtk)
+            @test pts_rng !== nothing
+            off = last(pts_rng) + 1
+            x0_be = ntoh(reinterpret(Float64, raw_vtk[off:(off + 7)])[1])
+            @test x0_be ≈ 2.0
+
+            # Periodic break splitting + 1-pt Verts + CellData ordering (Verts before Lines)
+            p_brk = TrajectoryData()
+            p_brk.ts = [0.0, 0.1, 0.2, 0.3, 0.4]
+            p_brk.xs = [0.0, 1.0, 2.0, 3.0, 4.0]
+            p_brk.ys = zeros(5)
+            p_brk.zs = zeros(5)
+            p_brk.vxs = ones(5)
+            p_brk.vys = zeros(5)
+            p_brk.vzs = zeros(5)
+            p_brk.energy = ones(5)
+            p_brk.bmag = ones(5)
+            p_brk.periodic_breaks = [false, false, true, false, false]
+            p_brk.exit_fate = TestParticleGUI.FATE_MAX_STEPS
+
+            p_single = TrajectoryData()
+            p_single.ts = [0.0]
+            p_single.xs = [9.0]
+            p_single.ys = [0.0]
+            p_single.zs = [0.0]
+            p_single.vxs = [1.0]
+            p_single.vys = [0.0]
+            p_single.vzs = [0.0]
+            p_single.energy = [1.0]
+            p_single.bmag = [1.0]
+            p_single.periodic_breaks = [false]
+            p_single.exit_fate = TestParticleGUI.FATE_ACTIVE
+
+            split_vtp = joinpath(tmp, "split_cells.vtp")
+            write_trajectory_vtp(split_vtp, TrajectoryData[p_brk, p_single])
+            split_str = read(split_vtp, String)
+            @test occursin("NumberOfPoints=\"6\"", split_str)
+            @test occursin("NumberOfVerts=\"1\"", split_str)
+            @test occursin("NumberOfLines=\"2\"", split_str)
+            @test occursin("Name=\"particle_id\" format=\"ascii\">2 1 1</DataArray>", split_str)
+            @test occursin("Name=\"exit_fate\" format=\"ascii\">0 5 5</DataArray>", split_str)
+
+            split_vtk = joinpath(tmp, "split_cells.vtk")
+            write_trajectory_vtk(split_vtk, TrajectoryData[p_brk, p_single])
+            split_vtk_raw = read(split_vtk)
+            split_vtk_str = String(copy(split_vtk_raw))
+            @test occursin("VERTICES 1 2", split_vtk_str)
+            @test occursin("LINES 2 7", split_vtk_str)
+            @test occursin("CELL_DATA 3", split_vtk_str)
+
+            # AppState ensemble All vs Selected + failure safety
+            app_exp = AppState(; scenario = Int32(1))
+            app_exp.setup_mode = Int32(TestParticleGUI.SETUP_CUSTOM)
+            p1 = ParticleSpec()
+            p1.vy0 = 1.0
+            p2 = ParticleSpec()
+            p2.vy0 = 1.5
+            p2.ek_ev = 2.0e4
+            p2.pitch_deg = 45.0
+            app_exp.particles = ParticleSpec[p1, p2]
+            app_exp.selected_particle = Int32(2)
+            TestParticleGUI.refresh_simulation!(app_exp)
+            @test length(app_exp.trajectories) == 2
+
+            all_vtp = joinpath(tmp, "ensemble_all.vtp")
+            app_exp.export_scope = Int32(1)
+            @test TestParticleGUI._export_trajectories_to_path!(app_exp, all_vtp)
+            @test !app_exp.export_status_is_err
+            @test occursin("NumberOfLines=\"2\"", read(all_vtp, String))
+
+            sel_vtp = joinpath(tmp, "ensemble_sel.vtp")
+            app_exp.export_scope = Int32(2)
+            @test TestParticleGUI._export_trajectories_to_path!(app_exp, sel_vtp)
+            sel_str = read(sel_vtp, String)
+            @test occursin("NumberOfLines=\"1\"", sel_str)
+            @test occursin("Name=\"particle_id\" format=\"ascii\">2</DataArray>", sel_str)
+
+            # Disabled particle omits entry: selected_particle resolves via traj_particle_indices
+            app_dis = AppState(; scenario = Int32(1))
+            app_dis.setup_mode = Int32(TestParticleGUI.SETUP_CUSTOM)
+            dp1 = ParticleSpec()
+            dp2 = ParticleSpec()
+            dp2.enabled = false
+            dp3 = ParticleSpec()
+            dp3.vy0 = 1.0
+            dp4 = ParticleSpec()
+            dp4.vy0 = 2.0
+            app_dis.particles = ParticleSpec[dp1, dp2, dp3, dp4]
+            TestParticleGUI.refresh_simulation!(app_dis)
+            @test app_dis.traj_particle_indices == Int32[1, 3, 4]
+
+            app_dis.export_scope = Int32(2)
+            app_dis.selected_particle = Int32(3)
+            dis_sel3_vtp = joinpath(tmp, "disabled_sel3.vtp")
+            @test TestParticleGUI._export_trajectories_to_path!(app_dis, dis_sel3_vtp)
+            sel3_str = read(dis_sel3_vtp, String)
+            @test occursin("NumberOfLines=\"1\"", sel3_str)
+            @test occursin("Name=\"particle_id\" format=\"ascii\">3</DataArray>", sel3_str)
+            e3 = app_dis.trajectories[2].energy[1] *
+                TestParticleGUI._energy_unit_to_ev(app_dis.trajectories[2].energy_unit)
+            @test occursin("Name=\"energy_eV\" format=\"ascii\">" * string(e3), sel3_str)
+
+            app_dis.selected_particle = Int32(2)
+            dis_sel2_vtp = joinpath(tmp, "disabled_sel2.vtp")
+            @test !TestParticleGUI._export_trajectories_to_path!(app_dis, dis_sel2_vtp)
+            @test app_dis.export_status_is_err
+            @test !isfile(dis_sel2_vtp)
+
+            # Error handling on unwritable path and empty trajectory set
+            blocker = joinpath(tmp, "blocker")
+            write(blocker, "file")
+            @test !TestParticleGUI._export_trajectories_to_path!(
+                app_exp, joinpath(blocker, "sub", "fail.vtp"),
+            )
+            @test app_exp.export_status_is_err
+
+            empty!(app_exp.trajectories)
+            empty!(app_exp.data.xs)
+            @test !TestParticleGUI._export_trajectories_to_path!(
+                app_exp, joinpath(tmp, "empty.vtp"),
+            )
+            @test app_exp.export_status_is_err
+
+            # Headless CLI --export support for both .vtp and .vtk
+            cli_vtp = joinpath(tmp, "cli_out.vtp")
+            @test run_gui(;
+                args = String["--headless", "--scenario=1", "--export=" * cli_vtp],
+            ) == Cint(0)
+            @test isfile(cli_vtp) && filesize(cli_vtp) > 0
+            @test isfile(joinpath(tmp, "cli_out_gc.vtp"))
+
+            cli_vtk = joinpath(tmp, "cli_out.vtk")
+            @test run_gui(;
+                args = String["--headless", "--scenario=2", "--export=" * cli_vtk],
+            ) == Cint(0)
+            @test isfile(cli_vtk) && filesize(cli_vtk) > 0
+
+            @test run_gui(;
+                args = String[
+                    "--headless",
+                    "--frames=2",
+                    "--export=" * joinpath(blocker, "sub", "fail_frames.vtp"),
+                ],
+            ) == Cint(1)
+
+            # Display tab screenshot renders cleanly with Export Trajectory controls
+            disp_png = joinpath(tmp, "display_export.png")
+            @test render_screenshot(disp_png; sidebar_tab = Int32(4))
+            @test isfile(disp_png) && filesize(disp_png) > 1024
+        end
+    end
+
     @testset "Aqua" begin
         Aqua.test_all(TestParticleGUI)
     end

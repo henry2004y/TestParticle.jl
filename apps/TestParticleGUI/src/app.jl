@@ -190,6 +190,11 @@ mutable struct AppState
     time_cap_str::String
     fate_str::String
     status_msg::String
+    export_format::Int32
+    export_scope::Int32
+    export_include_gc::Bool
+    export_status_str::String
+    export_status_is_err::Bool
 end
 
 function _fmt_sci(v::Float64)::String
@@ -774,6 +779,11 @@ function AppState(;
         "",
         "Fate: Active",
         "Ready",
+        Int32(1),
+        Int32(1),
+        true,
+        "",
+        false,
     )
     _rebuild_solver_summary!(app)
     _rebuild_particle_ui_cache!(app)
@@ -1503,6 +1513,129 @@ function _save_and_load_sample_vtk!(app::AppState, raw_path::String)::Bool
     return isempty(app.field_bundle.error_msg)
 end
 
+function _has_multi_particle_scope(app::AppState)::Bool
+    return length(app.trajectories) > 1 ||
+        (app.setup_mode == Int32(SETUP_CUSTOM) && length(app.particles) > 1)
+end
+
+function _export_trajectories_to_path!(
+        app::AppState, raw_path::String; infer_format::Bool = false,
+    )::Bool
+    pstr = String(strip(raw_path))
+    if isempty(pstr)
+        app.export_status_str = "Export cancelled: empty path."
+        app.export_status_is_err = true
+        return false
+    end
+    ext = lowercase(splitext(pstr)[2])
+    fmt = app.export_format
+    if infer_format
+        if ext == ".vtk"
+            fmt = Int32(2)
+        elseif ext == ".vtp"
+            fmt = Int32(1)
+        else
+            pstr = pstr * (fmt == Int32(2) ? ".vtk" : ".vtp")
+        end
+    else
+        want_ext = fmt == Int32(2) ? ".vtk" : ".vtp"
+        if ext != want_ext
+            pstr = if ext == ".vtp" || ext == ".vtk"
+                splitext(pstr)[1] * want_ext
+            else
+                pstr * want_ext
+            end
+        end
+    end
+
+    subset = TrajectoryData[]
+    pids = Int32[]
+    tidxs = app.traj_particle_indices
+    if app.export_scope == Int32(2) && _has_multi_particle_scope(app)
+        sel_pos = 0
+        @inbounds for k in eachindex(tidxs)
+            if tidxs[k] == app.selected_particle && k <= length(app.trajectories)
+                sel_pos = k
+                break
+            end
+        end
+        if sel_pos == 0
+            app.export_status_str =
+                "Selected particle #" *
+                string(app.selected_particle) *
+                " has no traced trajectory."
+            app.export_status_is_err = true
+            app.status_msg = app.export_status_str
+            return false
+        end
+        push!(subset, app.trajectories[sel_pos])
+        push!(pids, tidxs[sel_pos])
+    elseif !isempty(app.trajectories)
+        for i in eachindex(app.trajectories)
+            push!(subset, app.trajectories[i])
+            pid = i <= length(tidxs) ? tidxs[i] : Int32(i)
+            push!(pids, pid)
+        end
+    elseif !isempty(app.data.xs)
+        push!(subset, app.data)
+        push!(pids, Int32(1))
+    end
+
+    has_pts = false
+    for d in subset
+        if !isempty(d.xs)
+            has_pts = true
+            break
+        end
+    end
+    if !has_pts
+        app.export_status_str = "No trajectory points to export."
+        app.export_status_is_err = true
+        app.status_msg = app.export_status_str
+        return false
+    end
+
+    try
+        if fmt == Int32(2)
+            write_trajectory_vtk(
+                pstr, subset; include_gc = app.export_include_gc, particle_ids = pids,
+            )
+        else
+            write_trajectory_vtp(
+                pstr, subset; include_gc = app.export_include_gc, particle_ids = pids,
+            )
+        end
+    catch err
+        detail::String = if err isa Base.IOError
+            err.msg
+        elseif err isa SystemError
+            err.prefix
+        elseif err isa ArgumentError
+            msg = err.msg
+            msg isa String ? msg : "Invalid argument"
+        else
+            "I/O error"
+        end
+        app.export_status_str = "Export failed (" * detail * "): " * basename(pstr)
+        app.export_status_is_err = true
+        app.status_msg = app.export_status_str
+        return false
+    end
+
+    wrote_gc = app.export_include_gc && _has_exportable_gc(subset)
+    fname = basename(pstr)
+    if wrote_gc
+        gcext = fmt == Int32(2) ? ".vtk" : ".vtp"
+        gcname = basename(_gc_companion_path(pstr, gcext))
+        app.export_status_str = "Exported " * fname * " + " * gcname
+    else
+        app.export_status_str = "Exported " * fname
+    end
+    app.export_status_is_err = false
+    app.status_msg = app.export_status_str
+    return true
+end
+
 function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
     th = ui.theme
     new_src = ui_segmented!(
@@ -1750,6 +1883,46 @@ function _render_display_tab!(
     )
     if abs(new_frac - app.play_frac) > 1.0f-4
         app.play_frac = new_frac
+    end
+
+    ui_separator!(ui; label = "Export Trajectory")
+    ui_label!(ui, "Format"; size_px = 11.0f0, color = th.text_muted)
+    app.export_format = ui_segmented!(
+        ui, widget_id("tp_exp_fmt"), EXPORT_FMT_NAMES, app.export_format;
+        height = 24.0f0,
+    )
+    if _has_multi_particle_scope(app)
+        ui_label!(ui, "Export Scope"; size_px = 11.0f0, color = th.text_muted)
+        app.export_scope = ui_segmented!(
+            ui, widget_id("tp_exp_scope"), PLOT_SCOPE_NAMES, app.export_scope;
+            height = 24.0f0,
+        )
+    end
+    app.export_include_gc = ui_checkbox!(
+        ui, widget_id("tp_exp_gc"), "Include Guiding Center", app.export_include_gc;
+        height = 22.0f0,
+    )
+    if ui_button!(
+            ui, widget_id("tp_exp_btn"), "Export Trajectory...";
+            min_w = 150.0f0, height = 28.0f0,
+        )
+        app.file_dialog_purpose = Int32(3)
+        is_legacy = app.export_format == Int32(2)
+        open_file_dialog!(
+            app.file_dialog;
+            mode = FILE_DIALOG_SAVE,
+            title = is_legacy ? "Export Trajectory (.vtk)" : "Export Trajectory (.vtp)",
+            start_dir = _default_user_dir(),
+            filter_ext = is_legacy ? ".vtk" : ".vtp",
+            default_name = is_legacy ? "trajectory.vtk" : "trajectory.vtp",
+        )
+    end
+    if !isempty(app.export_status_str)
+        col = app.export_status_is_err ? th.danger : th.success
+        ui_label!(
+            ui, app.export_status_str;
+            size_px = 11.0f0, mono = true, color = col,
+        )
     end
 
     ui_separator!(ui; label = "Diagnostics")
@@ -2059,6 +2232,9 @@ function render_app!(
         if app.file_dialog_purpose == Int32(2)
             app.file_dialog_purpose = Int32(1)
             _save_and_load_sample_vtk!(app, pstr)
+        elseif app.file_dialog_purpose == Int32(3)
+            app.file_dialog_purpose = Int32(1)
+            _export_trajectories_to_path!(app, pstr)
         else
             app.file_dialog_purpose = Int32(1)
             app.file_path_buf = TextBuffer(pstr; capacity = 1024)
@@ -2192,6 +2368,7 @@ function _parse_cli_args(args::Vector{String})
     scenario = Int32(SCENARIO_DIPOLE)
     screenshot = ""
     light_mode = false
+    export_path = ""
 
     for arg in args
         if arg == "--headless"
@@ -2207,9 +2384,11 @@ function _parse_cli_args(args::Vector{String})
             scenario = Int32(clamp(v, Int64(1), Int64(4)))
         elseif startswith(arg, "--screenshot=")
             screenshot = _substr_after(arg, 13)
+        elseif startswith(arg, "--export=")
+            export_path = _substr_after(arg, 9)
         end
     end
-    return (; headless, cpu, frames, scenario, screenshot, light_mode)
+    return (; headless, cpu, frames, scenario, screenshot, light_mode, export_path)
 end
 
 function run_gui(; args::Vector{String} = ARGS)::Cint
@@ -2220,10 +2399,24 @@ function run_gui(; args::Vector{String} = ARGS)::Cint
             scenario = opts.scenario,
             light_mode = opts.light_mode,
         )
+        if !isempty(opts.export_path)
+            app_exp = AppState(; scenario = opts.scenario, light_mode = opts.light_mode)
+            exp_ok = _export_trajectories_to_path!(
+                app_exp, opts.export_path; infer_format = true,
+            )
+            ok = ok && exp_ok
+        end
         return ok ? Cint(0) : Cint(1)
     end
 
     app = AppState(; scenario = opts.scenario, light_mode = opts.light_mode)
+    if !isempty(opts.export_path)
+        exp_ok = _export_trajectories_to_path!(app, opts.export_path; infer_format = true)
+        if opts.headless
+            exp_ok || return Cint(1)
+            opts.frames == Int64(0) && return Cint(0)
+        end
+    end
     backend = opts.cpu ? BACKEND_CPU : BACKEND_GL
     frames = opts.headless && opts.frames == Int64(0) ? Int64(5) : opts.frames
     cfg = AppConfig(;

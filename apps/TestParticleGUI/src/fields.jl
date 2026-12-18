@@ -97,6 +97,7 @@ const BATCH_PARAM_NAMES = String[
 ]
 const COLOR_MODE_NAMES = String["Particle", "|B|"]
 const PLOT_SCOPE_NAMES = String["All", "Selected"]
+const EXPORT_FMT_NAMES = String["VTP (XML)", "VTK (Legacy)"]
 
 const ANALYTICAL_TEMPLATE_NAMES = String[
     "Uniform ExB",
