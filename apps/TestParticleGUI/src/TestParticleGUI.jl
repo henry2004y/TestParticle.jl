@@ -10,13 +10,15 @@ export run_gui, render_screenshot, run_simulation!, run_custom_simulation!,
     run_custom_ensemble!, generate_particle_batch, format_grid_inspector_lines,
     sync_custom_from_preset!, reset_custom_defaults!
 export compile_analytical_fields, preset_field_bundle, load_field_file,
-    write_vtk, write_sample_field, sample_field_slice!, compile_expr_program, eval_eb!
+    write_vtk, write_sample_field, write_trajectory, write_trajectory_vtp,
+    write_trajectory_vtk, sample_field_slice!, compile_expr_program, eval_eb!
 
 include("vec3.jl")
 include("expr_vm.jl")
 include("fields.jl")
 include("vtk_io.jl")
 include("physics.jl")
+include("trajectory_io.jl")
 include("viewport3d.jl")
 include("app.jl")
 

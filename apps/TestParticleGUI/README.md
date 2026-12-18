@@ -15,9 +15,10 @@ Standalone pure-Julia interactive desktop GUI for charged particle tracing, buil
   - **Preset**: Choose from the built-in analytical fields.
   - **Analytical**: Syntax-highlighted expression editor with a sandboxed zero-`eval` bytecode VM and 4 templates (supporting `x, y, z, t, r, rho`, `pi, e, Re, c`, `+ - * / ^`, `sin, cos, tan, asin, acos, atan, sinh, cosh, tanh, exp, log, log10, sqrt, abs, sign, step, hypot, min, max, clamp`).
   - **Load File**: Browse and load external `.vtk` (legacy `STRUCTURED_POINTS` / `RECTILINEAR_GRID`, ASCII or binary), `.vti` / `.vtr` (VTK XML `ImageData` / `RectilinearGrid`, ASCII/binary/appended, uncompressed or zlib-compressed — directly compatible with `WriteVTK.jl` and ParaView), or `.field`/`.txt` analytical expression files, with linear or Catmull-Rom cubic interpolation, **Save Sample .vtk**, an inline **Loaded Grid Info** inspector, a collapsible **Format Guide**, and one-click **Use Grid Bounds**.
-- **Interactive 3D Viewport & Telemetry**:
+- **Interactive 3D Viewport, Telemetry & Export**:
   - Drag to orbit, scroll to zoom, playback animation, coordinate triad, and field guides.
   - `ui_plot!` charts for `Energy(t)`, `|B|(t)`, and `X-Z Phase` (with zoom/pan and CSV export), plus a 2D **`Field Slice`** heatmap (`ui_heatmap!`) for $|B|$ and $|E|$ across `X-Y`, `X-Z`, and `Y-Z` planes.
+  - **VTK Trajectory Export**: Export traced particle orbits (`All` or `Selected` ensemble trajectories, plus an optional Guiding Center companion file `*_gc.vtp` / `*_gc.vtk`) in ParaView-ready VTK PolyData `.vtp` (XML ASCII) or `.vtk` (Legacy binary) format in SI units (`s`, `m`, `m/s`, `eV`, `T`), via the **Display** tab or headless CLI.
 
 ## External Field Formats
 
@@ -83,3 +84,4 @@ The bundle and archive are written to `apps/TestParticleGUI/build/dist/`.
 - `--light` (start in light theme)
 - `--headless --frames=N` (headless smoke run)
 - `--screenshot=out.png` (render a headless PNG screenshot and exit)
+- `--export=out.vtp` (export initial scenario trajectories to `.vtp` or `.vtk` in SI units; runs headlessly when paired with `--headless`)
