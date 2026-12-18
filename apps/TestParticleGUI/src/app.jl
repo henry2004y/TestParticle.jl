@@ -1513,6 +1513,11 @@ function _save_and_load_sample_vtk!(app::AppState, raw_path::String)::Bool
     return isempty(app.field_bundle.error_msg)
 end
 
+function _has_multi_particle_scope(app::AppState)::Bool
+    return length(app.trajectories) > 1 ||
+        (app.setup_mode == Int32(SETUP_CUSTOM) && length(app.particles) > 1)
+end
+
 function _export_trajectories_to_path!(
         app::AppState, raw_path::String; infer_format::Bool = false,
     )::Bool
@@ -1546,11 +1551,25 @@ function _export_trajectories_to_path!(
     subset = TrajectoryData[]
     pids = Int32[]
     tidxs = app.traj_particle_indices
-    if app.export_scope == Int32(2) && length(app.trajectories) > 1
-        sel = clamp(Int(app.selected_particle), 1, length(app.trajectories))
-        push!(subset, app.trajectories[sel])
-        pid = sel <= length(tidxs) ? tidxs[sel] : Int32(sel)
-        push!(pids, pid)
+    if app.export_scope == Int32(2) && _has_multi_particle_scope(app)
+        sel_pos = 0
+        @inbounds for k in eachindex(tidxs)
+            if tidxs[k] == app.selected_particle && k <= length(app.trajectories)
+                sel_pos = k
+                break
+            end
+        end
+        if sel_pos == 0
+            app.export_status_str =
+                "Selected particle #" *
+                string(app.selected_particle) *
+                " has no traced trajectory."
+            app.export_status_is_err = true
+            app.status_msg = app.export_status_str
+            return false
+        end
+        push!(subset, app.trajectories[sel_pos])
+        push!(pids, tidxs[sel_pos])
     elseif !isempty(app.trajectories)
         for i in eachindex(app.trajectories)
             push!(subset, app.trajectories[i])
@@ -1872,7 +1891,7 @@ function _render_display_tab!(
         ui, widget_id("tp_exp_fmt"), EXPORT_FMT_NAMES, app.export_format;
         height = 24.0f0,
     )
-    if length(app.trajectories) > 1
+    if _has_multi_particle_scope(app)
         ui_label!(ui, "Export Scope"; size_px = 11.0f0, color = th.text_muted)
         app.export_scope = ui_segmented!(
             ui, widget_id("tp_exp_scope"), PLOT_SCOPE_NAMES, app.export_scope;
@@ -2392,9 +2411,10 @@ function run_gui(; args::Vector{String} = ARGS)::Cint
 
     app = AppState(; scenario = opts.scenario, light_mode = opts.light_mode)
     if !isempty(opts.export_path)
-        _export_trajectories_to_path!(app, opts.export_path; infer_format = true)
-        if opts.headless && opts.frames == Int64(0)
-            return app.export_status_is_err ? Cint(1) : Cint(0)
+        exp_ok = _export_trajectories_to_path!(app, opts.export_path; infer_format = true)
+        if opts.headless
+            exp_ok || return Cint(1)
+            opts.frames == Int64(0) && return Cint(0)
         end
     end
     backend = opts.cpu ? BACKEND_CPU : BACKEND_GL

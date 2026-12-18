@@ -667,6 +667,37 @@ end
             @test occursin("NumberOfLines=\"1\"", sel_str)
             @test occursin("Name=\"particle_id\" format=\"ascii\">2</DataArray>", sel_str)
 
+            # Disabled particle omits entry: selected_particle resolves via traj_particle_indices
+            app_dis = AppState(; scenario = Int32(1))
+            app_dis.setup_mode = Int32(TestParticleGUI.SETUP_CUSTOM)
+            dp1 = ParticleSpec()
+            dp2 = ParticleSpec()
+            dp2.enabled = false
+            dp3 = ParticleSpec()
+            dp3.vy0 = 1.0
+            dp4 = ParticleSpec()
+            dp4.vy0 = 2.0
+            app_dis.particles = ParticleSpec[dp1, dp2, dp3, dp4]
+            TestParticleGUI.refresh_simulation!(app_dis)
+            @test app_dis.traj_particle_indices == Int32[1, 3, 4]
+
+            app_dis.export_scope = Int32(2)
+            app_dis.selected_particle = Int32(3)
+            dis_sel3_vtp = joinpath(tmp, "disabled_sel3.vtp")
+            @test TestParticleGUI._export_trajectories_to_path!(app_dis, dis_sel3_vtp)
+            sel3_str = read(dis_sel3_vtp, String)
+            @test occursin("NumberOfLines=\"1\"", sel3_str)
+            @test occursin("Name=\"particle_id\" format=\"ascii\">3</DataArray>", sel3_str)
+            e3 = app_dis.trajectories[2].energy[1] *
+                TestParticleGUI._energy_unit_to_ev(app_dis.trajectories[2].energy_unit)
+            @test occursin("Name=\"energy_eV\" format=\"ascii\">" * string(e3), sel3_str)
+
+            app_dis.selected_particle = Int32(2)
+            dis_sel2_vtp = joinpath(tmp, "disabled_sel2.vtp")
+            @test !TestParticleGUI._export_trajectories_to_path!(app_dis, dis_sel2_vtp)
+            @test app_dis.export_status_is_err
+            @test !isfile(dis_sel2_vtp)
+
             # Error handling on unwritable path and empty trajectory set
             blocker = joinpath(tmp, "blocker")
             write(blocker, "file")
@@ -695,6 +726,14 @@ end
                 args = String["--headless", "--scenario=2", "--export=" * cli_vtk],
             ) == Cint(0)
             @test isfile(cli_vtk) && filesize(cli_vtk) > 0
+
+            @test run_gui(;
+                args = String[
+                    "--headless",
+                    "--frames=2",
+                    "--export=" * joinpath(blocker, "sub", "fail_frames.vtp"),
+                ],
+            ) == Cint(1)
 
             # Display tab screenshot renders cleanly with Export Trajectory controls
             disp_png = joinpath(tmp, "display_export.png")
