@@ -1434,9 +1434,9 @@ function _run_boris_with_config!(
             max(sc_cfg.dt_max, dt_min) : max(t_end / 10.0, dt_min)
         ts, us, breaks, fate, steps_taken, dt_min_u, dt_max_u =
             _trace_boris_adaptive_loop!(
-                fm, r0, u_vec, q2m, t_end, spg, dt_min, dt_max, max_steps,
-                max_pts, bnd, stop_crit, solver, relativistic,
-            )
+            fm, r0, u_vec, q2m, t_end, spg, dt_min, dt_max, max_steps,
+            max_pts, bnd, stop_crit, solver, relativistic,
+        )
         t_sim = isempty(ts) ? 0.0 : ts[end]
         dt_avg = steps_taken > Int64(0) ? t_sim / Float64(steps_taken) : dt_min_u
         return (

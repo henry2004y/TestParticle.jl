@@ -19,16 +19,16 @@ const FORMAT_SUMMARY_STR =
 
 const FORMAT_GUIDE_ITEMS = String[
     "1. Grid Info: Embedded inside .vtk, .vti, and .vtr files " *
-    "(no separate grid file needed).",
+        "(no separate grid file needed).",
     "2. Legacy .vtk (ASCII/BINARY): DATASET STRUCTURED_POINTS " *
-    "(DIMENSIONS, ORIGIN, SPACING) or RECTILINEAR_GRID (DIMENSIONS, X/Y/Z_COORDINATES).",
+        "(DIMENSIONS, ORIGIN, SPACING) or RECTILINEAR_GRID (DIMENSIONS, X/Y/Z_COORDINATES).",
     "3. VTK XML .vti / .vtr: ImageData (.vti) or RectilinearGrid (.vtr), ascii/binary/" *
-    "appended, uncompressed or zlib (WriteVTK.jl & ParaView compatible).",
+        "appended, uncompressed or zlib (WriteVTK.jl & ParaView compatible).",
     "4. PointData Arrays: Required B or Bfield (3-comp) or scalars Bx, By, Bz (Float32/" *
-    "Float64). Optional E or Efield or Ex, Ey, Ez (defaults to 0). Indexing: x-fastest.",
+        "Float64). Optional E or Efield or Ex, Ey, Ez (defaults to 0). Indexing: x-fastest.",
     "5. Units: Coordinates in m, B in T, E in V/m.",
     "6. .field / .txt: Plain-text SI assignments to Bx/By/Bz (and optional Ex/Ey/Ez); " *
-    "no grid required.",
+        "no grid required.",
 ]
 
 mutable struct ControlSpinBoxes
@@ -1833,9 +1833,9 @@ function render_app!(
             _update_field_ui_cache!(app)
             if !app.solver_cfg.user_edited
                 app.solver_cfg.steps_per_gyro = (
-                    new_scen == Int32(SCENARIO_DIPOLE) ||
+                        new_scen == Int32(SCENARIO_DIPOLE) ||
                         new_scen == Int32(SCENARIO_XLINE)
-                ) ? Int32(25) : Int32(40)
+                    ) ? Int32(25) : Int32(40)
                 _rebuild_solver_summary!(app)
             end
         end
