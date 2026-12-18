@@ -1483,7 +1483,14 @@ function _save_and_load_sample_vtk!(app::AppState, raw_path::String)::Bool
     try
         write_sample_field(pstr)
     catch err
-        msg = "Failed to save sample VTK: " * sprint(showerror, err)
+        detail = if err isa Base.IOError
+            err.msg
+        elseif err isa SystemError
+            err.prefix
+        else
+            "I/O error"
+        end
+        msg = "Failed to save sample VTK (" * detail * "): " * pstr
         app.status_msg = msg
         app.field_bundle = _error_field_bundle(Int32(FIELD_FILE), msg)
         app.field_source = Int32(FIELD_FILE)
