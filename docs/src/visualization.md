@@ -4,7 +4,7 @@
 
 ## Interactive Desktop GUI (`TestParticleGUI`)
 
-The standalone GUI project under `apps/TestParticleGUI/` lets you configure, integrate, and inspect single-particle orbits interactively with real-time 3D rendering, telemetry charts, and 2D field slices.
+The standalone GUI project under `apps/TestParticleGUI/` lets you configure, integrate, and inspect single- and multi-particle orbits interactively with real-time 3D rendering, telemetry charts, and 2D field slices.
 
 ![Earth Dipole preset in TestParticleGUI](figures/gui_dipole.png)
 
@@ -14,7 +14,7 @@ The standalone GUI project under `apps/TestParticleGUI/` lets you configure, int
 
 Download the archive for your platform from the latest `TestParticleGUI-v*` entry on [GitHub Releases](https://github.com/henry2004y/TestParticle.jl/releases):
 
-- **macOS (`arm64`)**: open `testparticle-gui-macos-aarch64.dmg`, drag `TestParticleGUI.app` to **Applications**, and launch it. Because the release is currently unsigned/unnotarized, macOS Gatekeeper will prompt on first launch — bypass it via **System Settings → Privacy & Security → Open Anyway**, or run `xattr -cr /Applications/TestParticleGUI.app` in Terminal (CLI flags work via `/Applications/TestParticleGUI.app/Contents/MacOS/testparticle-gui`). To install without browser quarantine prompts, download and copy via Terminal (replace `<TAG>` with a release tag such as `TestParticleGUI-v0.1.0`):
+- **macOS (`arm64`)**: open `testparticle-gui-macos-aarch64.dmg`, drag `TestParticleGUI.app` to **Applications**, and launch it. Because the release is currently unsigned/unnotarized, macOS Gatekeeper will prompt on first launch — bypass it via **System Settings → Privacy & Security → Open Anyway**, or run `xattr -cr /Applications/TestParticleGUI.app` in Terminal (CLI flags work via `/Applications/TestParticleGUI.app/Contents/MacOS/testparticle-gui`). To install without browser quarantine prompts, download and copy via Terminal (replace `<TAG>` with a release tag such as `TestParticleGUI-v0.2.0`):
 
   ```bash
   curl -fLO https://github.com/henry2004y/TestParticle.jl/releases/download/<TAG>/testparticle-gui-macos-aarch64.dmg
@@ -28,10 +28,12 @@ Download the archive for your platform from the latest `TestParticleGUI-v*` entr
 
 ### Installing & Launching (Julia 1.12+)
 
-Install as a `Pkg.Apps` command directly from the repository (or via `Pkg.Apps.add("TestParticleGUI")` once registered):
+Install as a `Pkg.Apps` command from the General registry:
 
 ```julia
 using Pkg
+Pkg.Apps.add("TestParticleGUI")
+# Or install the latest development version from GitHub:
 Pkg.Apps.add(; url = "https://github.com/henry2004y/TestParticle.jl", subdir = "apps/TestParticleGUI")
 ```
 
@@ -76,9 +78,9 @@ The bundle and archive are written to `apps/TestParticleGUI/build/dist/` (`.zip`
 
 ### Key Capabilities
 
-- **Presets & Custom Setup**: Explore 4 built-in scenarios (**Earth Dipole**, **ExB Drift**, **Reconnection X-Line**, **Curvature Drift**) with live sliders, or switch to **Custom** mode to configure `FullOrbit`/`Relativistic` dynamics, `Boris`/`MB4`/`MB6` solvers, species (`Proton`, `Electron`, `Positron`, or custom `q`/`m`), Cartesian or `Pitch/Energy` initial conditions, and 3D boundary conditions (`Open`, `Absorbing`/`Reflecting`/`Periodic Box`, `Absorbing Sphere`/`Shell`) with live `ExitFate` reporting.
+- **Presets, Custom Setup & Solver**: Explore 4 built-in scenarios (**Earth Dipole**, **ExB Drift**, **Reconnection X-Line**, **Curvature Drift**) with live sliders, or switch to **Custom** mode for multi-particle tracing (per-particle species, Cartesian or `Pitch/Energy` initial conditions, and a **Batch Generator** for parameter sweeps), `FullOrbit`/`Relativistic` dynamics, and 3D boundary conditions (`Open`, `Absorbing`/`Reflecting`/`Periodic Box`, `Absorbing Sphere`/`Shell`) with live `ExitFate` reporting. A dedicated **Solver** tab configures `Boris`/`MB4`/`MB6` pushers, `Fixed` vs local-gyroperiod `Adaptive` stepping, `Max steps`, and optional `Ek min`/`Ek max` energy cutoffs.
 - **EM Fields**: Choose a preset field, write analytical SI expressions (`Bx`, `By`, `Bz`, optional `E`) evaluated by a trim-safe bytecode VM, or load external `.vtk` (legacy ASCII/binary), `.vti`/`.vtr` (VTK XML, including zlib-compressed `WriteVTK.jl`/ParaView outputs), or `.field`/`.txt` files with `Linear` or `Cubic` interpolation (`TestParticleGUI.write_vtk` and `TestParticleGUI.write_sample_field` helpers included).
-- **3D Viewport & Telemetry**: Interactive 3D orbit and guiding-center rendering with playback controls, zoomable `Energy(t)`, `|B|(t)`, and `X-Z Phase` plots (with CSV export), plus a 2D `Field Slice` heatmap of `|B|` or `|E|` across `X-Y`, `X-Z`, and `Y-Z` planes.
+- **3D Viewport, Telemetry & Export**: Interactive 3D orbit and guiding-center rendering with playback controls, zoomable `Energy(t)`, `|B|(t)`, and `X-Z Phase` plots (with CSV export), a 2D `Field Slice` heatmap of `|B|` or `|E|` across `X-Y`, `X-Z`, and `Y-Z` planes, and ParaView-ready VTK PolyData trajectory export (`.vtp` XML ASCII or `.vtk` legacy binary, with optional guiding-center companion files `*_gc.vtp`/`*_gc.vtk`).
 - See [apps/TestParticleGUI/README.md](https://github.com/henry2004y/TestParticle.jl/blob/master/apps/TestParticleGUI/README.md) for detailed external field format specifications and the full MCP tool reference.
 
 ### Connecting AI Agents (MCP)

@@ -1332,7 +1332,9 @@ end
                         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\"," *
                             "\"params\":{\"protocolVersion\":\"2025-03-26\"}}",
                     )
-                    @test st_init == 200 && occursin("testparticle-gui", b_init)
+                    @test st_init == 200 &&
+                        occursin("testparticle-gui", b_init) &&
+                        occursin(TestParticleGUI.MCP_SERVER_VERSION, b_init)
 
                     st_notif, _ = _mcp_post(
                         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}",
@@ -1596,6 +1598,7 @@ end
         @test proj["name"] == "TestParticleGUI"
         @test !isempty(proj["uuid"])
         @test !isempty(proj["version"])
+        @test TestParticleGUI.MCP_SERVER_VERSION == proj["version"]
         @test !isempty(proj["authors"])
         @test haskey(proj, "apps") && haskey(proj["apps"], "testparticle-gui")
 
