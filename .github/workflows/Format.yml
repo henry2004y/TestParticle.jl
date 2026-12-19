@@ -4,7 +4,10 @@ on:
   push:
     branches:
       - 'master'
-    tags: '*'
+    tags:
+      - '*'
+      - '!TestParticleGUI-v*'
+      - '!py-v*'
   pull_request:
 
 jobs:

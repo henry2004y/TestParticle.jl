@@ -7,18 +7,41 @@ on:
       - 'README.md'
       - 'AGENTS.md'
       - 'CONTRIBUTING.md'
+      - 'apps/**'
       - 'docs/**'
       - 'examples/**'
+      - '.github/workflows/DocPreviewCleanup.yml'
+      - '.github/workflows/Documenter.yml'
+      - '.github/workflows/Format.yml'
+      - '.github/workflows/TagBot.yml'
+      - '.github/workflows/benchmark.yml'
+      - '.github/workflows/benchmark-comment.yml'
+      - '.github/workflows/publish-python.yml'
+      - '.github/workflows/python-wrapper.yml'
+      - '.github/workflows/release-gui.yml'
   push:
     branches:
       - master
-    tags: '*'
+    tags:
+      - '*'
+      - '!TestParticleGUI-v*'
+      - '!py-v*'
     paths-ignore:
       - 'README.md'
       - 'AGENTS.md'
       - 'CONTRIBUTING.md'
+      - 'apps/**'
       - 'docs/**'
       - 'examples/**'
+      - '.github/workflows/DocPreviewCleanup.yml'
+      - '.github/workflows/Documenter.yml'
+      - '.github/workflows/Format.yml'
+      - '.github/workflows/TagBot.yml'
+      - '.github/workflows/benchmark.yml'
+      - '.github/workflows/benchmark-comment.yml'
+      - '.github/workflows/publish-python.yml'
+      - '.github/workflows/python-wrapper.yml'
+      - '.github/workflows/release-gui.yml'
 env:
   JULIA_NUM_THREADS: 2
 jobs:
