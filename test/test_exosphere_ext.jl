@@ -214,7 +214,7 @@ struct _MockNonJLBackend <: KernelAbstractions.Backend end
             pt_scaled = TP.PhotoionizationTransition(2.0, (r, t) -> 1.0)
             @test Adapt.adapt(JLBackend(), pt_const) isa TP.SpontaneousTransition
             @test Adapt.adapt(JLBackend(), pt_scaled) isa TP.SpontaneousTransition
-            ext_bp = Base.get_extension(TP, :TestParticleBorisPushersExt)
+            ext_bp = Base.get_extension(TP, :TestParticleBorisPushersKAExt)
             @test ext_bp._adapt_coll_field(pt_scaled.rate, CPU()) === pt_scaled.rate
             @test ext_bp._adapt_collision(pt_scaled, CPU()) === pt_scaled
 
@@ -300,7 +300,7 @@ struct _MockNonJLBackend <: KernelAbstractions.Backend end
             @test TP._neutral_mass(bg_H, Float64) == sp_H.m
             @test TP._neutral_mass(bg_pop, Float64) == sp_O.m
 
-            ext_bp = Base.get_extension(TP, :TestParticleBorisPushersExt)
+            ext_bp = Base.get_extension(TP, :TestParticleBorisPushersKAExt)
             @test ext_bp._adapt_collision_bg(bg_O, CPU()) === bg_O
 
             r_day = SA[Rm + 100.0e3, 0.0, 0.0]

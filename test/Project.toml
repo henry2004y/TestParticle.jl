@@ -28,6 +28,6 @@ BorisPushers = {path = "../lib/BorisPushers"}
 TestParticle = {path = ".."}
 
 [compat]
-BorisPushers = "0.3.2"
+BorisPushers = "0.4"
 Magnetostatics = "0.1.15, 0.2, 0.4"
 OrdinaryDiffEq = "6, 7"

@@ -1,7 +1,7 @@
 # EnsembleKernel solver for hardware backends via KernelAbstractions.jl
 
 """
-    EnsembleKernel(backend=CPU(); workgroup_size=256, pin=nothing)
+    EnsembleKernel(backend = _HostCPU(); workgroup_size = 256, pin = nothing)
 
 Ensemble algorithm for running particle traces on hardware backends
 via KernelAbstractions.jl (such as CUDA, AMDGPU, oneAPI, Metal, or multi-threaded CPU).
@@ -11,86 +11,41 @@ pinning is chosen automatically: enabled for GPU runs with `raw_output = true` a
 particle count >= 100,000 where transfer bandwidth exceeds pinning latency, and disabled otherwise.
 Explicitly passing `pin = true` or `pin = false` overrides the automatic heuristic.
 """
-struct EnsembleKernel{B <: Backend} <: SciMLBase.EnsembleAlgorithm
+struct EnsembleKernel{B} <: SciMLBase.EnsembleAlgorithm
     backend::B
     workgroup_size::Int
     pin::Union{Nothing, Bool}
 end
 
 function EnsembleKernel(
-        backend::Backend = CPU();
+        backend = _HostCPU();
         workgroup_size::Int = 256, pin::Union{Nothing, Bool} = nothing
     )
-    return EnsembleKernel(backend, workgroup_size, pin)
+    b = _normalize_backend(backend)
+    return EnsembleKernel{typeof(b)}(b, workgroup_size, pin)
 end
 
-function EnsembleKernel(backend::B, workgroup_size::Int) where {B <: Backend}
-    return EnsembleKernel(backend, workgroup_size, nothing)
+function EnsembleKernel(backend, workgroup_size::Int)
+    return EnsembleKernel(backend; workgroup_size)
 end
-
-@inline _is_on_backend(::Array, ::CPU) = true
-@inline _is_on_backend(::Array, ::Backend) = false
-@inline _is_on_backend(a::AbstractArray, backend::Backend) = KA.get_backend(a) == backend
 
 function _should_pin(
-        backend::Backend, pin::Union{Nothing, Bool},
+        backend, pin::Union{Nothing, Bool},
         raw_output::Bool, trajectories::Int
     )
     if pin !== nothing
         return pin
     end
-    return !(backend isa CPU) && raw_output && trajectories >= 100_000
+    return !_is_cpu_backend(backend) && raw_output && trajectories >= 100_000
 end
 
-function _pin_array!(backend::Backend, a::AbstractArray)
-    backend isa CPU && return a
-    if isdefined(KA, :pagelock!)
-        try
-            KA.pagelock!(backend, a) === nothing && return a
-        catch
-        end
-    end
-    m = parentmodule(typeof(backend))
-    while true
-        if isdefined(m, :pin)
-            try
-                m.pin(a)
-                return a
-            catch
-            end
-        elseif isdefined(m, :Mem) && isdefined(getfield(m, :Mem), :pin)
-            try
-                getfield(m, :Mem).pin(a)
-                return a
-            catch
-            end
-        end
-        parent = parentmodule(m)
-        (parent === m || parent === Main || parent === Base || parent === Core) && break
-        m = parent
-    end
-    for pkg in (:CUDA, :AMDGPU, :Metal, :oneAPI)
-        if isdefined(Main, pkg)
-            mod = getfield(Main, pkg)
-            if isdefined(mod, :pin)
-                try
-                    mod.pin(a)
-                    return a
-                catch
-                end
-            elseif isdefined(mod, :Mem) && isdefined(getfield(mod, :Mem), :pin)
-                try
-                    getfield(mod, :Mem).pin(a)
-                    return a
-                catch
-                end
-            end
-        end
-    end
-    return a
+function _pin_array!(backend, a::AbstractArray)
+    _is_cpu_backend(backend) && return a
+    applicable(_pin_device_array!, backend, a) || _throw_unsupported_backend(backend)
+    return _pin_device_array!(backend, a)
 end
 
-function _staging_array(backend::Backend, ::Type{T}, dims; pin::Bool = false) where {T}
+function _staging_array(backend, ::Type{T}, dims; pin::Bool = false) where {T}
     a = zeros(T, dims)
     if pin
         _pin_array!(backend, a)
@@ -820,17 +775,15 @@ Their trailing slots hold the last state inside the domain, since `t` is shared 
 whole ensemble and cannot be shortened per particle.
 """
 function _solve_raw!(
-        ::Val{DeviceOut}, backend::Backend, xv_current, xv_init, irange;
+        ::Val{DeviceOut}, backend, xv_current, xv_init, irange;
         dt, tspan, plan, workgroup_size, p_gpu, p_host, alg, nout, nt,
         save_start, save_end, save_everystep, prob, pin::Bool = false,
         isoutside::F = ODE_DEFAULT_ISOUTOFDOMAIN
     ) where {DeviceOut, F}
     T = eltype(xv_current)
     n_total = size(xv_current, 1)
-    offset = irange.start - 1
     n_particles = length(irange)
     check = _has_isoutside(isoutside)
-    isoutside_gpu = check ? adapt_field_to_gpu(isoutside, backend) : nothing
     time_type = typeof(tspan[1] + dt)
     saved_times = _build_saved_times(
         tspan, dt, nt, plan, save_start, save_end, save_everystep, time_type
@@ -840,7 +793,7 @@ function _solve_raw!(
     # state already lives in `xv_current`, so `u` can alias it.
     alias = !dense && !save_start && nout == 1
 
-    if backend isa CPU
+    if _is_cpu_backend(backend)
         u_cpu = alias ? reshape(xv_current, n_total, 6, 1) : zeros(T, n_total, 6, nout)
         status = check ? zeros(Int, n_total) : nothing
         nout_out = check ? zeros(Int, n_total) : nothing
@@ -861,143 +814,14 @@ function _solve_raw!(
         return (; u = u_cpu, t = saved_times, terminated = _terminated_flags(status, n_total))
     end
 
-    if !dense
-        u_dev = DeviceOut && !alias ? KA.zeros(backend, T, n_total, 6, nout) : nothing
-        if u_dev !== nothing && save_start && n_particles > 0
-            ckernel! = _copy_slice_kernel!(backend, workgroup_size)
-            ckernel!(u_dev, xv_current, offset, 1; ndrange = n_particles)
-            _sync(backend)
-        end
-        if check
-            status = KA.zeros(backend, Int, n_particles)
-            kernel! = boris_trajectory_checked_kernel!(backend, workgroup_size)
-            kernel!(
-                xv_current, p_gpu, dt, tspan[1], nt, offset, alg,
-                isoutside_gpu, status; ndrange = n_particles
-            )
-        else
-            status = nothing
-            kernel! = boris_trajectory_kernel!(backend, workgroup_size)
-            kernel!(
-                xv_current, p_gpu, dt, tspan[1], nt, offset, alg;
-                ndrange = n_particles
-            )
-        end
-        synchronize_target = backend
-        _sync(synchronize_target)
-
-        if DeviceOut
-            terminated_dev = if check
-                flags = KA.zeros(backend, Bool, n_total)
-                fkernel! = _terminated_flags_kernel!(backend, workgroup_size)
-                fkernel!(flags, status; ndrange = n_particles)
-                _sync(backend)
-                flags
-            else
-                KA.zeros(backend, Bool, n_total)
-            end
-            if alias
-                return (;
-                    u = reshape(xv_current, n_total, 6, 1),
-                    t = saved_times,
-                    terminated = terminated_dev,
-                )
-            end
-            if save_end && n_particles > 0
-                ckernel! = _copy_slice_kernel!(backend, workgroup_size)
-                ckernel!(u_dev, xv_current, offset, nout; ndrange = n_particles)
-                _sync(backend)
-            end
-            return (; u = u_dev, t = saved_times, terminated = terminated_dev)
-        end
-
-        xv_host = _staging_array(backend, T, (n_total, 6); pin)
-        copyto!(xv_host, xv_current)
-        status_host = _copy_to_host(status, n_particles)
-        if alias
-            return (;
-                u = reshape(xv_host, n_total, 6, 1), t = saved_times,
-                terminated = _terminated_flags(status_host, n_total),
-            )
-        end
-        xv_init_host = xv_init isa Array ? xv_init : _copy_matrix_to_host(xv_init)
-        u = _staging_array(backend, T, (n_total, 6, nout); pin)
-        save_start && _copy_column!(u, xv_init_host, irange, 1)
-        save_end && _copy_column!(u, xv_host, irange, nout)
-        return (;
-            u, t = saved_times, terminated = _terminated_flags(status_host, n_total),
-        )
-    end
-
-    saved_gpu = KA.zeros(backend, T, n_total, 6, nout)
-    if check
-        status = KA.zeros(backend, Int, n_particles)
-        nout_out = KA.zeros(backend, Int, n_particles)
-        if use_saveat(plan)
-            plan_times_gpu = adapt_field_to_gpu(plan.times, backend)
-            nsave = length(plan.times)
-            kernel! = boris_saveat_checked_kernel!(backend, workgroup_size)
-            kernel!(
-                saved_gpu, xv_current, plan_times_gpu, p_gpu, dt,
-                tspan[1], nt, nsave, plan.dir, save_start, save_end,
-                offset, alg, isoutside_gpu, status, nout_out;
-                ndrange = n_particles
-            )
-        else
-            kernel! = boris_everystep_checked_kernel!(backend, workgroup_size)
-            kernel!(
-                saved_gpu, xv_current, p_gpu, dt,
-                tspan[1], nt, save_start, save_end,
-                offset, alg, isoutside_gpu, status, nout_out;
-                ndrange = n_particles
-            )
-        end
-    else
-        status = nothing
-        nout_out = nothing
-        if use_saveat(plan)
-            plan_times_gpu = adapt_field_to_gpu(plan.times, backend)
-            nsave = length(plan.times)
-            kernel! = boris_saveat_kernel!(backend, workgroup_size)
-            kernel!(
-                saved_gpu, xv_current, plan_times_gpu, p_gpu, dt,
-                tspan[1], nt, nsave, plan.dir, save_start, save_end,
-                offset, alg; ndrange = n_particles
-            )
-        else
-            kernel! = boris_everystep_kernel!(backend, workgroup_size)
-            kernel!(
-                saved_gpu, xv_current, p_gpu, dt,
-                tspan[1], nt, save_start, save_end,
-                offset, alg; ndrange = n_particles
-            )
-        end
-    end
-    _sync(backend)
-
-    if DeviceOut
-        terminated_dev = if check
-            fkernel! = _freeze_trailing_kernel!(backend, workgroup_size)
-            fkernel!(saved_gpu, status, nout_out, nout; ndrange = n_total)
-            flags = KA.zeros(backend, Bool, n_total)
-            tkernel! = _terminated_flags_kernel!(backend, workgroup_size)
-            tkernel!(flags, status; ndrange = n_particles)
-            _sync(backend)
-            flags
-        else
-            KA.zeros(backend, Bool, n_total)
-        end
-        return (; u = saved_gpu, t = saved_times, terminated = terminated_dev)
-    end
-
-    u = _staging_array(backend, T, (n_total, 6, nout); pin)
-    copyto!(u, saved_gpu)
-
-    status_host = _copy_to_host(status, n_particles)
-    nout_out_host = _copy_to_host(nout_out, n_particles)
-    _freeze_trailing!(u, status_host, nout_out_host, nout)
-
-    return (; u, t = saved_times, terminated = _terminated_flags(status_host, n_total))
+    applicable(
+        _solve_device_raw!, Val(DeviceOut), backend, xv_current, xv_init, irange
+    ) || _throw_unsupported_backend(backend)
+    return _solve_device_raw!(
+        Val(DeviceOut), backend, xv_current, xv_init, irange;
+        dt, tspan, plan, workgroup_size, p_gpu, p_host, alg, nout, nt,
+        save_start, save_end, save_everystep, prob, pin, isoutside, saved_times
+    )
 end
 
 function _copy_matrix_to_host(a::AbstractMatrix{T}) where {T}
@@ -1031,7 +855,7 @@ end
 end
 
 function _solve_kernel_serial(
-        prob, backend::Backend, irange;
+        prob, backend, irange;
         dt, tspan = prob.tspan, plan, save_start::Bool,
         save_end::Bool, save_everystep::Bool, workgroup_size::Int,
         xv_current, xv_init, is_cpu_accessible::Bool,
@@ -1040,9 +864,6 @@ function _solve_kernel_serial(
     ) where {F}
     T = eltype(xv_current)
     n_particles = length(irange)
-    offset = irange.start - 1
-    check = _has_isoutside(isoutside)
-    isoutside_gpu = check ? adapt_field_to_gpu(isoutside, backend) : nothing
     time_type = typeof(tspan[1] + dt)
     saved_times = _build_saved_times(
         tspan, dt, nt, plan, save_start, save_end, save_everystep, time_type
@@ -1053,7 +874,7 @@ function _solve_kernel_serial(
         typeof(build_solution(prob_sample, alg, saved_times, [SVector{6, T}(prob.u0)])),
     }(undef, n_particles)
 
-    if backend isa CPU
+    if _is_cpu_backend(backend)
         return _solve_cpu_chunk!(
             sols, irange, xv_current, plan, dt, tspan,
             p_host, alg, nout, nt, save_start, save_end, save_everystep,
@@ -1061,102 +882,14 @@ function _solve_kernel_serial(
         )
     end
 
-    if !use_saveat(plan) && !save_everystep
-        if check
-            status = KA.zeros(backend, Int, n_particles)
-            traj_kernel! = boris_trajectory_checked_kernel!(backend, workgroup_size)
-            traj_kernel!(
-                xv_current, p_gpu, dt, tspan[1], nt, offset, alg,
-                isoutside_gpu, status; ndrange = n_particles
-            )
-        else
-            status = nothing
-            traj_kernel! = boris_trajectory_kernel!(backend, workgroup_size)
-            traj_kernel!(
-                xv_current, p_gpu, dt, tspan[1], nt, offset, alg;
-                ndrange = n_particles
-            )
-        end
-        _sync(backend)
-
-        xv_cpu_end = is_cpu_accessible ? xv_current : zeros(T, size(xv_current, 1), 6)
-        if !is_cpu_accessible
-            copyto!(xv_cpu_end, xv_current)
-        end
-
-        xv_init_host = xv_init isa Array ? xv_init : _copy_matrix_to_host(xv_init)
-        _unpack_endpoint_solutions!(
-            sols, irange, xv_init_host, xv_cpu_end, saved_times, nout, save_start,
-            save_end, prob, p_host, alg, T;
-            status = _copy_to_host(status, n_particles),
-            t0 = tspan[1], dt
-        )
-    else
-        n_total = size(xv_current, 1)
-        saved_data_gpu = KA.zeros(backend, T, n_total, 6, nout)
-
-        if check
-            status = KA.zeros(backend, Int, n_particles)
-            nout_out = KA.zeros(backend, Int, n_particles)
-            if use_saveat(plan)
-                plan_times_gpu = adapt_field_to_gpu(plan.times, backend)
-                nsave = length(plan.times)
-                kernel! = boris_saveat_checked_kernel!(backend, workgroup_size)
-                kernel!(
-                    saved_data_gpu, xv_current, plan_times_gpu, p_gpu, dt,
-                    tspan[1], nt, nsave, plan.dir, save_start, save_end,
-                    offset, alg, isoutside_gpu, status, nout_out;
-                    ndrange = n_particles
-                )
-            else
-                kernel! = boris_everystep_checked_kernel!(backend, workgroup_size)
-                kernel!(
-                    saved_data_gpu, xv_current, p_gpu, dt,
-                    tspan[1], nt, save_start, save_end,
-                    offset, alg, isoutside_gpu, status, nout_out;
-                    ndrange = n_particles
-                )
-            end
-        else
-            status = nothing
-            nout_out = nothing
-            if use_saveat(plan)
-                plan_times_gpu = adapt_field_to_gpu(plan.times, backend)
-                nsave = length(plan.times)
-                kernel! = boris_saveat_kernel!(backend, workgroup_size)
-                kernel!(
-                    saved_data_gpu, xv_current, plan_times_gpu, p_gpu, dt,
-                    tspan[1], nt, nsave, plan.dir, save_start, save_end,
-                    offset, alg; ndrange = n_particles
-                )
-            else
-                kernel! = boris_everystep_kernel!(backend, workgroup_size)
-                kernel!(
-                    saved_data_gpu, xv_current, p_gpu, dt,
-                    tspan[1], nt, save_start, save_end,
-                    offset, alg; ndrange = n_particles
-                )
-            end
-        end
-        _sync(backend)
-
-        saved_data_buf = if is_cpu_accessible
-            saved_data_gpu
-        else
-            saved_cpu = _staging_array(backend, T, (n_total, 6, nout); pin)
-            copyto!(saved_cpu, saved_data_gpu)
-            saved_cpu
-        end
-
-        _unpack_dense_solutions!(
-            sols, irange, saved_data_buf, saved_times, nout, prob, p_host, alg, T;
-            status = _copy_to_host(status, n_particles),
-            nout_out = _copy_to_host(nout_out, n_particles),
-            t0 = tspan[1], dt, save_end
-        )
-    end
-
-    return sols
+    applicable(_solve_device_serial, prob, backend, irange) ||
+        _throw_unsupported_backend(backend)
+    return _solve_device_serial(
+        prob, backend, irange;
+        dt, tspan, plan, save_start, save_end, save_everystep, workgroup_size,
+        xv_current, xv_init, is_cpu_accessible, p_gpu, p_host, alg, nout, nt,
+        pin, isoutside, saved_times, sols
+    )
 end
 
 @inline _promote_ad_val(::Type{T}, x::Union{AbstractFloat, Integer}) where {T} = T(x)
@@ -1215,11 +948,14 @@ function _probe_dynamic_particles_type(::Type{T}, p, xv_init, t0, n::Int) where 
 end
 
 @inline function _prepare_ensemble_solve(
-        prob, prob_func, backend::Backend, trajectories::Int, dt::Real,
+        prob, prob_func, backend, trajectories::Int, dt::Real,
         saveat, save_start::Bool, save_end::Bool, save_everystep::Bool, maxiters::Int;
         seed = nothing, u0 = nothing, props = nothing, pin::Bool = false
     )
     (; tspan, p) = prob
+    backend = _normalize_backend(backend)
+    (_is_cpu_backend(backend) || applicable(adapt_params, p, backend)) ||
+        _throw_unsupported_backend(backend)
     prob_u0 = prob.u0
     n_particles = trajectories
 
@@ -1274,7 +1010,7 @@ end
         # One bulk copy instead of one `prob_func` (and one `remake`) per particle.
         size(u0) == (n_particles, 6) ||
             throw(ArgumentError("u0 must be a $n_particles x 6 matrix"))
-        xv_mat = if !(backend isa CPU) && _is_on_backend(u0, backend)
+        xv_mat = if !_is_cpu_backend(backend) && _is_on_backend(u0, backend)
             eltype(u0) === T ? u0 : T.(u0)
         else
             u0 isa Matrix{T} ? u0 : Matrix{T}(u0)
@@ -1317,12 +1053,12 @@ end
         xv_init = xv_init isa Array ? Matrix{T_final}(xv_init) : T_final.(xv_init)
     end
     T = T_final
-    pin && !(backend isa CPU) && xv_init isa Array && _pin_array!(backend, xv_init)
+    pin && !_is_cpu_backend(backend) && xv_init isa Array && _pin_array!(backend, xv_init)
 
     p_gpu = adapt_params(p, backend)
     p_host = p
 
-    props_dev = if props_init === nothing || backend isa CPU
+    props_dev = if props_init === nothing || _is_cpu_backend(backend)
         props_init
     elseif _is_on_backend(props_init, backend)
         props_init
@@ -1330,7 +1066,7 @@ end
         Adapt.adapt(backend, props_init)
     end
 
-    xv_current = if backend isa CPU
+    xv_current = if _is_cpu_backend(backend)
         if u0 !== nothing && xv_init === u0
             copy(xv_init)
         elseif !(xv_init isa Array)
@@ -1341,7 +1077,9 @@ end
     elseif _is_on_backend(xv_init, backend)
         copy(xv_init)
     else
-        dev = KA.zeros(backend, T, n_particles, 6)
+        applicable(_alloc_device_zeros, backend, T, n_particles, 6) ||
+            _throw_unsupported_backend(backend)
+        dev = _alloc_device_zeros(backend, T, n_particles, 6)
         copyto!(dev, xv_init)
         dev
     end
@@ -1425,7 +1163,7 @@ function _dispatch_ensemble_solve(
     else
         p_host_cpu = (p_host isa PerParticleParams && !(p_host.props isa Array)) ?
             PerParticleParams(p_host.base, Array(p_host.props)) : p_host
-        if backend isa CPU && Threads.nthreads() > 1 && trajectories > 16
+        if _is_cpu_backend(backend) && Threads.nthreads() > 1 && trajectories > 16
             saved_times = _build_saved_times(
                 tspan, dt_T, nt, plan, save_start, save_end, save_everystep, time_type
             )
@@ -1595,45 +1333,4 @@ function SciMLBase.solve(
     prob_func = hasproperty(prob, :prob_func) ? prob.prob_func : ((p, ctx) -> p)
     eprob = EnsembleProblem(prob; prob_func)
     return SciMLBase.__solve(eprob, alg, ens; trajectories, kwargs...)
-end
-
-# Backward compatibility overloads
-function SciMLBase.solve(
-        prob::AbstractODEProblem,
-        alg::AbstractBoris, backend::Backend;
-        workgroup_size::Int = 256, pin::Union{Nothing, Bool} = nothing, kwargs...
-    )
-    return SciMLBase.solve(
-        prob, alg, EnsembleKernel(backend; workgroup_size, pin); kwargs...
-    )
-end
-
-function SciMLBase.solve(
-        prob::SciMLBase.EnsembleProblem,
-        alg::AbstractBoris, backend::Backend;
-        workgroup_size::Int = 256, pin::Union{Nothing, Bool} = nothing, kwargs...
-    )
-    return SciMLBase.solve(
-        prob, alg, EnsembleKernel(backend; workgroup_size, pin); kwargs...
-    )
-end
-
-function SciMLBase.solve(
-        prob::AbstractODEProblem,
-        alg::AbstractBoris, backend::Backend, ::BasicEnsembleAlgorithm;
-        workgroup_size::Int = 256, pin::Union{Nothing, Bool} = nothing, kwargs...
-    )
-    return SciMLBase.solve(
-        prob, alg, EnsembleKernel(backend; workgroup_size, pin); kwargs...
-    )
-end
-
-function SciMLBase.solve(
-        prob::SciMLBase.EnsembleProblem,
-        alg::AbstractBoris, backend::Backend, ::BasicEnsembleAlgorithm;
-        workgroup_size::Int = 256, pin::Union{Nothing, Bool} = nothing, kwargs...
-    )
-    return SciMLBase.solve(
-        prob, alg, EnsembleKernel(backend; workgroup_size, pin); kwargs...
-    )
 end
