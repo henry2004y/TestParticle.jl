@@ -836,23 +836,15 @@ end
         @test BorisPushers.adapt_field_to_gpu(ZeroField(), CPU()) === ZeroField()
 
         # Subprocess without KernelAbstractions: rejects unknown storage & missing KA
-        tp_root = dirname(@__DIR__)
-        bp_root = joinpath(tp_root, "lib", "BorisPushers")
-        bpc_root = joinpath(tp_root, "lib", "BorisPushersCore")
+        proj = Base.active_project()
         sub_code = """
-        using Pkg
-        d = mktempdir()
-        Pkg.activate(d; io = devnull)
-        Pkg.offline(true)
-        Pkg.develop([
-            PackageSpec(path = $(repr(tp_root))),
-            PackageSpec(path = $(repr(bp_root))),
-            PackageSpec(path = $(repr(bpc_root))),
-        ]; io = devnull)
         using TestParticle, BorisPushers
         const SA = TestParticle.SA
         loaded = Set(k.name for k in keys(Base.loaded_modules))
-        for bad_mod in ("KernelAbstractions", "Atomix", "TestParticleBorisPushersKAExt")
+        for bad_mod in (
+            "KernelAbstractions", "Atomix", "UnsafeAtomics",
+            "BorisPushersKernelAbstractionsExt", "TestParticleBorisPushersKAExt",
+        )
             @assert !(bad_mod in loaded)
         end
         struct _NoKAMatrix{T, M <: AbstractMatrix{T}} <: AbstractMatrix{T}
@@ -914,7 +906,7 @@ end
         println("NO_KA_SUBPROCESS_OK")
         """
         out_subproc = read(
-            `$(Base.julia_cmd()) --startup-file=no -e $sub_code`, String
+            `$(Base.julia_cmd()) --startup-file=no --project=$proj -e $sub_code`, String
         )
         @test occursin("NO_KA_SUBPROCESS_OK", out_subproc)
     end
