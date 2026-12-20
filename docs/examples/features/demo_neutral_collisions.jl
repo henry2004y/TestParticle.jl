@@ -19,9 +19,12 @@
 #    gyroperiod / optical-depth stepping via [`OpticalDepthBoris`](@ref), verified against
 #    the analytical two-state equilibrium.
 # 3. **Stratified planetary neutral-shell ensemble**: energetic proton precipitation into a
-#    multi-species Mars-like thermosphere
-#    ([`NeutralAtmosphere`](@ref TestParticle.NeutralAtmosphere),
-#    [`AbsorbingShell`](@ref TestParticle.AbsorbingShell)) using
+#    two-species Mars-like thermosphere modeled with
+#    [Exosphere.jl](https://github.com/JuliaSpacePhysics/Exosphere.jl) (`ExosphereModel`,
+#    `NeutralSpecies`, `NeutralPopulation`, `ExponentialProfile`, `OpticalDepth`) and wired
+#    into [`NeutralAtmosphere`](@ref TestParticle.NeutralAtmosphere),
+#    [`PhotoionizationTransition`](@ref TestParticle.PhotoionizationTransition), and
+#    [`AbsorbingShell`](@ref TestParticle.AbsorbingShell) using
 #    [`trace_boris_collisional!`](@ref TestParticle.trace_boris_collisional!),
 #    [`RadialDepositionHistogram`](@ref TestParticle.RadialDepositionHistogram), and
 #    [`ExitFate`](@ref TestParticle.ExitFate) diagnostics.
@@ -29,6 +32,7 @@
 import DisplayAs #hide
 using TestParticle, StaticArrays
 using BorisPushers
+using Exosphere
 import TestParticle as TP
 using TestParticle: eV, get_gyroperiod, get_gyroradius
 using LinearAlgebra: norm
@@ -493,12 +497,18 @@ f2 = DisplayAs.PNG(f2) #hide
 # A collisionless ``1\,\mathrm{keV}`` proton has gyroradius
 # ``r_L \approx 114\,\mathrm{km}``, so launching vertically downward from
 # ``350\,\mathrm{km}`` reflects it magnetically near
-# ``h_{\mathrm{turn}} \approx 236\,\mathrm{km}`` back out the outer boundary. With
-# collisions active against a stratified two-species
-# [`NeutralAtmosphere`](@ref TestParticle.NeutralAtmosphere) (``\mathrm{CO}_2`` and
-# ``\mathrm{O}``), charge-exchange/capture converts ions into unmagnetized
-# ``\mathrm{H}^0`` atoms that bypass the magnetic barrier and deposit energy deep in the
-# lower thermosphere before thermalizing (`E_min = 20 eV`) or escaping.
+# ``h_{\mathrm{turn}} \approx 236\,\mathrm{km}`` back out the outer boundary. Here we build
+# the stratified two-species thermosphere (``\mathrm{CO}_2`` and ``\mathrm{O}``) with
+# [Exosphere.jl](https://github.com/JuliaSpacePhysics/Exosphere.jl) (`NeutralSpecies`,
+# `NeutralPopulation`, `ExponentialProfile`, `ConstantTemperature`, `OpticalDepth`, and
+# `ExosphereModel`), wrap it directly into
+# [`NeutralAtmosphere`](@ref TestParticle.NeutralAtmosphere) via `TestParticleExosphereExt`,
+# and compose the neutral ``\mathrm{H}^0`` branch with Chapman-attenuated solar EUV
+# [`PhotoionizationTransition`](@ref TestParticle.PhotoionizationTransition) via
+# [`CompositeCollision`](@ref TestParticle.CompositeCollision). Charge-exchange/capture
+# converts ions into unmagnetized ``\mathrm{H}^0`` atoms that bypass the magnetic barrier
+# and deposit energy deep in the lower thermosphere before thermalizing (`E_min = 20 eV`) or
+# escaping.
 
 const R_P = 3390.0e3
 const R_IN = R_P + 80.0e3
@@ -508,12 +518,26 @@ const B_DRAPED = 40.0e-9
 B_mars(r, t) = SA[0.0, B_DRAPED, 0.0]
 param3 = prepare(; B = B_mars, species = Proton)
 
-@inline altitude(r) = max(0.0, hypot(r[1], r[2], r[3]) - R_IN)
-n_CO2(r, t) = 2.0e18 * exp(-altitude(r) / 15.0e3)
-n_O(r, t) = 3.0e16 * exp(-altitude(r) / 35.0e3)
-
-bg_CO2 = TP.BackgroundNeutral(44.0 * Proton.m, n_CO2, 200.0)
-bg_O = TP.BackgroundNeutral(16.0 * Proton.m, n_O, 200.0)
+pop_CO2 = NeutralPopulation(
+    NeutralSpecies("CO2"),
+    ExponentialProfile(2.0e18, R_IN, 15.0e3);
+    temperature = ConstantTemperature(200.0),
+)
+pop_O = NeutralPopulation(
+    NeutralSpecies("O"),
+    ExponentialProfile(3.0e16, R_IN, 35.0e3);
+    temperature = ConstantTemperature(200.0),
+)
+exo_mars = ExosphereModel(
+    pop_CO2, pop_O;
+    planet_radius = R_IN,
+    optical_depth = OpticalDepth(
+        ;
+        cross_sections = (2.5e-21, 1.0e-21),
+        solar_dir = (0.0, 0.0, 1.0),
+        chapman = true,
+    ),
+)
 
 cs_el_Hp = TP.ConstantCrossSection(3.0e-20)
 cs_ex_Hp = TP.ConstantCrossSection(2.0e-20)
@@ -526,8 +550,8 @@ cs_iz_H0 = TP.ConstantCrossSection(3.0e-20)
 cs_str3 = TP.ConstantCrossSection(3.5e-20)
 
 atm_Hp = TP.NeutralAtmosphere(
-    TP.MCCCollision(
-        bg_CO2,
+    exo_mars,
+    (
         TP.ElasticCollision(cs_el_Hp; scattering = TP.ScreenedRutherfordScattering(0.02)),
         TP.ExcitationCollision(cs_ex_Hp, 5.0 * eV; scattering = TP.ForwardScattering()),
         TP.IonizationCollision(
@@ -539,8 +563,7 @@ atm_Hp = TP.NeutralAtmosphere(
             cs_cap3, 0.0; new_state = 0, scattering = TP.ForwardScattering(),
         ),
     ),
-    TP.MCCCollision(
-        bg_O,
+    (
         TP.ElasticCollision(cs_el_Hp; scattering = TP.ScreenedRutherfordScattering(0.02)),
         TP.IonizationCollision(
             cs_iz_Hp, 13.6 * eV;
@@ -554,8 +577,8 @@ atm_Hp = TP.NeutralAtmosphere(
 )
 
 atm_H0 = TP.NeutralAtmosphere(
-    TP.MCCCollision(
-        bg_CO2,
+    exo_mars,
+    (
         TP.ElasticCollision(cs_el_H0; scattering = TP.ScreenedRutherfordScattering(0.02)),
         TP.ExcitationCollision(cs_ex_H0, 5.0 * eV; scattering = TP.ForwardScattering()),
         TP.IonizationCollision(
@@ -567,8 +590,7 @@ atm_H0 = TP.NeutralAtmosphere(
             cs_str3, 13.6 * eV; new_state = 1, scattering = TP.ForwardScattering(),
         ),
     ),
-    TP.MCCCollision(
-        bg_O,
+    (
         TP.ElasticCollision(cs_el_H0; scattering = TP.ScreenedRutherfordScattering(0.02)),
         TP.IonizationCollision(
             cs_iz_H0, 13.6 * eV;
@@ -581,7 +603,10 @@ atm_H0 = TP.NeutralAtmosphere(
     ),
 )
 
-csc3 = TP.ChargeStateCollision(Int8(1) => atm_Hp, Int8(0) => atm_H0)
+photo_H0 = TP.PhotoionizationTransition(3.2e-8, exo_mars)
+csc3 = TP.ChargeStateCollision(
+    Int8(1) => atm_Hp, Int8(0) => TP.CompositeCollision(atm_H0, photo_H0),
+)
 shell = TP.AbsorbingShell(R_IN, R_OUT)
 
 N3 = 2000

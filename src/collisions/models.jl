@@ -445,6 +445,47 @@ function Adapt.adapt_structure(to, cs::TabulatedCrossSection)
     return _raw_tabulated_cs(Adapt.adapt(to, cs.energies), Adapt.adapt(to, cs.sigmas))
 end
 
+"""
+    SpeedCrossSection(sigma_v, m_p, m_n)
+    SpeedCrossSection(sigma_v; μ)
+
+Adapter wrapping a relative-speed-dependent cross section `sigma_v(g)` [m²] (where `g`
+is the relative speed `|v - v_n|` [m/s]) as an [`AbstractCrossSection`](@ref) taking
+center-of-mass kinetic energy `E_cm = 0.5 * μ * g^2` [J].
+"""
+struct SpeedCrossSection{F, T <: AbstractFloat} <: AbstractCrossSection
+    sigma_v::F
+    inv_mu::T
+end
+
+function SpeedCrossSection(sigma_v, m_p::Real, m_n::Real)
+    (isfinite(m_p) && m_p > 0) ||
+        throw(ArgumentError("Projectile mass `m_p` must be positive and finite; got $m_p."))
+    (isfinite(m_n) && m_n > 0) ||
+        throw(ArgumentError("Neutral mass `m_n` must be positive and finite; got $m_n."))
+    T = float(promote_type(typeof(m_p), typeof(m_n)))
+    μ = _reduced_mass(T(m_p), T(m_n))
+    return SpeedCrossSection{typeof(sigma_v), T}(sigma_v, inv(μ))
+end
+
+function SpeedCrossSection(sigma_v; μ::Real)
+    (isfinite(μ) && μ > 0) ||
+        throw(ArgumentError("Reduced mass `μ` must be positive and finite; got $μ."))
+    T = float(typeof(μ))
+    return SpeedCrossSection{typeof(sigma_v), T}(sigma_v, inv(T(μ)))
+end
+
+function Adapt.adapt_structure(to, cs::SpeedCrossSection)
+    return SpeedCrossSection(Adapt.adapt(to, cs.sigma_v), cs.inv_mu)
+end
+
+@inline function (cs::SpeedCrossSection{F, T})(E_cm::Real) where {F, T}
+    E_T = T(E_cm)
+    E_T > zero(T) || return zero(T)
+    g = sqrt(T(2) * E_T * cs.inv_mu)
+    return max(zero(T), T(cs.sigma_v(g)))
+end
+
 @inline function (cs::TabulatedCrossSection)(E::Real)
     energies = cs.energies
     sigmas = cs.sigmas
@@ -794,6 +835,7 @@ end
         ch, v::SVector{3, T}, v_n::SVector{3, T},
         w::SVector{3, T}, g::T, E_cm::T, m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8,
         r, t, species_idx::Int16, channel_idx::Int16, recorder::AbstractCollisionRecorder,
+        bg_species_idx::Int16,
     ) where {T}
     v_new, rng_next, state_next, E_sec = _scatter_channel(
         ch, v, v_n, w, g, E_cm, m, m_n, μ, rng, state
@@ -802,17 +844,19 @@ end
         ΔE = T(0.5) * m * (sum(abs2, v) - sum(abs2, v_new))
         _record_event!(
             recorder, t, SVector{3, T}(r[1], r[2], r[3]), v, v_new, ΔE, E_sec,
-            _reaction_kind(ch), species_idx, channel_idx, state, state_next
+            _reaction_kind(ch), species_idx, channel_idx, state, state_next,
+            v_n, m_n, bg_species_idx,
         )
     end
     return v_new, rng_next, state_next
 end
 
 """
-    MCCCollision(background::BackgroundNeutral, channels::AbstractMCCChannel...; ν_max = nothing)
+    MCCCollision(background::AbstractNeutralBackground, channels::AbstractMCCChannel...; ν_max = nothing)
 
-Monte Carlo Collision (MCC) model against [`BackgroundNeutral`](@ref) `background` with one
-or more [`AbstractMCCChannel`](@ref) reactions.
+Monte Carlo Collision (MCC) model against [`AbstractNeutralBackground`](@ref) `background`
+(such as [`BackgroundNeutral`](@ref) or [`ExosphereBackground`](@ref)) with one or more
+[`AbstractMCCChannel`](@ref) reactions.
 
 When `ν_max` [s⁻¹] is supplied, uses Vahedi–Surendra / Skullerud continuous-time Poisson
 thinning (the null-collision method) so particles skip neutral/cross-section evaluations when
@@ -821,15 +865,16 @@ saturation bias. `ν_max` must upper-bound the sampled total rate `∑_k n_n σ_
 exceeding `ν_max` raises an error. When `ν_max = nothing`, evaluates `P = 1 - exp(-ν_tot dt)`
 directly per step.
 """
-struct MCCCollision{BG <: BackgroundNeutral, CH <: Tuple, NM <: Union{Nothing, AbstractFloat}} <:
-    AbstractCollisionModel
+struct MCCCollision{
+        BG <: AbstractNeutralBackground, CH <: Tuple, NM <: Union{Nothing, AbstractFloat},
+    } <: AbstractCollisionModel
     background::BG
     channels::CH
     ν_max::NM
 end
 
 function MCCCollision(
-        bg::BackgroundNeutral, channels::AbstractMCCChannel...;
+        bg::AbstractNeutralBackground, channels::AbstractMCCChannel...;
         ν_max::Union{Nothing, Real} = nothing
     )
     !isempty(channels) ||
@@ -837,7 +882,8 @@ function MCCCollision(
     ν_max_val = if ν_max === nothing
         nothing
     else
-        ν_max > 0 || throw(ArgumentError("Null-collision bound `ν_max` must be positive."))
+        (isfinite(ν_max) && ν_max > 0) ||
+            throw(ArgumentError("Null-collision bound `ν_max` must be positive and finite."))
         float(ν_max)
     end
     return MCCCollision{typeof(bg), typeof(channels), typeof(ν_max_val)}(
@@ -861,6 +907,12 @@ end
     return u_n + sqrt((kB / m_n) * T_n) * ξ, rng_next
 end
 
+@inline function _sample_local_neutral_v(
+        ::Type{T}, bg::BackgroundNeutral, loc, m_n::T, rng::_ParticleRNG
+    ) where {T}
+    return _sample_neutral_velocity(T, loc.u, loc.T, m_n, T(bg.kB), rng)
+end
+
 @inline _mcc_total_rate(::Tuple{}, n_n::T, g::T, E_cm::T) where {T} = zero(T)
 @inline function _mcc_total_rate(
         channels::Tuple{C, Vararg}, n_n::T, g::T, E_cm::T
@@ -874,10 +926,11 @@ end
         n_n::T, w::SVector{3, T}, g::T, E_cm::T, v::SVector{3, T}, v_n::SVector{3, T},
         m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8,
         r, t, species_idx::Int16, channel_idx::Int16, recorder::AbstractCollisionRecorder,
+        bg_species_idx::Int16,
     ) where {C, T}
     return _dispatch_channel_scatter(
         channels[1], v, v_n, w, g, E_cm, m, m_n, μ, rng, state,
-        r, t, species_idx, channel_idx, recorder
+        r, t, species_idx, channel_idx, recorder, bg_species_idx,
     )
 end
 
@@ -886,18 +939,19 @@ end
         n_n::T, w::SVector{3, T}, g::T, E_cm::T, v::SVector{3, T}, v_n::SVector{3, T},
         m::T, m_n::T, μ::T, rng::_ParticleRNG, state::Int8,
         r, t, species_idx::Int16, channel_idx::Int16, recorder::AbstractCollisionRecorder,
+        bg_species_idx::Int16,
     ) where {C1, C2, T}
     ν1 = n_n * _channel_sigma(channels[1], E_cm) * g
     acc_next = acc + ν1
     if r_target <= acc_next
         return _dispatch_channel_scatter(
             channels[1], v, v_n, w, g, E_cm, m, m_n, μ, rng, state,
-            r, t, species_idx, channel_idx, recorder
+            r, t, species_idx, channel_idx, recorder, bg_species_idx,
         )
     end
     return _mcc_select_and_scatter(
         Base.tail(channels), r_target, acc_next, n_n, w, g, E_cm, v, v_n, m, m_n, μ, rng,
-        state, r, t, species_idx, channel_idx + Int16(1), recorder
+        state, r, t, species_idx, channel_idx + Int16(1), recorder, bg_species_idx,
     )
 end
 
@@ -908,16 +962,15 @@ end
     dt_T = T(dt)
     bg = mcc.background
     m = _particle_mass(p, T)
-    m_n = T(bg.m)
+    m_n = _neutral_mass(bg, T)
     μ = _reduced_mass(m, m_n)
-    kB = T(bg.kB)
+    bg_idx = _neutral_component_index(bg)
 
     if mcc.ν_max === nothing
-        n_n = T(_eval_scalar(bg.n, r, t))
+        loc = _neutral_local_state(bg, r, t)
+        n_n = _local_neutral_n(loc)
         n_n <= zero(T) && return v, rng, Int32(0), state, zero(T)
-        T_n = max(zero(T), T(_eval_scalar(bg.T, r, t)))
-        u_n = SVector{3, T}(_eval_vec(bg.u, r, t))
-        v_n, rng = _sample_neutral_velocity(T, u_n, T_n, m_n, kB, rng)
+        v_n, rng = _sample_local_neutral_v(T, bg, loc, m_n, rng)
         w = v - v_n
         g = hypot(w[1], w[2], w[3])
         E_cm = T(0.5) * μ * (g * g)
@@ -931,25 +984,27 @@ end
         r_target = (u / P_coll) * ν_tot
         v_new, rng, state_next = _mcc_select_and_scatter(
             mcc.channels, r_target, zero(T), n_n, w, g, E_cm, v, v_n, m, m_n, μ, rng,
-            state, r, t, Int16(1), Int16(1), recorder
+            state, r, t, Int16(1), Int16(1), recorder, bg_idx,
         )
         return v_new, rng, Int32(1), state_next, zero(T)
     else
         ν_max = T(mcc.ν_max)
+        (isfinite(ν_max) && ν_max > zero(T)) || error(
+            "MCCCollision null-collision bound ν_max must be positive and finite in trace precision."
+        )
         u1, rng = _rand_open(T, rng)
         τ = -log(u1) / ν_max
         τ < dt_T || return v, rng, Int32(0), state, zero(T)
 
-        n_n = T(_eval_scalar(bg.n, r, t))
+        loc = _neutral_local_state(bg, r, t)
+        n_n = _local_neutral_n(loc)
         n_n <= zero(T) && return v, rng, Int32(0), state, zero(T)
-        T_n = max(zero(T), T(_eval_scalar(bg.T, r, t)))
-        u_n = SVector{3, T}(_eval_vec(bg.u, r, t))
 
         v_cur = v
         state_cur = state
         n_coll = Int32(0)
         while τ < dt_T
-            v_n, rng = _sample_neutral_velocity(T, u_n, T_n, m_n, kB, rng)
+            v_n, rng = _sample_local_neutral_v(T, bg, loc, m_n, rng)
             w = v_cur - v_n
             g = hypot(w[1], w[2], w[3])
             E_cm = T(0.5) * μ * (g * g)
@@ -964,7 +1019,7 @@ end
                 v_cur, rng, state_cur = _mcc_select_and_scatter(
                     mcc.channels, r_target, zero(T), n_n, w, g, E_cm,
                     v_cur, v_n, m, m_n, μ, rng, state_cur,
-                    r, t, Int16(1), Int16(1), recorder
+                    r, t, Int16(1), Int16(1), recorder, bg_idx,
                 )
                 n_coll += Int32(1)
                 if BreakOnChange && state_cur != state
@@ -1012,7 +1067,8 @@ function NeutralAtmosphere(
     ν_max_val = if ν_max === nothing
         nothing
     else
-        ν_max > 0 || throw(ArgumentError("Null-collision bound `ν_max` must be positive."))
+        (isfinite(ν_max) && ν_max > 0) ||
+            throw(ArgumentError("Null-collision bound `ν_max` must be positive and finite."))
         float(ν_max)
     end
     return NeutralAtmosphere{typeof(species), typeof(ν_max_val)}(species, ν_max_val)
@@ -1026,17 +1082,16 @@ end
         mcc::MCCCollision, r, t, v::SVector{3, T}, m::T, rng::_ParticleRNG
     ) where {T}
     bg = mcc.background
-    n_n = T(_eval_scalar(bg.n, r, t))
-    m_n = T(bg.m)
+    loc = _neutral_local_state(bg, r, t)
+    n_n = _local_neutral_n(loc)
+    m_n = _neutral_mass(bg, T)
     μ = _reduced_mass(m, m_n)
     if n_n <= zero(T)
         z = zero(T)
         zv = zero(SVector{3, T})
         return (n_n = z, v_n = zv, w = v, g = z, E_cm = z, m_n = m_n, μ = μ, ν_s = z), rng
     end
-    T_n = max(zero(T), T(_eval_scalar(bg.T, r, t)))
-    u_n = SVector{3, T}(_eval_vec(bg.u, r, t))
-    v_n, rng1 = _sample_neutral_velocity(T, u_n, T_n, m_n, T(bg.kB), rng)
+    v_n, rng1 = _sample_local_neutral_v(T, bg, loc, m_n, rng)
     w = v - v_n
     g = hypot(w[1], w[2], w[3])
     E_cm = T(0.5) * μ * (g * g)
@@ -1065,7 +1120,8 @@ end
     s = sampled[1]
     return _mcc_select_and_scatter(
         species[1].channels, r_target, acc, s.n_n, s.w, s.g, s.E_cm,
-        v, s.v_n, m, s.m_n, s.μ, rng, state, r, t, species_idx, Int16(1), recorder
+        v, s.v_n, m, s.m_n, s.μ, rng, state, r, t, species_idx, Int16(1), recorder,
+        _neutral_component_index(species[1].background),
     )
 end
 
@@ -1079,7 +1135,8 @@ end
     if r_target <= acc_next
         return _mcc_select_and_scatter(
             species[1].channels, r_target, acc, s.n_n, s.w, s.g, s.E_cm,
-            v, s.v_n, m, s.m_n, s.μ, rng, state, r, t, species_idx, Int16(1), recorder
+            v, s.v_n, m, s.m_n, s.μ, rng, state, r, t, species_idx, Int16(1), recorder,
+            _neutral_component_index(species[1].background),
         )
     end
     return _atmo_select_and_scatter(
@@ -1111,6 +1168,9 @@ end
         return v_new, rng_out, Int32(1), state_next, zero(T)
     else
         ν_max = T(natm.ν_max)
+        (isfinite(ν_max) && ν_max > zero(T)) || error(
+            "NeutralAtmosphere null-collision bound ν_max must be positive and finite in trace precision."
+        )
         u1, rng = _rand_open(T, rng)
         τ = -log(u1) / ν_max
         τ < dt_T || return v, rng, Int32(0), state, zero(T)
@@ -1298,14 +1358,14 @@ end
         v::SVector{3, T}, r, t, p, mcc::MCCCollision, ::Int8
     ) where {T}
     bg = mcc.background
-    n_n = T(_eval_scalar(bg.n, r, t))
+    loc = _neutral_local_state(bg, r, t)
+    n_n = _local_neutral_n(loc)
     n_n <= zero(T) && return zero(T)
     m = _particle_mass(p, T)
-    m_n = T(bg.m)
+    m_n = _neutral_mass(bg, T)
     μ = _reduced_mass(m, m_n)
-    T_n = max(zero(T), T(_eval_scalar(bg.T, r, t)))
-    u_n = SVector{3, T}(_eval_vec(bg.u, r, t))
-    vth_n = T_n > zero(T) ? sqrt(T(3) * (T(bg.kB) / m_n) * T_n) : zero(T)
+    u_n = SVector{3, T}(_local_neutral_u(loc))
+    vth_n = _local_neutral_vth_rms(T, bg, loc, m_n)
     w0 = v - u_n
     g_eff = hypot(hypot(w0[1], w0[2], w0[3]), vth_n)
     E_cm = T(0.5) * μ * (g_eff * g_eff)
@@ -1378,3 +1438,179 @@ end
     _tuple_has_charge_states(S)
 @inline _has_charge_states(::Type{CompositeCollision{C}}) where {C} =
     _tuple_has_charge_states(C)
+
+# --- Spontaneous State Transitions (e.g., Photoionization) ---
+
+"""
+    SpontaneousTransition(rate; new_state = Int8(1), kind = REACTION_OTHER, ν_max = nothing)
+
+Position- and/or time-dependent stochastic charge-state transition operator with local
+transition rate `rate` [s⁻¹] (constant, `AbstractField`, or callable `(r)` / `(r, t)`),
+preserving particle velocity while switching `q_state` to `new_state`. Particles already in
+`new_state` are left unchanged.
+"""
+struct SpontaneousTransition{R, NM <: Union{Nothing, AbstractFloat}} <: AbstractCollisionModel
+    rate::R
+    new_state::Int8
+    kind::ReactionKind
+    ν_max::NM
+end
+
+function SpontaneousTransition(
+        rate;
+        new_state::Integer = Int8(1),
+        kind::ReactionKind = REACTION_OTHER,
+        ν_max::Union{Nothing, Real} = nothing,
+    )
+    rate_f = _prepare_scalar_field(rate)
+    rate_f isa Real && rate_f < 0 &&
+        throw(ArgumentError("Transition rate must be non-negative; got $rate_f."))
+    ν_max_val = if ν_max === nothing
+        nothing
+    else
+        (isfinite(ν_max) && ν_max > 0) ||
+            throw(ArgumentError("Null-collision bound `ν_max` must be positive and finite."))
+        float(ν_max)
+    end
+    return SpontaneousTransition{typeof(rate_f), typeof(ν_max_val)}(
+        rate_f, Int8(new_state), kind, ν_max_val
+    )
+end
+
+function Adapt.adapt_structure(to, st::SpontaneousTransition)
+    return SpontaneousTransition(
+        Adapt.adapt(to, st.rate), st.new_state, st.kind, st.ν_max
+    )
+end
+
+@inline function _apply_transition_core(
+        v::SVector{3, T}, r, t, dt, p, st::SpontaneousTransition, rng::_ParticleRNG,
+        state::Int8, ::Val{BreakOnChange}, recorder::AbstractCollisionRecorder = NoRecorder(),
+    ) where {T, BreakOnChange}
+    state == st.new_state && return v, rng, Int32(0), state, zero(T)
+    dt_T = T(dt)
+    if st.ν_max === nothing
+        ν = max(zero(T), T(_eval_scalar(st.rate, r, t)))
+        ν <= zero(T) && return v, rng, Int32(0), state, zero(T)
+        P = -expm1(-ν * dt_T)
+        u, rng_next = _rand_open(T, rng)
+        u < P || return v, rng_next, Int32(0), state, zero(T)
+        if !(recorder isa NoRecorder)
+            _record_event!(
+                recorder, t, SVector{3, T}(r[1], r[2], r[3]), v, v,
+                zero(T), zero(T), st.kind, Int16(0), Int16(1), state, st.new_state
+            )
+        end
+        return v, rng_next, Int32(1), st.new_state, zero(T)
+    else
+        ν_max = T(st.ν_max)
+        (isfinite(ν_max) && ν_max > zero(T)) || error(
+            "SpontaneousTransition null-collision bound ν_max must be positive and finite in trace precision."
+        )
+        u1, rng = _rand_open(T, rng)
+        τ = -log(u1) / ν_max
+        τ < dt_T || return v, rng, Int32(0), state, zero(T)
+
+        ν = max(zero(T), T(_eval_scalar(st.rate, r, t)))
+        ν <= zero(T) && return v, rng, Int32(0), state, zero(T)
+        ν > ν_max && error(
+            "SpontaneousTransition sampled transition rate exceeded ν_max; " *
+                "increase ν_max or use ν_max = nothing."
+        )
+        while τ < dt_T
+            u2, rng = _rand_open(T, rng)
+            if u2 * ν_max < ν
+                if !(recorder isa NoRecorder)
+                    _record_event!(
+                        recorder, t, SVector{3, T}(r[1], r[2], r[3]), v, v,
+                        zero(T), zero(T), st.kind, Int16(0), Int16(1), state, st.new_state
+                    )
+                end
+                return v, rng, Int32(1), st.new_state, BreakOnChange ? (dt_T - τ) : zero(T)
+            end
+            u3, rng = _rand_open(T, rng)
+            τ += -log(u3) / ν_max
+        end
+        return v, rng, Int32(0), state, zero(T)
+    end
+end
+
+@inline function _apply_collision_state(
+        v::SVector{3, T}, r, t, dt, p, st::SpontaneousTransition, rng::_ParticleRNG,
+        state::Int8, recorder::AbstractCollisionRecorder = NoRecorder(),
+    ) where {T}
+    v_out, rng_out, n_coll, state_out, _ = _apply_transition_core(
+        v, r, t, dt, p, st, rng, state, Val(false), recorder
+    )
+    return v_out, rng_out, n_coll, state_out
+end
+
+@inline function _apply_collision_step(
+        v::SVector{3, T}, r, t, dt, p, st::SpontaneousTransition, rng::_ParticleRNG,
+        state::Int8, recorder::AbstractCollisionRecorder,
+    ) where {T}
+    return _apply_transition_core(v, r, t, dt, p, st, rng, state, Val(true), recorder)
+end
+
+@inline function _estimate_collision_rate(
+        v::SVector{3, T}, r, t, p, st::SpontaneousTransition, state::Int8
+    ) where {T}
+    state == st.new_state && return zero(T)
+    return max(zero(T), T(_eval_scalar(st.rate, r, t)))
+end
+
+@inline _has_charge_states(::Type{<:SpontaneousTransition}) = true
+
+struct _ScaledRate{T <: AbstractFloat, F}
+    scale::T
+    field::F
+end
+
+@inline _prepare_scalar_field(sr::_ScaledRate) = sr
+
+@inline function (sr::_ScaledRate)(r, t)
+    att = max(zero(sr.scale), oftype(sr.scale, _eval_scalar(sr.field, r, t)))
+    return sr.scale * att
+end
+
+function Adapt.adapt_structure(to, sr::_ScaledRate)
+    return _ScaledRate(sr.scale, Adapt.adapt(to, sr.field))
+end
+
+"""
+    PhotoionizationTransition(ν_photo; new_state = Int8(1), ν_max = nothing)
+    PhotoionizationTransition(ν_photo, attenuation; new_state = Int8(1), ν_max = nothing)
+
+Photoionization transition operator switching a particle's charge state to `new_state`
+(default `Int8(1)`) at rate `ν_photo * attenuation(r, t)` [s⁻¹] while preserving its
+velocity and logging `REACTION_PHOTOIONIZATION` ([`ReactionKind`](@ref)) events. `attenuation` may be a
+scalar, callable `(r)` / `(r, t)`, `AbstractField`, or (with `Exosphere.jl` loaded) an
+`Exosphere.AbstractNeutralModel` or `Exosphere.ShadowCylinder`.
+"""
+function PhotoionizationTransition(
+        ν_photo::Real;
+        new_state::Integer = Int8(1),
+        ν_max::Union{Nothing, Real} = nothing,
+    )
+    (isfinite(ν_photo) && ν_photo >= 0) || throw(
+        ArgumentError("Photoionization frequency `ν_photo` must be non-negative and finite; got $ν_photo.")
+    )
+    return SpontaneousTransition(
+        float(ν_photo); new_state, kind = REACTION_PHOTOIONIZATION, ν_max
+    )
+end
+
+function PhotoionizationTransition(
+        ν_photo::Real, attenuation;
+        new_state::Integer = Int8(1),
+        ν_max::Union{Nothing, Real} = nothing,
+    )
+    (isfinite(ν_photo) && ν_photo >= 0) || throw(
+        ArgumentError("Photoionization frequency `ν_photo` must be non-negative and finite; got $ν_photo.")
+    )
+    att_f = _prepare_scalar_field(attenuation)
+    rate = _ScaledRate(float(ν_photo), att_f)
+    return SpontaneousTransition(
+        rate; new_state, kind = REACTION_PHOTOIONIZATION, ν_max
+    )
+end

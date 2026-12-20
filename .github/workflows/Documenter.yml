@@ -2,35 +2,41 @@ name: Documenter
 on:
   push:
     branches: [master]
-    tags: ['*']
+    tags: ['v*']
     paths-ignore:
       - 'README.md'
       - 'AGENTS.md'
       - 'CONTRIBUTING.md'
+      - 'apps/**'
       - 'test/**'
       - 'benchmark/**'
       - '.github/workflows/CI.yml'
+      - '.github/workflows/DocPreviewCleanup.yml'
       - '.github/workflows/Format.yml'
       - '.github/workflows/TagBot.yml'
       - '.github/workflows/benchmark.yml'
       - '.github/workflows/benchmark-comment.yml'
       - '.github/workflows/publish-python.yml'
       - '.github/workflows/python-wrapper.yml'
+      - '.github/workflows/release-gui.yml'
   pull_request:
     branches: [master]
     paths-ignore:
       - 'README.md'
       - 'AGENTS.md'
       - 'CONTRIBUTING.md'
+      - 'apps/**'
       - 'test/**'
       - 'benchmark/**'
       - '.github/workflows/CI.yml'
+      - '.github/workflows/DocPreviewCleanup.yml'
       - '.github/workflows/Format.yml'
       - '.github/workflows/TagBot.yml'
       - '.github/workflows/benchmark.yml'
       - '.github/workflows/benchmark-comment.yml'
       - '.github/workflows/publish-python.yml'
       - '.github/workflows/python-wrapper.yml'
+      - '.github/workflows/release-gui.yml'
 
   # Allows you to run this workflow manually from the Actions tab
   workflow_dispatch:

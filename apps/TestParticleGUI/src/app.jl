@@ -1,10 +1,38 @@
 const PLOT_MODE_NAMES = String["Energy(t)", "|B|(t)", "X-Z Phase", "Field Slice"]
-const SIDEBAR_TABS = String["Setup", "EM Field", "Display"]
+const AGENT_BTN_OFF = "Agent: Off"
+const AGENT_BTN_READY = "Agent: Ready"
+const AGENT_BTN_ACTIVE = "Agent: Active"
+const SIDEBAR_TABS = String["Setup", "Solver", "EM Field", "Display"]
 const INTERP_ORDER_NAMES = String["Linear", "Cubic"]
 const SLICE_PLANE_NAMES = String["X-Y", "X-Z", "Y-Z"]
 const SLICE_QTY_NAMES = String["|B|", "|E|"]
 const HEADER_SCENARIO_CUSTOM = Int32(length(SCENARIO_NAMES) + 1)
 const HEADER_SCENARIO_NAMES = String[SCENARIO_NAMES..., "Custom"]
+const MAX_PARTICLES = 32
+const PARTICLE_ROW_IDS = WidgetID[
+    widget_id("tp_p_sel_" * string(i)) for i in 1:MAX_PARTICLES
+]
+const PARTICLE_CHK_IDS = WidgetID[
+    widget_id("tp_p_chk_" * string(i)) for i in 1:MAX_PARTICLES
+]
+
+const FORMAT_SUMMARY_STR =
+    "Grid coordinates & field values are embedded inside .vtk/.vti/.vtr files in SI " *
+    "units (m, T, V/m). No separate grid file is needed."
+
+const FORMAT_GUIDE_ITEMS = String[
+    "1. Grid Info: Embedded inside .vtk, .vti, and .vtr files " *
+        "(no separate grid file needed).",
+    "2. Legacy .vtk (ASCII/BINARY): DATASET STRUCTURED_POINTS (DIMENSIONS, ORIGIN, " *
+        "SPACING) or RECTILINEAR_GRID (DIMENSIONS, X/Y/Z_COORDINATES).",
+    "3. VTK XML .vti / .vtr: ImageData (.vti) or RectilinearGrid (.vtr), ascii/binary/" *
+        "appended, uncompressed or zlib (WriteVTK.jl & ParaView compatible).",
+    "4. PointData Arrays: Required B or Bfield (3-comp) or scalars Bx, By, Bz " *
+        "(Float32/Float64). Optional E or Efield or Ex, Ey, Ez (0 if omitted); x-fastest.",
+    "5. Units: Coordinates in m, B in T, E in V/m.",
+    "6. .field / .txt: Plain-text SI assignments to Bx/By/Bz (and optional Ex/Ey/Ez); " *
+        "no grid required.",
+]
 
 mutable struct ControlSpinBoxes
     x0::SpinBoxState
@@ -20,6 +48,16 @@ mutable struct ControlSpinBoxes
     m_kg::SpinBoxState
     t_end::SpinBoxState
     steps_per_gyro::SpinBoxState
+    sol_spg::SpinBoxState
+    sol_manual_dt::SpinBoxState
+    sol_dt_min::SpinBoxState
+    sol_dt_max::SpinBoxState
+    sol_max_steps::SpinBoxState
+    sol_ek_min::SpinBoxState
+    sol_ek_max::SpinBoxState
+    batch_count::SpinBoxState
+    batch_min::SpinBoxState
+    batch_max::SpinBoxState
     bx_lo::SpinBoxState
     by_lo::SpinBoxState
     bz_lo::SpinBoxState
@@ -30,7 +68,7 @@ mutable struct ControlSpinBoxes
     r_max::SpinBoxState
 end
 
-function ControlSpinBoxes(c::CustomConfig, bc::BoundaryConfig)
+function ControlSpinBoxes(c::CustomConfig, bc::BoundaryConfig, sc::SolverConfig)
     return ControlSpinBoxes(
         SpinBoxState(c.x0; scientific = false),
         SpinBoxState(c.y0; scientific = false),
@@ -45,6 +83,16 @@ function ControlSpinBoxes(c::CustomConfig, bc::BoundaryConfig)
         SpinBoxState(c.m_kg; scientific = true),
         SpinBoxState(c.t_end; scientific = false),
         SpinBoxState(Float64(c.steps_per_gyro); scientific = false),
+        SpinBoxState(Float64(sc.steps_per_gyro); scientific = false),
+        SpinBoxState(sc.manual_dt; scientific = true),
+        SpinBoxState(sc.dt_min; scientific = true),
+        SpinBoxState(sc.dt_max; scientific = true),
+        SpinBoxState(Float64(sc.max_steps); scientific = false),
+        SpinBoxState(sc.ek_min_ev; scientific = true),
+        SpinBoxState(sc.ek_max_ev; scientific = true),
+        SpinBoxState(5.0; scientific = false),
+        SpinBoxState(15.0; scientific = false),
+        SpinBoxState(85.0; scientific = false),
         SpinBoxState(bc.lo.x; scientific = false),
         SpinBoxState(bc.lo.y; scientific = false),
         SpinBoxState(bc.lo.z; scientific = false),
@@ -56,12 +104,73 @@ function ControlSpinBoxes(c::CustomConfig, bc::BoundaryConfig)
     )
 end
 
+function _reset_spinbox_state!(st::SpinBoxState)::Nothing
+    st.editing = false
+    st.draft_dirty = false
+    st.last_val = NaN
+    return nothing
+end
+
+function _reset_particle_spinboxes!(sp::ControlSpinBoxes)::Nothing
+    _reset_spinbox_state!(sp.x0)
+    _reset_spinbox_state!(sp.y0)
+    _reset_spinbox_state!(sp.z0)
+    _reset_spinbox_state!(sp.vx0)
+    _reset_spinbox_state!(sp.vy0)
+    _reset_spinbox_state!(sp.vz0)
+    _reset_spinbox_state!(sp.ek_ev)
+    _reset_spinbox_state!(sp.pitch_deg)
+    _reset_spinbox_state!(sp.azim_deg)
+    _reset_spinbox_state!(sp.q_c)
+    _reset_spinbox_state!(sp.m_kg)
+    return nothing
+end
+
+function _reset_all_spinboxes!(sp::ControlSpinBoxes)::Nothing
+    _reset_particle_spinboxes!(sp)
+    _reset_spinbox_state!(sp.t_end)
+    _reset_spinbox_state!(sp.steps_per_gyro)
+    _reset_spinbox_state!(sp.sol_spg)
+    _reset_spinbox_state!(sp.sol_manual_dt)
+    _reset_spinbox_state!(sp.sol_dt_min)
+    _reset_spinbox_state!(sp.sol_dt_max)
+    _reset_spinbox_state!(sp.sol_max_steps)
+    _reset_spinbox_state!(sp.sol_ek_min)
+    _reset_spinbox_state!(sp.sol_ek_max)
+    _reset_spinbox_state!(sp.batch_count)
+    _reset_spinbox_state!(sp.batch_min)
+    _reset_spinbox_state!(sp.batch_max)
+    _reset_spinbox_state!(sp.bx_lo)
+    _reset_spinbox_state!(sp.by_lo)
+    _reset_spinbox_state!(sp.bz_lo)
+    _reset_spinbox_state!(sp.bx_hi)
+    _reset_spinbox_state!(sp.by_hi)
+    _reset_spinbox_state!(sp.bz_hi)
+    _reset_spinbox_state!(sp.r_min)
+    _reset_spinbox_state!(sp.r_max)
+    return nothing
+end
+
 mutable struct AppState
     params::SimParams
     custom::CustomConfig
+    solver_cfg::SolverConfig
     bc::BoundaryConfig
     spins::ControlSpinBoxes
     data::TrajectoryData
+    particles::Vector{ParticleSpec}
+    selected_particle::Int32
+    trajectories::Vector{TrajectoryData}
+    traj_particle_indices::Vector{Int32}
+    unified_bmin::Vec3
+    unified_bmax::Vec3
+    color_mode::Int32
+    plot_scope::Int32
+    batch_param::Int32
+    batch_count::Int32
+    batch_min::Float64
+    batch_max::Float64
+    batch_log::Bool
     cam::Camera3D
     setup_mode::Int32
     sidebar_tab::Int32
@@ -71,6 +180,7 @@ mutable struct AppState
     code_buf::CodeBuffer
     file_path_buf::TextBuffer
     file_dialog::FileDialogState
+    file_dialog_purpose::Int32
     interp_order::Int32
     slice_hm::HeatmapState
     slice_data::Matrix{Float64}
@@ -95,11 +205,30 @@ mutable struct AppState
     s2::Float32
     s3::Float32
     s4::Float32
+    particle_labels::Vector{String}
+    selected_particle_hdr::String
+    grid_info_lines::Vector{String}
+    solver_summary_str::String
     err_str::String
     tgyro_str::String
+    dt_used_str::String
+    steps_str::String
+    ensemble_str::String
+    viewport_legend_str::String
     time_cap_str::String
     fate_str::String
     status_msg::String
+    export_format::Int32
+    export_scope::Int32
+    export_include_gc::Bool
+    export_status_str::String
+    export_status_is_err::Bool
+    mcp::McpServer
+    agent_modal_open::Bool
+    agent_undo_stack::Vector{AgentSnapshot}
+    agent_last_action::String
+    agent_auto_start_pref::Bool
+    toasts::ToastQueue
 end
 
 function _fmt_sci(v::Float64)::String
@@ -119,6 +248,9 @@ function _fate_label(fate::ExitFate)::String
     fate == FATE_INNER_BOUNDARY && return "Fate: Absorbed (Inner)"
     fate == FATE_OUTER_BOUNDARY && return "Fate: Absorbed (Outer)"
     fate == FATE_OUTSIDE && return "Fate: Outside Domain"
+    fate == FATE_MAX_STEPS && return "Fate: Max Steps"
+    fate == FATE_ENERGY_LOW && return "Fate: Energy Low"
+    fate == FATE_ENERGY_HIGH && return "Fate: Energy High"
     return "Fate: Active"
 end
 
@@ -192,21 +324,182 @@ function _safe_domain(xs::Vector{Float64}, ys::Vector{Float64})::PlotDomain
     return PlotDomain(xmin - px, xmax + px, ymin - py, ymax + py)
 end
 
+function _safe_domain_series(views::Vector{PlotSeriesView})::PlotDomain
+    isempty(views) && return PlotDomain(0.0, 1.0, 0.0, 1.0)
+    xmin = Inf; xmax = -Inf
+    ymin = Inf; ymax = -Inf
+    for sv in views
+        (isempty(sv.xs) || isempty(sv.ys)) && continue
+        x0, x1 = extrema(sv.xs)
+        y0, y1 = extrema(sv.ys)
+        if isfinite(x0) && isfinite(x1) && isfinite(y0) && isfinite(y1)
+            x0 < xmin && (xmin = x0)
+            x1 > xmax && (xmax = x1)
+            y0 < ymin && (ymin = y0)
+            y1 > ymax && (ymax = y1)
+        end
+    end
+    isfinite(xmin) || return PlotDomain(0.0, 1.0, 0.0, 1.0)
+    dx = xmax - xmin
+    dy = ymax - ymin
+    px = dx > 1.0e-12 ? 0.03 * dx : max(0.1 * abs(xmin), 0.5)
+    min_py = max(0.02 * max(abs(ymin), abs(ymax)), 1.0e-6)
+    py = max(0.08 * dy, min_py)
+    return PlotDomain(xmin - px, xmax + px, ymin - py, ymax + py)
+end
+
+function _rebuild_solver_summary!(app::AppState)::Nothing
+    s_idx = clamp(Int(app.params.solver), 1, length(SOLVER_NAMES))
+    sname = SOLVER_NAMES[s_idx]
+    sc = app.solver_cfg
+    if sc.step_mode == Int32(STEP_ADAPTIVE)
+        app.solver_summary_str =
+            sname * " | Adaptive (" * string(sc.steps_per_gyro) * "/gyro)"
+    elseif sc.fixed_dt_mode == Int32(DT_MANUAL)
+        app.solver_summary_str =
+            sname * " | Fixed (dt=" * _fmt_sci(sc.manual_dt) * " s)"
+    else
+        app.solver_summary_str =
+            sname * " | Fixed (" * string(sc.steps_per_gyro) * "/gyro)"
+    end
+    return nothing
+end
+
+function _rebuild_particle_ui_cache!(app::AppState)::Nothing
+    n = length(app.particles)
+    resize!(app.particle_labels, n)
+    for i in 1:n
+        sp_idx = clamp(Int(app.particles[i].species_idx), 1, length(CUSTOM_SPECIES_NAMES))
+        app.particle_labels[i] = "#" * string(i) * " " * CUSTOM_SPECIES_NAMES[sp_idx]
+    end
+    sel = clamp(Int(app.selected_particle), 1, max(n, 1))
+    app.selected_particle = Int32(sel)
+    app.selected_particle_hdr = "Particle #" * string(sel)
+    if n >= 1
+        sync_custom_from_particle!(app.custom, app.particles[sel])
+    end
+    return nothing
+end
+
+function _update_field_ui_cache!(app::AppState)::Nothing
+    app.grid_info_lines = format_grid_inspector_lines(app.field_bundle)
+    return nothing
+end
+
+function _update_diagnostic_strings!(app::AppState)::Nothing
+    d = app.data
+    app.err_str = d.has_energy_err ?
+        ("|dE/E0|: " * _fmt_sci(d.rel_energy_err)) :
+        "|dE/E0|: N/A"
+    app.tgyro_str = "T_gyro: " * _fmt_sci(d.t_gyro) * " s"
+    app.fate_str = _fate_label(d.exit_fate)
+    app.dt_used_str = if d.was_adaptive
+        "dt: " * _fmt_sci(d.dt_min_used) * ".." * _fmt_sci(d.dt_max_used) * " s"
+    else
+        "dt: " * _fmt_sci(d.dt_used) * " s"
+    end
+    app.steps_str = "Steps: " * string(d.steps_taken)
+    n_tr = length(app.trajectories)
+    if n_tr > 1
+        n_act = 0
+        n_abs = 0
+        n_cap = 0
+        n_el = 0
+        n_eh = 0
+        for tk in app.trajectories
+            f = tk.exit_fate
+            if f == FATE_ACTIVE
+                n_act += 1
+            elseif f == FATE_MAX_STEPS
+                n_cap += 1
+            elseif f == FATE_ENERGY_LOW
+                n_el += 1
+            elseif f == FATE_ENERGY_HIGH
+                n_eh += 1
+            else
+                n_abs += 1
+            end
+        end
+        app.ensemble_str = "Ensemble (" * string(n_tr) * "): " *
+            string(n_act) * " active, " * string(n_abs) * " exit" *
+            (n_cap > 0 ? (", " * string(n_cap) * " maxstep") : "") *
+            ((n_el + n_eh) > 0 ? (", " * string(n_el + n_eh) * " E-cut") : "")
+        app.viewport_legend_str = "Particles (" * string(n_tr) * ")"
+    else
+        app.ensemble_str = ""
+        app.viewport_legend_str = "Full Orbit"
+    end
+    app.time_cap_str = if d.time_capped
+        "t capped: " * _fmt_sci(d.t_simulated) * " / " *
+            string(round(d.t_requested; digits = 2)) * " s"
+    else
+        ""
+    end
+    return nothing
+end
+
+function _sync_selected_trajectory!(app::AppState)::Nothing
+    if !isempty(app.trajectories)
+        sel_pos = 0
+        for k in eachindex(app.traj_particle_indices)
+            if app.traj_particle_indices[k] == app.selected_particle
+                sel_pos = k
+                break
+            end
+        end
+        app.data = sel_pos > 0 ? app.trajectories[sel_pos] : app.trajectories[1]
+    end
+    _update_diagnostic_strings!(app)
+    update_plot_views!(app)
+    return nothing
+end
+
+function _select_particle!(app::AppState, idx::Int32)::Nothing
+    n = length(app.particles)
+    n == 0 && return nothing
+    sel = Int32(clamp(Int(idx), 1, n))
+    app.selected_particle = sel
+    _reset_particle_spinboxes!(app.spins)
+    _rebuild_particle_ui_cache!(app)
+    _sync_selected_trajectory!(app)
+    return nothing
+end
+
 function update_plot_views!(app::AppState)::Nothing
     d = app.data
     empty!(app.series_views)
     col1 = app.light_mode ? rgba(2, 132, 199) : rgba(56, 189, 248)
     col2 = app.light_mode ? rgba(217, 119, 6) : rgba(251, 146, 60)
+    multi = length(app.trajectories) > 1 && app.plot_scope == Int32(1)
 
     if app.plot_mode == Int32(1)
-        push!(
-            app.series_views,
-            PlotSeriesView(
-                d.ts, d.energy, col1;
-                label = "KE [" * d.energy_unit * "]", stroke_w = 2.0f0,
-            ),
-        )
-        dom = _safe_domain(d.ts, d.energy)
+        if multi
+            for k in eachindex(app.trajectories)
+                dk = app.trajectories[k]
+                p_idx = k <= length(app.traj_particle_indices) ?
+                    Int(app.traj_particle_indices[k]) : k
+                lbl = p_idx <= length(app.particle_labels) ?
+                    app.particle_labels[p_idx] : "Particle"
+                sw = Int32(p_idx) == app.selected_particle ? 2.2f0 : 1.5f0
+                push!(
+                    app.series_views,
+                    PlotSeriesView(
+                        dk.ts, dk.energy, _particle_color(p_idx, app.light_mode);
+                        label = lbl, stroke_w = sw,
+                    ),
+                )
+            end
+            dom = _safe_domain_series(app.series_views)
+        else
+            push!(
+                app.series_views,
+                PlotSeriesView(
+                    d.ts, d.energy, col1;
+                    label = "KE [" * d.energy_unit * "]", stroke_w = 2.0f0,
+                ),
+            )
+            dom = _safe_domain(d.ts, d.energy)
+        end
         app.plot_config = PlotConfig(;
             title = "Kinetic Energy vs Time",
             x_label = "t [s]",
@@ -217,14 +510,33 @@ function update_plot_views!(app::AppState)::Nothing
         )
         app.plot_state = PlotState(dom)
     elseif app.plot_mode == Int32(2)
-        push!(
-            app.series_views,
-            PlotSeriesView(
-                d.ts, d.bmag, col2;
-                label = "|B| [" * d.b_unit * "]", stroke_w = 2.0f0,
-            ),
-        )
-        dom = _safe_domain(d.ts, d.bmag)
+        if multi
+            for k in eachindex(app.trajectories)
+                dk = app.trajectories[k]
+                p_idx = k <= length(app.traj_particle_indices) ?
+                    Int(app.traj_particle_indices[k]) : k
+                lbl = p_idx <= length(app.particle_labels) ?
+                    app.particle_labels[p_idx] : "Particle"
+                sw = Int32(p_idx) == app.selected_particle ? 2.2f0 : 1.5f0
+                push!(
+                    app.series_views,
+                    PlotSeriesView(
+                        dk.ts, dk.bmag, _particle_color(p_idx, app.light_mode);
+                        label = lbl, stroke_w = sw,
+                    ),
+                )
+            end
+            dom = _safe_domain_series(app.series_views)
+        else
+            push!(
+                app.series_views,
+                PlotSeriesView(
+                    d.ts, d.bmag, col2;
+                    label = "|B| [" * d.b_unit * "]", stroke_w = 2.0f0,
+                ),
+            )
+            dom = _safe_domain(d.ts, d.bmag)
+        end
         app.plot_config = PlotConfig(;
             title = "Magnetic Field Magnitude along Orbit",
             x_label = "t [s]",
@@ -235,24 +547,53 @@ function update_plot_views!(app::AppState)::Nothing
         )
         app.plot_state = PlotState(dom)
     else
-        push!(
-            app.series_views,
-            PlotSeriesView(
-                d.xs, d.zs, col1;
-                label = "Full Orbit", stroke_w = 1.6f0,
-            ),
-        )
-        if d.has_gc && app.params.show_gc && !isempty(d.gc_xs)
-            gc_col = app.light_mode ? rgba(225, 29, 72) : rgba(244, 63, 94)
+        if multi
+            for k in eachindex(app.trajectories)
+                dk = app.trajectories[k]
+                p_idx = k <= length(app.traj_particle_indices) ?
+                    Int(app.traj_particle_indices[k]) : k
+                lbl = p_idx <= length(app.particle_labels) ?
+                    app.particle_labels[p_idx] : "Particle"
+                sw = Int32(p_idx) == app.selected_particle ? 2.2f0 : 1.5f0
+                push!(
+                    app.series_views,
+                    PlotSeriesView(
+                        dk.xs, dk.zs, _particle_color(p_idx, app.light_mode);
+                        label = lbl, stroke_w = sw,
+                    ),
+                )
+            end
+            if d.has_gc && app.params.show_gc && !isempty(d.gc_xs)
+                gc_col = app.light_mode ? rgba(225, 29, 72) : rgba(244, 63, 94)
+                push!(
+                    app.series_views,
+                    PlotSeriesView(
+                        d.gc_xs, d.gc_zs, gc_col;
+                        label = "Guiding Center", stroke_w = 2.2f0,
+                    ),
+                )
+            end
+            dom = _safe_domain_series(app.series_views)
+        else
             push!(
                 app.series_views,
                 PlotSeriesView(
-                    d.gc_xs, d.gc_zs, gc_col;
-                    label = "Guiding Center", stroke_w = 2.2f0,
+                    d.xs, d.zs, col1;
+                    label = "Full Orbit", stroke_w = 1.6f0,
                 ),
             )
+            if d.has_gc && app.params.show_gc && !isempty(d.gc_xs)
+                gc_col = app.light_mode ? rgba(225, 29, 72) : rgba(244, 63, 94)
+                push!(
+                    app.series_views,
+                    PlotSeriesView(
+                        d.gc_xs, d.gc_zs, gc_col;
+                        label = "Guiding Center", stroke_w = 2.2f0,
+                    ),
+                )
+            end
+            dom = _safe_domain(d.xs, d.zs)
         end
-        dom = _safe_domain(d.xs, d.zs)
         app.plot_config = PlotConfig(;
             title = "X-Z Trajectory Projection",
             x_label = "x [" * d.length_unit * "]",
@@ -276,28 +617,54 @@ function refresh_simulation!(app::AppState)::Nothing
             app.dirty = false
             return nothing
         end
-        run_custom_simulation!(
-            app.data,
+        isempty(app.particles) && push!(app.particles, particle_from_custom(app.custom))
+        umin, umax, err = run_custom_ensemble!(
+            app.trajectories,
+            app.traj_particle_indices,
             app.params,
             app.custom,
+            app.particles,
             app.bc,
-            app.field_bundle,
+            app.field_bundle;
+            solver_cfg = app.solver_cfg,
+            selected_particle = app.selected_particle,
         )
+        if !isempty(err)
+            if isempty(app.trajectories)
+                push!(app.trajectories, TrajectoryData())
+                resize!(app.traj_particle_indices, 1)
+                app.traj_particle_indices[1] = app.selected_particle
+                app.unified_bmin = app.trajectories[1].bounds_min
+                app.unified_bmax = app.trajectories[1].bounds_max
+            end
+            app.data = app.trajectories[1]
+            app.data.error_msg = err
+        else
+            app.unified_bmin = umin
+            app.unified_bmax = umax
+            sel_pos = 0
+            for k in eachindex(app.traj_particle_indices)
+                if app.traj_particle_indices[k] == app.selected_particle
+                    sel_pos = k
+                    break
+                end
+            end
+            app.data = sel_pos > 0 ? app.trajectories[sel_pos] : app.trajectories[1]
+        end
     else
-        run_simulation!(app.data, app.params, app.bc)
+        if length(app.trajectories) != 1
+            resize!(app.trajectories, 1)
+            app.trajectories[1] = TrajectoryData()
+        end
+        app.data = app.trajectories[1]
+        resize!(app.traj_particle_indices, 1)
+        app.traj_particle_indices[1] = Int32(1)
+        run_simulation!(app.data, app.params, app.bc; solver_cfg = app.solver_cfg)
+        app.unified_bmin = app.data.bounds_min
+        app.unified_bmax = app.data.bounds_max
     end
 
-    app.err_str = app.data.has_energy_err ?
-        ("|dE/E0|: " * _fmt_sci(app.data.rel_energy_err)) :
-        "|dE/E0|: N/A"
-    app.tgyro_str = "T_gyro: " * _fmt_sci(app.data.t_gyro) * " s"
-    app.fate_str = _fate_label(app.data.exit_fate)
-    app.time_cap_str = if app.data.time_capped
-        "t capped: " * _fmt_sci(app.data.t_simulated) * " / " *
-            string(round(app.data.t_requested; digits = 2)) * " s"
-    else
-        ""
-    end
+    _update_diagnostic_strings!(app)
     update_plot_views!(app)
     app.slice_dirty = true
     app.dirty = false
@@ -312,8 +679,8 @@ function _refresh_slice!(app::AppState)::Nothing
     ok = sample_field_slice!(
         app.slice_tmp,
         fm,
-        d.bounds_min,
-        d.bounds_max,
+        app.unified_bmin,
+        app.unified_bmax,
         inv(max(d.length_scale, 1.0e-30)),
         app.slice_plane,
         Float64(app.slice_frac),
@@ -346,9 +713,15 @@ function AppState(;
     eff_setup = field_source != Int32(FIELD_PRESET) ? Int32(SETUP_CUSTOM) : setup_mode
     params = SimParams(; scenario = scenario)
     custom = CustomConfig()
+    solver_cfg = SolverConfig()
+    if scenario == Int32(SCENARIO_DIPOLE) || scenario == Int32(SCENARIO_XLINE)
+        solver_cfg.steps_per_gyro = Int32(25)
+    else
+        solver_cfg.steps_per_gyro = Int32(40)
+    end
     bc = BoundaryConfig()
     bc.kind = bc_kind
-    spins = ControlSpinBoxes(custom, bc)
+    spins = ControlSpinBoxes(custom, bc, solver_cfg)
     data = TrajectoryData()
     cam = Camera3D()
     reset_camera!(cam, eff_setup == Int32(SETUP_CUSTOM) ? Int32(0) : scenario)
@@ -368,14 +741,31 @@ function AppState(;
     if bundle.has_grid_bounds
         _center_custom_if_outside!(custom, bundle.grid_lo, bundle.grid_hi)
     end
+    particles = ParticleSpec[particle_from_custom(custom)]
+    trajectories = TrajectoryData[data]
+    traj_particle_indices = Int32[1]
     dom = PlotDomain(0.0, 1.0, 0.0, 1.0)
     pcfg = PlotConfig(; default_domain = dom)
     app = AppState(
         params,
         custom,
+        solver_cfg,
         bc,
         spins,
         data,
+        particles,
+        Int32(1),
+        trajectories,
+        traj_particle_indices,
+        Vec3(-1.0, -1.0, -1.0),
+        Vec3(1.0, 1.0, 1.0),
+        Int32(1),
+        Int32(1),
+        Int32(BATCH_PITCH),
+        Int32(5),
+        15.0,
+        85.0,
+        false,
         cam,
         eff_setup,
         sidebar_tab,
@@ -385,6 +775,7 @@ function AppState(;
         code_buf,
         file_path_buf,
         file_dialog,
+        Int32(1),
         Int32(1),
         slice_hm,
         slice_data,
@@ -409,12 +800,33 @@ function AppState(;
         Float32(params.p2),
         Float32(params.p3),
         Float32(params.p4),
+        String["#1 Proton"],
+        "Particle #1",
+        format_grid_inspector_lines(bundle),
+        "",
         "|dE/E0|: 0.00e0",
         "T_gyro: 0.00e0 s",
+        "dt: 0.00e0 s",
+        "Steps: 0",
+        "",
+        "Full Orbit",
         "",
         "Fate: Active",
         "Ready",
+        Int32(1),
+        Int32(1),
+        true,
+        "",
+        false,
+        McpServer(),
+        false,
+        AgentSnapshot[],
+        "",
+        false,
+        ToastQueue(8),
     )
+    _rebuild_solver_summary!(app)
+    _rebuild_particle_ui_cache!(app)
     refresh_simulation!(app)
     return app
 end
@@ -443,16 +855,6 @@ end
 
 function _render_preset_controls!(ui::UIContext, app::AppState)::Nothing
     th = ui.theme
-    ui_label!(ui, "Boris Solver"; size_px = 12.0f0, color = th.text_muted)
-    new_solver = ui_segmented!(
-        ui, widget_id("tp_solver"), SOLVER_NAMES, app.params.solver;
-        height = 28.0f0,
-    )
-    if new_solver != app.params.solver
-        app.params.solver = new_solver
-        app.dirty = true
-    end
-
     ui_label!(ui, "Particle Species"; size_px = 12.0f0, color = th.text_muted)
     new_species = ui_segmented!(
         ui, widget_id("tp_species"), SPECIES_NAMES, app.params.species;
@@ -503,6 +905,163 @@ function _render_preset_controls!(ui::UIContext, app::AppState)::Nothing
         app.params.p4 = Float64(ns4)
         app.dirty = true
     end
+
+    ui_label!(
+        ui, app.solver_summary_str; size_px = 11.0f0, mono = true, color = th.text_muted,
+    )
+    return nothing
+end
+
+function _mark_solver_edited!(app::AppState)::Nothing
+    app.solver_cfg.user_edited = true
+    _rebuild_solver_summary!(app)
+    if app.setup_mode == Int32(SETUP_PRESET) || app.auto_run
+        app.dirty = true
+    end
+    return nothing
+end
+
+function _render_solver_tab!(ui::UIContext, app::AppState)::Nothing
+    th = ui.theme
+    sc = app.solver_cfg
+    sp = app.spins
+
+    ui_label!(ui, "Boris Pusher"; size_px = 12.0f0, color = th.text_muted)
+    new_solver = ui_segmented!(
+        ui, widget_id("tp_sol_pusher"), SOLVER_NAMES, app.params.solver;
+        height = 28.0f0,
+    )
+    if new_solver != app.params.solver
+        app.params.solver = new_solver
+        _rebuild_solver_summary!(app)
+        if app.setup_mode == Int32(SETUP_PRESET) || app.auto_run
+            app.dirty = true
+        end
+    end
+
+    ui_label!(ui, "Time Stepping"; size_px = 12.0f0, color = th.text_muted)
+    new_sm = ui_segmented!(
+        ui, widget_id("tp_sol_stepmode"), STEP_MODE_NAMES, sc.step_mode;
+        height = 28.0f0,
+    )
+    if new_sm != sc.step_mode
+        sc.step_mode = new_sm
+        _mark_solver_edited!(app)
+    end
+
+    if sc.step_mode == Int32(STEP_FIXED)
+        ui_label!(ui, "Fixed dt Source"; size_px = 11.0f0, color = th.text_muted)
+        new_fm = ui_segmented!(
+            ui, widget_id("tp_sol_fdtmode"), FIXED_DT_MODE_NAMES, sc.fixed_dt_mode;
+            height = 26.0f0,
+        )
+        if new_fm != sc.fixed_dt_mode
+            sc.fixed_dt_mode = new_fm
+            _mark_solver_edited!(app)
+        end
+
+        if sc.fixed_dt_mode == Int32(DT_AUTO_GYRO)
+            nv, ok = _spin_row!(
+                ui, "tp_sol_spg", "Steps/gyro", sp.sol_spg,
+                Float64(sc.steps_per_gyro), 4.0, 500.0; step = 5.0,
+            )
+            if ok
+                sc.steps_per_gyro = Int32(round(Int, nv))
+                app.custom.steps_per_gyro = sc.steps_per_gyro
+                _mark_solver_edited!(app)
+            end
+        else
+            nv, ok = _spin_row!(
+                ui, "tp_sol_mdt", "dt [s]", sp.sol_manual_dt,
+                sc.manual_dt, 1.0e-12, 1.0e4; step = 1.0e-4, scientific = true,
+            )
+            if ok
+                sc.manual_dt = nv
+                _mark_solver_edited!(app)
+            end
+        end
+    else
+        nv, ok = _spin_row!(
+            ui, "tp_sol_spg_ad", "Steps/gyro", sp.sol_spg,
+            Float64(sc.steps_per_gyro), 4.0, 500.0; step = 5.0,
+        )
+        if ok
+            sc.steps_per_gyro = Int32(round(Int, nv))
+            app.custom.steps_per_gyro = sc.steps_per_gyro
+            _mark_solver_edited!(app)
+        end
+        ui_label!(
+            ui, "Tracks local T_gyro(r, t) at every step.";
+            size_px = 11.0f0, color = th.text_muted,
+        )
+        new_bnds = ui_checkbox!(
+            ui, widget_id("tp_sol_dt_bnds"), "Clamp dt bounds", sc.use_dt_bounds;
+            height = 24.0f0,
+        )
+        if new_bnds != sc.use_dt_bounds
+            sc.use_dt_bounds = new_bnds
+            _mark_solver_edited!(app)
+        end
+        if sc.use_dt_bounds
+            nv1, ok1 = _spin_row!(
+                ui, "tp_sol_dtmin", "dt min [s]", sp.sol_dt_min,
+                sc.dt_min, 1.0e-15, 1.0e3; step = 1.0e-9, scientific = true,
+            )
+            ok1 && (sc.dt_min = nv1; _mark_solver_edited!(app))
+            nv2, ok2 = _spin_row!(
+                ui, "tp_sol_dtmax", "dt max [s]", sp.sol_dt_max,
+                sc.dt_max, 1.0e-12, 1.0e4; step = 0.05, scientific = true,
+            )
+            ok2 && (sc.dt_max = nv2; _mark_solver_edited!(app))
+        end
+    end
+
+    ui_separator!(ui; label = "Stopping Criteria")
+    nv_ms, ok_ms = _spin_row!(
+        ui, "tp_sol_maxsteps", "Max steps", sp.sol_max_steps,
+        Float64(sc.max_steps), 100.0, 2_000_000.0; step = 5000.0,
+    )
+    if ok_ms
+        sc.max_steps = Int64(round(Int64, nv_ms))
+        app.custom.max_nt = sc.max_steps
+        _mark_solver_edited!(app)
+    end
+
+    new_emin = ui_checkbox!(
+        ui, widget_id("tp_sol_use_emin"), "Stop if Ek < min", sc.stop_ek_min;
+        height = 24.0f0,
+    )
+    if new_emin != sc.stop_ek_min
+        sc.stop_ek_min = new_emin
+        _mark_solver_edited!(app)
+    end
+    if sc.stop_ek_min
+        nv_el, ok_el = _spin_row!(
+            ui, "tp_sol_ekmin", "Ek min [eV]", sp.sol_ek_min,
+            sc.ek_min_ev, 1.0e-12, 1.0e12; step = 10.0, scientific = true,
+        )
+        ok_el && (sc.ek_min_ev = nv_el; _mark_solver_edited!(app))
+    end
+
+    new_emax = ui_checkbox!(
+        ui, widget_id("tp_sol_use_emax"), "Stop if Ek > max", sc.stop_ek_max;
+        height = 24.0f0,
+    )
+    if new_emax != sc.stop_ek_max
+        sc.stop_ek_max = new_emax
+        _mark_solver_edited!(app)
+    end
+    if sc.stop_ek_max
+        nv_eh, ok_eh = _spin_row!(
+            ui, "tp_sol_ekmax", "Ek max [eV]", sp.sol_ek_max,
+            sc.ek_max_ev, 1.0e-12, 1.0e12; step = 1.0e4, scientific = true,
+        )
+        ok_eh && (sc.ek_max_ev = nv_eh; _mark_solver_edited!(app))
+    end
+
+    ui_label!(
+        ui, app.solver_summary_str; size_px = 11.0f0, mono = true, color = th.text_muted,
+    )
     return nothing
 end
 
@@ -528,6 +1087,27 @@ function _center_custom_if_outside!(
     return nothing
 end
 
+function _default_batch_range!(app::AppState, param::Int32)::Nothing
+    p = isempty(app.particles) ? particle_from_custom(app.custom) :
+        app.particles[clamp(Int(app.selected_particle), 1, length(app.particles))]
+    if param == Int32(BATCH_PITCH)
+        app.batch_min = 15.0; app.batch_max = 85.0
+    elseif param == Int32(BATCH_ENERGY)
+        app.batch_min = 1.0e3; app.batch_max = 1.0e5
+    elseif param == Int32(BATCH_PHASE)
+        app.batch_min = 0.0; app.batch_max = 315.0
+    elseif param == Int32(BATCH_X)
+        app.batch_min = p.x0 - 2.0; app.batch_max = p.x0 + 2.0
+    elseif param == Int32(BATCH_Y)
+        app.batch_min = p.y0 - 2.0; app.batch_max = p.y0 + 2.0
+    else
+        app.batch_min = p.z0 - 2.0; app.batch_max = p.z0 + 2.0
+    end
+    _reset_spinbox_state!(app.spins.batch_min)
+    _reset_spinbox_state!(app.spins.batch_max)
+    return nothing
+end
+
 function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
     th = ui.theme
     c = app.custom
@@ -541,104 +1121,244 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
         _mark_custom_edited!(app)
     end
 
-    ui_label!(ui, "Boris Solver"; size_px = 12.0f0, color = th.text_muted)
-    new_solver = ui_segmented!(
-        ui, widget_id("tp_c_solver"), SOLVER_NAMES, app.params.solver;
-        height = 26.0f0,
+    nv_t, ok_t = _spin_row!(
+        ui, "tp_c_tend", "Time [s]", sp.t_end, c.t_end, 1.0e-6, 1.0e4; step = 5.0,
     )
-    if new_solver != app.params.solver
-        app.params.solver = new_solver
-        app.auto_run && (app.dirty = true)
+    ok_t && (c.t_end = nv_t; _mark_custom_edited!(app))
+
+    if isempty(app.particles)
+        push!(app.particles, particle_from_custom(c))
+        _rebuild_particle_ui_cache!(app)
     end
+    sel = clamp(Int(app.selected_particle), 1, length(app.particles))
+    app.selected_particle = Int32(sel)
+    p = app.particles[sel]
+
+    ui_separator!(ui; label = "Particles")
+    begin_hstack!(ui; gap = 4.0f0, weight = 0.0f0)
+    if ui_button!(
+            ui, widget_id("tp_p_add"), "+ Add";
+            min_w = 58.0f0, height = 24.0f0, weight = 1.0f0,
+        )
+        if length(app.particles) < MAX_PARTICLES
+            np = copy_particle(p)
+            np.enabled = true
+            push!(app.particles, np)
+            app.selected_particle = Int32(length(app.particles))
+            _reset_particle_spinboxes!(sp)
+            _rebuild_particle_ui_cache!(app)
+            _mark_custom_edited!(app)
+        end
+    end
+    if ui_button!(
+            ui, widget_id("tp_p_dup"), "Dup";
+            min_w = 50.0f0, height = 24.0f0, weight = 1.0f0,
+        )
+        if length(app.particles) < MAX_PARTICLES
+            np = copy_particle(p)
+            np.z0 += 0.25
+            np.enabled = true
+            push!(app.particles, np)
+            app.selected_particle = Int32(length(app.particles))
+            _reset_particle_spinboxes!(sp)
+            _rebuild_particle_ui_cache!(app)
+            _mark_custom_edited!(app)
+        end
+    end
+    if ui_button!(
+            ui, widget_id("tp_p_del"), "Del";
+            min_w = 50.0f0, height = 24.0f0, weight = 1.0f0,
+        )
+        if length(app.particles) > 1
+            deleteat!(app.particles, sel)
+            app.selected_particle = Int32(clamp(sel, 1, length(app.particles)))
+            _reset_particle_spinboxes!(sp)
+            _rebuild_particle_ui_cache!(app)
+            _mark_custom_edited!(app)
+        end
+    end
+    end_container!(ui)
+
+    n_p = length(app.particles)
+    for i in 1:min(n_p, MAX_PARTICLES)
+        pi = app.particles[i]
+        is_sel = (i == sel)
+        begin_hstack!(ui; gap = 4.0f0, weight = 0.0f0)
+        new_en = ui_checkbox!(
+            ui, PARTICLE_CHK_IDS[i], "", pi.enabled; height = 22.0f0,
+        )
+        if new_en != pi.enabled
+            pi.enabled = new_en
+            _mark_custom_edited!(app)
+        end
+        lbl = i <= length(app.particle_labels) ? app.particle_labels[i] : "Particle"
+        pcol = _particle_color(i, app.light_mode)
+        btn_bg = is_sel ? with_alpha(pcol, 0x45) : th.surface_alt
+        btn_bd = is_sel ? pcol : th.border
+        if ui_button!(
+                ui, PARTICLE_ROW_IDS[i], lbl;
+                min_w = 120.0f0, height = 22.0f0, weight = 1.0f0,
+                font_size = 11.0f0, bg = btn_bg, border = btn_bd,
+            )
+            _select_particle!(app, Int32(i))
+        end
+        end_container!(ui)
+    end
+
+    if begin_section!(
+            ui, widget_id("tp_batch_sec"), "Batch Generator"; default_open = false,
+        )
+        new_bp = ui_dropdown!(
+            ui, widget_id("tp_b_param"), app.batch_param, BATCH_PARAM_NAMES;
+            width = 210.0f0, height = 26.0f0,
+        )
+        if new_bp != app.batch_param
+            app.batch_param = new_bp
+            _default_batch_range!(app, new_bp)
+        end
+        nv_cnt, ok_cnt = _spin_row!(
+            ui, "tp_b_cnt", "Count", sp.batch_count,
+            Float64(app.batch_count), 2.0, Float64(MAX_PARTICLES); step = 1.0,
+        )
+        ok_cnt && (app.batch_count = Int32(round(Int, nv_cnt)))
+
+        use_sci = app.batch_param == Int32(BATCH_ENERGY)
+        nv_min, ok_min = _spin_row!(
+            ui, "tp_b_min", "Min", sp.batch_min,
+            app.batch_min, -1.0e9, 1.0e9; step = 5.0, scientific = use_sci,
+        )
+        ok_min && (app.batch_min = nv_min)
+        nv_max, ok_max = _spin_row!(
+            ui, "tp_b_max", "Max", sp.batch_max,
+            app.batch_max, -1.0e9, 1.0e9; step = 5.0, scientific = use_sci,
+        )
+        ok_max && (app.batch_max = nv_max)
+
+        if app.batch_param == Int32(BATCH_ENERGY)
+            app.batch_log = ui_checkbox!(
+                ui, widget_id("tp_b_log"), "Log spacing", app.batch_log; height = 22.0f0,
+            )
+        end
+
+        begin_hstack!(ui; gap = 6.0f0, weight = 0.0f0)
+        if ui_button!(
+                ui, widget_id("tp_b_replace"), "Replace";
+                min_w = 80.0f0, height = 24.0f0, weight = 1.0f0,
+            )
+            gen = generate_particle_batch(
+                p, app.batch_param, Int(app.batch_count),
+                app.batch_min, app.batch_max;
+                log_scale = app.batch_log,
+            )
+            app.particles = gen
+            app.selected_particle = Int32(1)
+            _reset_particle_spinboxes!(sp)
+            _rebuild_particle_ui_cache!(app)
+            _mark_custom_edited!(app)
+        end
+        if ui_button!(
+                ui, widget_id("tp_b_append"), "Append";
+                min_w = 80.0f0, height = 24.0f0, weight = 1.0f0,
+            )
+            avail = MAX_PARTICLES - length(app.particles)
+            if avail >= 2
+                gen = generate_particle_batch(
+                    p, app.batch_param, min(Int(app.batch_count), avail),
+                    app.batch_min, app.batch_max;
+                    log_scale = app.batch_log,
+                )
+                append!(app.particles, gen)
+                _rebuild_particle_ui_cache!(app)
+                _mark_custom_edited!(app)
+            end
+        end
+        end_container!(ui)
+        end_section!(ui)
+    end
+
+    p = app.particles[clamp(Int(app.selected_particle), 1, length(app.particles))]
+    ui_separator!(ui; label = app.selected_particle_hdr)
 
     ui_label!(ui, "Species"; size_px = 12.0f0, color = th.text_muted)
     new_sp = ui_dropdown!(
-        ui, widget_id("tp_c_species"), c.species_idx, CUSTOM_SPECIES_NAMES;
+        ui, widget_id("tp_c_species"), p.species_idx, CUSTOM_SPECIES_NAMES;
         width = 230.0f0, height = 28.0f0,
     )
-    if new_sp != c.species_idx
+    if new_sp != p.species_idx
+        p.species_idx = new_sp
         c.species_idx = new_sp
+        _rebuild_particle_ui_cache!(app)
         _mark_custom_edited!(app)
     end
 
-    if c.species_idx == Int32(4)
+    if p.species_idx == Int32(4)
         nv, ok = _spin_row!(
-            ui, "tp_c_q", "q [C]", sp.q_c, c.q_c, -1.0e-15, 1.0e-15;
+            ui, "tp_c_q", "q [C]", sp.q_c, p.q_c, -1.0e-15, 1.0e-15;
             step = 1.602e-19, scientific = true,
         )
-        ok && (c.q_c = nv; _mark_custom_edited!(app))
+        ok && (p.q_c = nv; c.q_c = nv; _mark_custom_edited!(app))
         nv, ok = _spin_row!(
-            ui, "tp_c_m", "m [kg]", sp.m_kg, c.m_kg, 1.0e-33, 1.0e-22;
+            ui, "tp_c_m", "m [kg]", sp.m_kg, p.m_kg, 1.0e-33, 1.0e-22;
             step = 1.0e-28, scientific = true,
         )
-        ok && (c.m_kg = nv; _mark_custom_edited!(app))
+        ok && (p.m_kg = nv; c.m_kg = nv; _mark_custom_edited!(app))
     end
 
-    ui_separator!(ui; label = "Initial State")
     nv, ok = _spin_row!(
-        ui, "tp_c_x0", "x0 [m]", sp.x0, c.x0, -1.0e9, 1.0e9; step = 0.5,
+        ui, "tp_c_x0", "x0 [m]", sp.x0, p.x0, -1.0e9, 1.0e9; step = 0.5,
     )
-    ok && (c.x0 = nv; _mark_custom_edited!(app))
+    ok && (p.x0 = nv; c.x0 = nv; _mark_custom_edited!(app))
     nv, ok = _spin_row!(
-        ui, "tp_c_y0", "y0 [m]", sp.y0, c.y0, -1.0e9, 1.0e9; step = 0.5,
+        ui, "tp_c_y0", "y0 [m]", sp.y0, p.y0, -1.0e9, 1.0e9; step = 0.5,
     )
-    ok && (c.y0 = nv; _mark_custom_edited!(app))
+    ok && (p.y0 = nv; c.y0 = nv; _mark_custom_edited!(app))
     nv, ok = _spin_row!(
-        ui, "tp_c_z0", "z0 [m]", sp.z0, c.z0, -1.0e9, 1.0e9; step = 0.5,
+        ui, "tp_c_z0", "z0 [m]", sp.z0, p.z0, -1.0e9, 1.0e9; step = 0.5,
     )
-    ok && (c.z0 = nv; _mark_custom_edited!(app))
+    ok && (p.z0 = nv; c.z0 = nv; _mark_custom_edited!(app))
 
     new_ic = ui_segmented!(
-        ui, widget_id("tp_c_icmode"), IC_MODE_NAMES, c.ic_mode; height = 26.0f0,
+        ui, widget_id("tp_c_icmode"), IC_MODE_NAMES, p.ic_mode; height = 26.0f0,
     )
-    if new_ic != c.ic_mode
+    if new_ic != p.ic_mode
+        p.ic_mode = new_ic
         c.ic_mode = new_ic
         _mark_custom_edited!(app)
     end
 
-    if c.ic_mode == Int32(IC_CARTESIAN)
+    if p.ic_mode == Int32(IC_CARTESIAN)
         nv, ok = _spin_row!(
-            ui, "tp_c_vx0", "vx0 [m/s]", sp.vx0, c.vx0, -3.0e8, 3.0e8;
+            ui, "tp_c_vx0", "vx0 [m/s]", sp.vx0, p.vx0, -3.0e8, 3.0e8;
             step = 0.5, scientific = true,
         )
-        ok && (c.vx0 = nv; _mark_custom_edited!(app))
+        ok && (p.vx0 = nv; c.vx0 = nv; _mark_custom_edited!(app))
         nv, ok = _spin_row!(
-            ui, "tp_c_vy0", "vy0 [m/s]", sp.vy0, c.vy0, -3.0e8, 3.0e8;
+            ui, "tp_c_vy0", "vy0 [m/s]", sp.vy0, p.vy0, -3.0e8, 3.0e8;
             step = 0.5, scientific = true,
         )
-        ok && (c.vy0 = nv; _mark_custom_edited!(app))
+        ok && (p.vy0 = nv; c.vy0 = nv; _mark_custom_edited!(app))
         nv, ok = _spin_row!(
-            ui, "tp_c_vz0", "vz0 [m/s]", sp.vz0, c.vz0, -3.0e8, 3.0e8;
+            ui, "tp_c_vz0", "vz0 [m/s]", sp.vz0, p.vz0, -3.0e8, 3.0e8;
             step = 0.5, scientific = true,
         )
-        ok && (c.vz0 = nv; _mark_custom_edited!(app))
+        ok && (p.vz0 = nv; c.vz0 = nv; _mark_custom_edited!(app))
     else
         nv, ok = _spin_row!(
-            ui, "tp_c_ek", "Ek [eV]", sp.ek_ev, c.ek_ev, 1.0e-9, 1.0e9;
+            ui, "tp_c_ek", "Ek [eV]", sp.ek_ev, p.ek_ev, 1.0e-9, 1.0e9;
             step = 100.0, scientific = true,
         )
-        ok && (c.ek_ev = nv; _mark_custom_edited!(app))
+        ok && (p.ek_ev = nv; c.ek_ev = nv; _mark_custom_edited!(app))
         nv, ok = _spin_row!(
-            ui, "tp_c_pitch", "Pitch [deg]", sp.pitch_deg, c.pitch_deg, 0.0, 180.0;
+            ui, "tp_c_pitch", "Pitch [deg]", sp.pitch_deg, p.pitch_deg, 0.0, 180.0;
             step = 5.0,
         )
-        ok && (c.pitch_deg = nv; _mark_custom_edited!(app))
+        ok && (p.pitch_deg = nv; c.pitch_deg = nv; _mark_custom_edited!(app))
         nv, ok = _spin_row!(
-            ui, "tp_c_azim", "Phase [deg]", sp.azim_deg, c.azim_deg, 0.0, 360.0;
+            ui, "tp_c_azim", "Phase [deg]", sp.azim_deg, p.azim_deg, 0.0, 360.0;
             step = 15.0,
         )
-        ok && (c.azim_deg = nv; _mark_custom_edited!(app))
+        ok && (p.azim_deg = nv; c.azim_deg = nv; _mark_custom_edited!(app))
     end
-
-    nv, ok = _spin_row!(
-        ui, "tp_c_tend", "Time [s]", sp.t_end, c.t_end, 1.0e-6, 1.0e4; step = 5.0,
-    )
-    ok && (c.t_end = nv; _mark_custom_edited!(app))
-    nv, ok = _spin_row!(
-        ui, "tp_c_spg", "Steps/gyro", sp.steps_per_gyro, Float64(c.steps_per_gyro),
-        8.0, 200.0; step = 5.0,
-    )
-    ok && (c.steps_per_gyro = Int32(round(Int, nv)); _mark_custom_edited!(app))
 
     begin_hstack!(ui; gap = 6.0f0, weight = 0.0f0)
     app.auto_run = ui_toggle!(
@@ -730,12 +1450,27 @@ end
 function _prepare_custom_for_external_field!(
         app::AppState, bundle::ActiveFieldBundle,
     )::Nothing
+    changed = false
     if app.custom_synced_preset
         reset_custom_defaults!(app.custom)
         app.custom_synced_preset = false
+        app.particles = ParticleSpec[particle_from_custom(app.custom)]
+        app.selected_particle = Int32(1)
+        changed = true
     end
     if bundle.has_grid_bounds && !app.custom_user_edited
         _center_custom_if_outside!(app.custom, bundle.grid_lo, bundle.grid_hi)
+        if !isempty(app.particles)
+            p1 = app.particles[1]
+            p1.x0 = app.custom.x0
+            p1.y0 = app.custom.y0
+            p1.z0 = app.custom.z0
+        end
+        changed = true
+    end
+    if changed
+        _reset_particle_spinboxes!(app.spins)
+        _rebuild_particle_ui_cache!(app)
     end
     return nothing
 end
@@ -767,6 +1502,7 @@ function _apply_analytical_code!(app::AppState)::Nothing
     bundle = compile_analytical_fields(code_buffer_string(app.code_buf))
     app.field_bundle = bundle
     app.field_source = Int32(FIELD_ANALYTICAL)
+    _update_field_ui_cache!(app)
     if isempty(bundle.error_msg)
         _activate_custom_field!(app, bundle)
     else
@@ -781,6 +1517,7 @@ function _apply_loaded_file!(app::AppState, path::String)::Nothing
     bundle = load_field_file(path; order = ord)
     app.field_bundle = bundle
     app.field_source = Int32(FIELD_FILE)
+    _update_field_ui_cache!(app)
     if isempty(bundle.error_msg)
         _activate_custom_field!(app, bundle)
     else
@@ -788,6 +1525,155 @@ function _apply_loaded_file!(app::AppState, path::String)::Nothing
         app.data.error_msg = bundle.error_msg
     end
     return nothing
+end
+
+function _save_and_load_sample_vtk!(app::AppState, raw_path::String)::Bool
+    pstr = String(strip(raw_path))
+    endswith(lowercase(pstr), ".vtk") || (pstr = pstr * ".vtk")
+    try
+        write_sample_field(pstr)
+    catch err
+        detail = if err isa Base.IOError
+            err.msg
+        elseif err isa SystemError
+            err.prefix
+        else
+            "I/O error"
+        end
+        msg = "Failed to save sample VTK (" * detail * "): " * pstr
+        app.status_msg = msg
+        app.field_bundle = _error_field_bundle(Int32(FIELD_FILE), msg)
+        app.field_source = Int32(FIELD_FILE)
+        _update_field_ui_cache!(app)
+        app.data.error_msg = msg
+        return false
+    end
+    app.file_path_buf = TextBuffer(pstr; capacity = 1024)
+    _apply_loaded_file!(app, pstr)
+    return isempty(app.field_bundle.error_msg)
+end
+
+function _has_multi_particle_scope(app::AppState)::Bool
+    return length(app.trajectories) > 1 ||
+        (app.setup_mode == Int32(SETUP_CUSTOM) && length(app.particles) > 1)
+end
+
+function _export_trajectories_to_path!(
+        app::AppState, raw_path::String; infer_format::Bool = false,
+    )::Bool
+    pstr = String(strip(raw_path))
+    if isempty(pstr)
+        app.export_status_str = "Export cancelled: empty path."
+        app.export_status_is_err = true
+        return false
+    end
+    ext = lowercase(splitext(pstr)[2])
+    fmt = app.export_format
+    if infer_format
+        if ext == ".vtk"
+            fmt = Int32(2)
+        elseif ext == ".vtp"
+            fmt = Int32(1)
+        else
+            pstr = pstr * (fmt == Int32(2) ? ".vtk" : ".vtp")
+        end
+    else
+        want_ext = fmt == Int32(2) ? ".vtk" : ".vtp"
+        if ext != want_ext
+            pstr = if ext == ".vtp" || ext == ".vtk"
+                splitext(pstr)[1] * want_ext
+            else
+                pstr * want_ext
+            end
+        end
+    end
+
+    subset = TrajectoryData[]
+    pids = Int32[]
+    tidxs = app.traj_particle_indices
+    if app.export_scope == Int32(2) && _has_multi_particle_scope(app)
+        sel_pos = 0
+        @inbounds for k in eachindex(tidxs)
+            if tidxs[k] == app.selected_particle && k <= length(app.trajectories)
+                sel_pos = k
+                break
+            end
+        end
+        if sel_pos == 0
+            app.export_status_str =
+                "Selected particle #" *
+                string(app.selected_particle) *
+                " has no traced trajectory."
+            app.export_status_is_err = true
+            app.status_msg = app.export_status_str
+            return false
+        end
+        push!(subset, app.trajectories[sel_pos])
+        push!(pids, tidxs[sel_pos])
+    elseif !isempty(app.trajectories)
+        for i in eachindex(app.trajectories)
+            push!(subset, app.trajectories[i])
+            pid = i <= length(tidxs) ? tidxs[i] : Int32(i)
+            push!(pids, pid)
+        end
+    elseif !isempty(app.data.xs)
+        push!(subset, app.data)
+        push!(pids, Int32(1))
+    end
+
+    has_pts = false
+    for d in subset
+        if !isempty(d.xs)
+            has_pts = true
+            break
+        end
+    end
+    if !has_pts
+        app.export_status_str = "No trajectory points to export."
+        app.export_status_is_err = true
+        app.status_msg = app.export_status_str
+        return false
+    end
+
+    try
+        if fmt == Int32(2)
+            write_trajectory_vtk(
+                pstr, subset; include_gc = app.export_include_gc, particle_ids = pids,
+            )
+        else
+            write_trajectory_vtp(
+                pstr, subset; include_gc = app.export_include_gc, particle_ids = pids,
+            )
+        end
+    catch err
+        detail::String = if err isa Base.IOError
+            err.msg
+        elseif err isa SystemError
+            err.prefix
+        elseif err isa ArgumentError
+            msg = err.msg
+            msg isa String ? msg : "Invalid argument"
+        else
+            "I/O error"
+        end
+        app.export_status_str = "Export failed (" * detail * "): " * basename(pstr)
+        app.export_status_is_err = true
+        app.status_msg = app.export_status_str
+        return false
+    end
+
+    wrote_gc = app.export_include_gc && _has_exportable_gc(subset)
+    fname = basename(pstr)
+    if wrote_gc
+        gcext = fmt == Int32(2) ? ".vtk" : ".vtp"
+        gcname = basename(_gc_companion_path(pstr, gcext))
+        app.export_status_str = "Exported " * fname * " + " * gcname
+    else
+        app.export_status_str = "Exported " * fname
+    end
+    app.export_status_is_err = false
+    app.status_msg = app.export_status_str
+    return true
 end
 
 function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
@@ -799,6 +1685,7 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
         app.field_source = new_src
         if new_src == Int32(FIELD_PRESET)
             app.field_bundle = preset_field_bundle(app.preset_field_idx, app.params)
+            _update_field_ui_cache!(app)
             app.setup_mode == Int32(SETUP_CUSTOM) && (app.dirty = true)
         elseif new_src == Int32(FIELD_ANALYTICAL)
             _apply_analytical_code!(app)
@@ -819,6 +1706,7 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
         if new_pf != app.preset_field_idx
             app.preset_field_idx = new_pf
             app.field_bundle = preset_field_bundle(new_pf, app.params)
+            _update_field_ui_cache!(app)
             app.setup_mode == Int32(SETUP_CUSTOM) && (app.dirty = true)
         end
         ui_label!(
@@ -879,6 +1767,10 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
             ui, "Load .vtk, .vti, .vtr, or .field";
             size_px = 12.0f0, color = th.text_muted,
         )
+        ui_text_wrapped!(
+            ui, FORMAT_SUMMARY_STR;
+            size_px = 11.0f0, color = th.text_muted, width = 230.0f0,
+        )
         ui_text_input!(
             ui, widget_id("tp_fpath"), app.file_path_buf;
             placeholder = "Path to .vtk, .vti, .vtr, or .field...",
@@ -889,6 +1781,7 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
                 ui, widget_id("tp_browse"), "Browse...";
                 min_w = 90.0f0, height = 26.0f0, weight = 1.0f0,
             )
+            app.file_dialog_purpose = Int32(1)
             open_file_dialog!(
                 app.file_dialog;
                 mode = FILE_DIALOG_OPEN,
@@ -903,6 +1796,21 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
             _apply_loaded_file!(app, text_buffer_string(app.file_path_buf))
         end
         end_container!(ui)
+
+        if ui_button!(
+                ui, widget_id("tp_save_sample"), "Save Sample .vtk";
+                min_w = 140.0f0, height = 26.0f0,
+            )
+            app.file_dialog_purpose = Int32(2)
+            open_file_dialog!(
+                app.file_dialog;
+                mode = FILE_DIALOG_SAVE,
+                title = "Save Sample EM Field (.vtk)",
+                start_dir = _default_user_dir(),
+                filter_ext = ".vtk",
+                default_name = "sample_em_field.vtk",
+            )
+        end
 
         ui_label!(ui, "Grid Interpolation"; size_px = 11.0f0, color = th.text_muted)
         new_ord = ui_segmented!(
@@ -939,10 +1847,24 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
                 size_px = 11.0f0, mono = true, color = th.danger,
             )
         end
-        ui_label!(
-            ui, "Formats: .vtk, .vti/.vtr (VTK XML), or .field";
-            size_px = 10.0f0, color = th.text_muted,
-        )
+
+        if app.field_bundle.has_grid_bounds && !isempty(app.grid_info_lines)
+            ui_separator!(ui; label = "Loaded Grid Info")
+            for line in app.grid_info_lines
+                ui_label!(ui, line; size_px = 11.0f0, mono = true, color = th.text_muted)
+            end
+        end
+
+        if begin_section!(
+                ui, widget_id("tp_fmt_guide"), "Format Guide"; default_open = false,
+            )
+            for item in FORMAT_GUIDE_ITEMS
+                ui_text_wrapped!(
+                    ui, item; size_px = 11.0f0, color = th.text_muted, width = 220.0f0,
+                )
+            end
+            end_section!(ui)
+        end
     end
     return nothing
 end
@@ -965,6 +1887,14 @@ function _render_display_tab!(
         ui, widget_id("tp_tog_guides"), "Field Guides", app.params.show_guides;
         height = 24.0f0,
     )
+
+    if length(app.trajectories) > 1
+        ui_label!(ui, "Orbit Coloring"; size_px = 11.0f0, color = th.text_muted)
+        app.color_mode = ui_segmented!(
+            ui, widget_id("tp_col_mode"), COLOR_MODE_NAMES, app.color_mode;
+            height = 24.0f0,
+        )
+    end
 
     begin_hstack!(ui; gap = 6.0f0)
     play_lbl = app.playing ? "Pause" : "Play"
@@ -995,6 +1925,46 @@ function _render_display_tab!(
         app.play_frac = new_frac
     end
 
+    ui_separator!(ui; label = "Export Trajectory")
+    ui_label!(ui, "Format"; size_px = 11.0f0, color = th.text_muted)
+    app.export_format = ui_segmented!(
+        ui, widget_id("tp_exp_fmt"), EXPORT_FMT_NAMES, app.export_format;
+        height = 24.0f0,
+    )
+    if _has_multi_particle_scope(app)
+        ui_label!(ui, "Export Scope"; size_px = 11.0f0, color = th.text_muted)
+        app.export_scope = ui_segmented!(
+            ui, widget_id("tp_exp_scope"), PLOT_SCOPE_NAMES, app.export_scope;
+            height = 24.0f0,
+        )
+    end
+    app.export_include_gc = ui_checkbox!(
+        ui, widget_id("tp_exp_gc"), "Include Guiding Center", app.export_include_gc;
+        height = 22.0f0,
+    )
+    if ui_button!(
+            ui, widget_id("tp_exp_btn"), "Export Trajectory...";
+            min_w = 150.0f0, height = 28.0f0,
+        )
+        app.file_dialog_purpose = Int32(3)
+        is_legacy = app.export_format == Int32(2)
+        open_file_dialog!(
+            app.file_dialog;
+            mode = FILE_DIALOG_SAVE,
+            title = is_legacy ? "Export Trajectory (.vtk)" : "Export Trajectory (.vtp)",
+            start_dir = _default_user_dir(),
+            filter_ext = is_legacy ? ".vtk" : ".vtp",
+            default_name = is_legacy ? "trajectory.vtk" : "trajectory.vtp",
+        )
+    end
+    if !isempty(app.export_status_str)
+        col = app.export_status_is_err ? th.danger : th.success
+        ui_label!(
+            ui, app.export_status_str;
+            size_px = 11.0f0, mono = true, color = col,
+        )
+    end
+
     ui_separator!(ui; label = "Diagnostics")
     ui_metric!(ui, "Solve (ms)", Float32(app.data.solve_ms); size_px = 13.0f0)
     ui_metric!(
@@ -1003,7 +1973,14 @@ function _render_display_tab!(
     ui_metric!(ui, "FPS", metrics.fps; size_px = 13.0f0)
     ui_label!(ui, app.err_str; size_px = 12.0f0, mono = true, color = th.text_muted)
     ui_label!(ui, app.tgyro_str; size_px = 12.0f0, mono = true, color = th.text_muted)
+    ui_label!(ui, app.dt_used_str; size_px = 12.0f0, mono = true, color = th.text_muted)
+    ui_label!(ui, app.steps_str; size_px = 12.0f0, mono = true, color = th.text_muted)
     ui_label!(ui, app.fate_str; size_px = 12.0f0, mono = true, color = th.text_muted)
+    if !isempty(app.ensemble_str)
+        ui_label!(
+            ui, app.ensemble_str; size_px = 11.0f0, mono = true, color = th.text_muted,
+        )
+    end
     if !isempty(app.time_cap_str)
         ui_label!(
             ui, app.time_cap_str; size_px = 12.0f0, mono = true, color = th.warning,
@@ -1073,6 +2050,10 @@ function render_app!(
             _rescale_active_bc!(app, old_unit, 1.0)
             if app.field_source == Int32(FIELD_PRESET)
                 sync_custom_from_preset!(app.custom, app.params)
+                app.particles = ParticleSpec[particle_from_custom(app.custom)]
+                app.selected_particle = Int32(1)
+                _reset_particle_spinboxes!(app.spins)
+                _rebuild_particle_ui_cache!(app)
                 app.preset_field_idx = app.params.scenario
                 app.custom_synced_preset = true
                 app.custom_user_edited = false
@@ -1087,6 +2068,14 @@ function render_app!(
             app.field_source = Int32(FIELD_PRESET)
             app.preset_field_idx = new_scen
             app.field_bundle = preset_field_bundle(new_scen, app.params)
+            _update_field_ui_cache!(app)
+            if !app.solver_cfg.user_edited
+                app.solver_cfg.steps_per_gyro = (
+                        new_scen == Int32(SCENARIO_DIPOLE) ||
+                        new_scen == Int32(SCENARIO_XLINE)
+                    ) ? Int32(25) : Int32(40)
+                _rebuild_solver_summary!(app)
+            end
         end
         app.play_frac = 1.0f0
         app.playing = false
@@ -1105,6 +2094,22 @@ function render_app!(
     if reset_btn
         cam_scen = app.setup_mode == Int32(SETUP_CUSTOM) ? Int32(0) : app.params.scenario
         reset_camera!(app.cam, cam_scen)
+    end
+    agent_lbl = if !app.mcp.active
+        AGENT_BTN_OFF
+    elseif app.mcp.request_count > 0
+        AGENT_BTN_ACTIVE
+    else
+        AGENT_BTN_READY
+    end
+    if ui_button!(
+            ui, widget_id("tp_agent_btn"), agent_lbl;
+            min_w = 112.0f0, height = 30.0f0,
+            bg = app.mcp.active ? th.success : th.surface_alt,
+            bg_hover = app.mcp.active ? th.success : th.border,
+            bg_active = app.mcp.active ? th.success : th.accent,
+        )
+        app.agent_modal_open = !app.agent_modal_open
     end
     end_container!(ui)
 
@@ -1132,6 +2137,10 @@ function render_app!(
                 _rescale_active_bc!(app, preset_unit, 1.0)
                 if app.field_source == Int32(FIELD_PRESET)
                     sync_custom_from_preset!(app.custom, app.params)
+                    app.particles = ParticleSpec[particle_from_custom(app.custom)]
+                    app.selected_particle = Int32(1)
+                    _reset_particle_spinboxes!(app.spins)
+                    _rebuild_particle_ui_cache!(app)
                     app.preset_field_idx = app.params.scenario
                     app.custom_synced_preset = true
                     app.custom_user_edited = false
@@ -1140,6 +2149,7 @@ function render_app!(
                 _rescale_active_bc!(app, 1.0, preset_unit)
                 app.field_source = Int32(FIELD_PRESET)
                 app.field_bundle = preset_field_bundle(app.params.scenario, app.params)
+                _update_field_ui_cache!(app)
             end
             app.setup_mode = new_mode
             app.dirty = true
@@ -1151,6 +2161,8 @@ function render_app!(
         end
         _render_boundary_controls!(ui, app)
     elseif app.sidebar_tab == Int32(2)
+        _render_solver_tab!(ui, app)
+    elseif app.sidebar_tab == Int32(3)
         _render_em_field_tab!(ui, app)
     else
         _render_display_tab!(ui, app, metrics)
@@ -1199,6 +2211,16 @@ function render_app!(
         end
     end
     if app.plot_mode != Int32(4)
+        if length(app.trajectories) > 1
+            new_ps = ui_segmented!(
+                ui, widget_id("tp_plot_scope"), PLOT_SCOPE_NAMES, app.plot_scope;
+                height = 26.0f0, weight = 0.32f0,
+            )
+            if new_ps != app.plot_scope
+                app.plot_scope = new_ps
+                update_plot_views!(app)
+            end
+        end
         plot_reset_clicked = ui_button!(
             ui, widget_id("tp_plot_reset"), "Reset Zoom"; min_w = 90.0f0, height = 26.0f0,
         )
@@ -1263,8 +2285,17 @@ function render_app!(
     accepted_file, _ = ui_file_dialog!(ui, widget_id("tp_file_dlg"), app.file_dialog)
     if accepted_file
         pstr = app.file_dialog.result_path
-        app.file_path_buf = TextBuffer(pstr; capacity = 1024)
-        _apply_loaded_file!(app, pstr)
+        if app.file_dialog_purpose == Int32(2)
+            app.file_dialog_purpose = Int32(1)
+            _save_and_load_sample_vtk!(app, pstr)
+        elseif app.file_dialog_purpose == Int32(3)
+            app.file_dialog_purpose = Int32(1)
+            _export_trajectories_to_path!(app, pstr)
+        else
+            app.file_dialog_purpose = Int32(1)
+            app.file_path_buf = TextBuffer(pstr; capacity = 1024)
+            _apply_loaded_file!(app, pstr)
+        end
     end
 
     if app.plot_mode != Int32(4) &&
@@ -1280,22 +2311,268 @@ function render_app!(
         end_context_menu!(ui)
     end
 
+    if app.agent_modal_open
+        _render_agent_modal!(ui, app)
+    end
+    ui_toasts!(ui, app.toasts)
+
     end_base!(ui, list)
     vr, can_interact = begin_canvas!(ui, list, viewport_id)
     handle_viewport_input!(app.cam, ui, vr, can_interact)
-    hud_lbl = if app.setup_mode == Int32(SETUP_CUSTOM)
-        app.field_bundle.summary
-    else
-        ""
+    if !app.agent_modal_open && !app.file_dialog.is_open
+        hud_lbl = if app.setup_mode == Int32(SETUP_CUSTOM)
+            app.field_bundle.summary
+        else
+            ""
+        end
+        draw_viewport3d_ensemble!(
+            list, ui, vr, app.cam, app.trajectories, app.traj_particle_indices,
+            app.selected_particle, app.unified_bmin, app.unified_bmax,
+            app.params, app.play_frac, app.light_mode;
+            hud_label = hud_lbl,
+            is_custom = app.setup_mode == Int32(SETUP_CUSTOM),
+            color_by_b = app.color_mode == Int32(2),
+            legend_label = app.viewport_legend_str,
+        )
     end
-    draw_viewport3d!(
-        list, ui, vr, app.cam, app.data, app.params, app.play_frac, app.light_mode;
-        hud_label = hud_lbl,
-        is_custom = app.setup_mode == Int32(SETUP_CUSTOM),
-    )
     end_canvas!(ui, list)
     end_overlays!(ui, list)
     return nothing
+end
+
+function _render_agent_modal!(ui::UIContext, app::AppState)::Nothing
+    th = ui.theme
+    srv = app.mcp
+    dismiss = begin_modal!(
+        ui, widget_id("tp_agent_modal"), "Connect AI Agent (MCP)";
+        width = 510.0f0, height = 400.0f0,
+    )
+    ui_text_wrapped!(
+        ui,
+        "Connect Gemini CLI, Gemini Antigravity, or any MCP client to set up " *
+            "simulations, inspect diagnostics, and export results in real time.";
+        size_px = 12.0f0, color = th.text_muted, width = 470.0f0,
+    )
+
+    new_active = ui_toggle!(
+        ui, widget_id("tp_mcp_enable"), "Enable Local Agent Bridge (MCP)", srv.active;
+        height = 28.0f0,
+    )
+    if new_active != srv.active
+        if new_active
+            ok = mcp_server_start!(srv)
+            if ok
+                app.agent_auto_start_pref = true
+                save_agent_prefs!(
+                    srv.config_dir, true, srv.require_auth, MCP_DEFAULT_PORT,
+                )
+                push_toast!(
+                    app.toasts, "Agent Bridge listening on 127.0.0.1:" * string(srv.port);
+                    severity = TOAST_SUCCESS,
+                )
+            else
+                push_toast!(
+                    app.toasts,
+                    isempty(srv.last_error) ? "Failed to start Agent Bridge" :
+                        srv.last_error;
+                    severity = TOAST_ERROR,
+                )
+            end
+        else
+            mcp_server_stop!(srv)
+            app.agent_auto_start_pref = false
+            save_agent_prefs!(srv.config_dir, false, srv.require_auth, MCP_DEFAULT_PORT)
+            push_toast!(app.toasts, "Agent Bridge stopped"; severity = TOAST_INFO)
+        end
+    end
+
+    ui_separator!(ui; label = "Connection Details")
+    ui_label!(
+        ui, srv.status_url_str;
+        size_px = 12.0f0, mono = true,
+        color = srv.active ? th.success : th.text_muted,
+    )
+    ui_label!(
+        ui, srv.status_stats_str;
+        size_px = 11.0f0, mono = true, color = th.text_muted,
+    )
+    if !isempty(srv.last_error)
+        ui_label!(ui, srv.last_error; size_px = 11.0f0, mono = true, color = th.danger)
+    end
+    if !isempty(app.agent_last_action)
+        ui_label!(
+            ui, app.agent_last_action;
+            size_px = 11.0f0, mono = true, color = th.text_muted,
+        )
+    end
+
+    begin_hstack!(ui; gap = 8.0f0, weight = 0.0f0)
+    new_auth = ui_toggle!(
+        ui, widget_id("tp_mcp_auth"), "Require Bearer Token", srv.require_auth;
+        height = 26.0f0, weight = 1.0f0,
+    )
+    if new_auth != srv.require_auth
+        if new_auth && isempty(srv.token)
+            tok = load_or_create_agent_token(srv.config_dir)
+            if isempty(tok)
+                push_toast!(
+                    app.toasts,
+                    "Failed to generate secure bearer token";
+                    severity = TOAST_ERROR,
+                )
+            else
+                srv.token = tok
+                srv.require_auth = true
+            end
+        else
+            srv.require_auth = new_auth
+        end
+        _update_mcp_status_strings!(srv)
+        srv.active && _write_agent_discovery!(srv)
+        save_agent_prefs!(
+            srv.config_dir, app.agent_auto_start_pref, srv.require_auth, MCP_DEFAULT_PORT,
+        )
+    end
+    if ui_button!(
+            ui, widget_id("tp_mcp_regen"), "Regenerate Token";
+            min_w = 135.0f0, height = 26.0f0,
+            bg = th.surface_alt, bg_hover = th.border, bg_active = th.accent,
+        )
+        new_tok = mcp_regenerate_token!(srv)
+        if isempty(new_tok)
+            push_toast!(
+                app.toasts, "Failed to generate secure bearer token";
+                severity = TOAST_ERROR,
+            )
+        else
+            push_toast!(app.toasts, "Agent bearer token regenerated"; severity = TOAST_INFO)
+        end
+    end
+    end_container!(ui)
+
+    ui_label!(
+        ui, "Token: " * srv.token_preview_str;
+        size_px = 11.0f0, mono = true, color = th.text_muted,
+    )
+
+    ui_separator!(ui; label = "Quick Setup (One-Click Copy)")
+    begin_hstack!(ui; gap = 8.0f0, weight = 0.0f0)
+    if ui_button!(
+            ui, widget_id("tp_mcp_copy_cli"), "Copy Gemini CLI Cmd";
+            min_w = 148.0f0, height = 30.0f0, weight = 1.0f0,
+        )
+        input_set_clipboard!(ui.input, mcp_gemini_cli_command(srv))
+        push_toast!(
+            app.toasts, "Copied Gemini CLI command to clipboard";
+            severity = TOAST_SUCCESS,
+        )
+    end
+    if ui_button!(
+            ui, widget_id("tp_mcp_copy_json"), "Copy Antigravity JSON";
+            min_w = 152.0f0, height = 30.0f0, weight = 1.0f0,
+        )
+        input_set_clipboard!(ui.input, mcp_json_snippet(srv))
+        push_toast!(
+            app.toasts, "Copied Antigravity MCP JSON to clipboard";
+            severity = TOAST_SUCCESS,
+        )
+    end
+    if ui_button!(
+            ui, widget_id("tp_mcp_copy_url"), "Copy URL";
+            min_w = 88.0f0, height = 30.0f0,
+            bg = th.surface_alt, bg_hover = th.border, bg_active = th.accent,
+        )
+        input_set_clipboard!(ui.input, mcp_endpoint_url(srv))
+        push_toast!(app.toasts, "Copied MCP URL to clipboard"; severity = TOAST_SUCCESS)
+    end
+    end_container!(ui)
+
+    ui_text_wrapped!(
+        ui,
+        "Tip: Stdio MCP clients can also run `testparticle-gui --mcp-stdio` " *
+            "to attach automatically whenever this window is open.";
+        size_px = 11.0f0, color = th.text_muted, width = 470.0f0,
+    )
+
+    ui_spacer!(ui; weight = 1.0f0)
+    begin_hstack!(ui; gap = 8.0f0, weight = 0.0f0)
+    if !isempty(app.agent_undo_stack)
+        if ui_button!(
+                ui, widget_id("tp_mcp_undo"), "Undo Last Agent Edit";
+                min_w = 160.0f0, height = 30.0f0,
+                bg = th.surface_alt, bg_hover = th.border, bg_active = th.accent,
+            )
+            undo_agent_edit!(app)
+        end
+    end
+    ui_spacer!(ui; weight = 1.0f0)
+    closed = ui_button!(
+        ui, widget_id("tp_mcp_close"), "Close";
+        min_w = 88.0f0, height = 30.0f0,
+        bg = th.surface_alt, bg_hover = th.border, bg_active = th.accent,
+    )
+    end_container!(ui)
+    end_modal!(ui)
+    (dismiss || closed) && (app.agent_modal_open = false)
+    return nothing
+end
+
+function _suppress_escape_quit!(inp::InputState, quit_all::Bool)::Nothing
+    if inp.quit && !quit_all && !inp.close_requested && inp.last_key == KEY_ESCAPE
+        inp.quit = false
+    end
+    return nothing
+end
+
+function _step_app!(
+        app::AppState, _inp::InputState, dt::Float32, _w::Float32, _h::Float32,
+    )::Nothing
+    step_toasts!(app.toasts, dt)
+    mcp_server_poll!(app.mcp, app)
+    return nothing
+end
+
+function _run_interactive_gui!(app::AppState, cfg::AppConfig)::Cint
+    atlas = _load_gui_atlas()
+    wm = WindowManager(atlas; backend = cfg.backend, vsync = cfg.vsync)
+    pidx = wm_open_window!(
+        wm, cfg.title, cfg.width, cfg.height;
+        tag = widget_id("app_main"), primary = true, drawlist_cap = cfg.drawlist_cap,
+    )
+    mw = wm.windows[pidx]
+    metrics = AppMetrics()
+    t_prev = time_ns()
+    first_frame = true
+
+    try
+        while !wm.quit_all && mw.open && !mw.input.quit && !mw.input.close_requested
+            wait_ms = first_frame ? Int32(0) :
+                (mw.input.window_focused ? Int32(0) : Int32(16))
+            wm_poll_events!(wm; timeout_ms = wait_ms)
+            _suppress_escape_quit!(mw.input, wm.quit_all)
+            (wm.quit_all || !mw.open || mw.input.quit || mw.input.close_requested) && break
+
+            t_now = time_ns()
+            dt = clamp(Float32((t_now - t_prev) * 1.0e-9), 0.0001f0, 0.1f0)
+            t_prev = t_now
+            metrics.dpi_scale = mw.dpi_scale
+            mw.ui.input = mw.input
+
+            w = Float32(mw.width)
+            h = Float32(mw.height)
+            tr0 = time_ns()
+            _step_app!(app, mw.input, dt, w, h)
+            render_app!(mw.list, app, mw.ui, w, h, metrics)
+            wm_present_window!(wm, pidx, mw.ui.theme.bg)
+            metrics.render_ms = Float32((time_ns() - tr0) * 1.0e-6)
+            metrics.fps = metrics.fps * 0.9f0 + (1.0f0 / dt) * 0.1f0
+            metrics.frame_count += Int64(1)
+            first_frame = false
+        end
+    finally
+        wm_destroy!(wm)
+    end
+    return Cint(0)
 end
 
 function _load_gui_atlas()::SDFFontAtlas
@@ -1389,6 +2666,11 @@ function _parse_cli_args(args::Vector{String})
     scenario = Int32(SCENARIO_DIPOLE)
     screenshot = ""
     light_mode = false
+    export_path = ""
+    mcp_enable = false
+    mcp_port = -1
+    mcp_no_auth = false
+    mcp_stdio = false
 
     for arg in args
         if arg == "--headless"
@@ -1397,6 +2679,18 @@ function _parse_cli_args(args::Vector{String})
             cpu = true
         elseif arg == "--light"
             light_mode = true
+        elseif arg == "--mcp"
+            mcp_enable = true
+        elseif arg == "--mcp-no-auth"
+            mcp_no_auth = true
+        elseif arg == "--mcp-stdio"
+            mcp_stdio = true
+        elseif startswith(arg, "--mcp-port=")
+            v = _parse_cli_int64(arg, 12, Int64(-1))
+            if v >= 0 && v <= 65535
+                mcp_port = Int(v)
+                mcp_enable = true
+            end
         elseif startswith(arg, "--frames=")
             frames = _parse_cli_int64(arg, 10, frames)
         elseif startswith(arg, "--scenario=")
@@ -1404,23 +2698,57 @@ function _parse_cli_args(args::Vector{String})
             scenario = Int32(clamp(v, Int64(1), Int64(4)))
         elseif startswith(arg, "--screenshot=")
             screenshot = _substr_after(arg, 13)
+        elseif startswith(arg, "--export=")
+            export_path = _substr_after(arg, 9)
         end
     end
-    return (; headless, cpu, frames, scenario, screenshot, light_mode)
+    return (;
+        headless, cpu, frames, scenario, screenshot, light_mode, export_path,
+        mcp_enable, mcp_port, mcp_no_auth, mcp_stdio,
+    )
 end
 
 function run_gui(; args::Vector{String} = ARGS)::Cint
     opts = _parse_cli_args(args)
+    if opts.mcp_stdio
+        return run_mcp_stdio(; scenario = opts.scenario, light_mode = opts.light_mode)
+    end
     if !isempty(opts.screenshot)
         ok = render_screenshot(
             opts.screenshot;
             scenario = opts.scenario,
             light_mode = opts.light_mode,
         )
+        if !isempty(opts.export_path)
+            app_exp = AppState(; scenario = opts.scenario, light_mode = opts.light_mode)
+            exp_ok = _export_trajectories_to_path!(
+                app_exp, opts.export_path; infer_format = true,
+            )
+            ok = ok && exp_ok
+        end
         return ok ? Cint(0) : Cint(1)
     end
 
     app = AppState(; scenario = opts.scenario, light_mode = opts.light_mode)
+    if !isempty(opts.export_path)
+        exp_ok = _export_trajectories_to_path!(app, opts.export_path; infer_format = true)
+        if opts.headless
+            exp_ok || return Cint(1)
+            opts.frames == Int64(0) && return Cint(0)
+        end
+    end
+
+    if !opts.headless
+        auto_start, req_auth, saved_port = load_agent_prefs(app.mcp.config_dir)
+        app.agent_auto_start_pref = auto_start
+        app.mcp.require_auth = opts.mcp_no_auth ? false : req_auth
+        _update_mcp_status_strings!(app.mcp)
+        if opts.mcp_enable || auto_start
+            use_port = opts.mcp_port >= 0 ? UInt16(opts.mcp_port) : saved_port
+            mcp_server_start!(app.mcp; port = use_port)
+        end
+    end
+
     backend = opts.cpu ? BACKEND_CPU : BACKEND_GL
     frames = opts.headless && opts.frames == Int64(0) ? Int64(5) : opts.frames
     cfg = AppConfig(;
@@ -1432,5 +2760,16 @@ function run_gui(; args::Vector{String} = ARGS)::Cint
         frames = frames,
         drawlist_cap = 65536,
     )
-    return run_app!(app, render_app!; config = cfg, print_stats = false)
+    return try
+        if opts.headless
+            run_app!(
+                app, render_app!;
+                config = cfg, step_fn = _step_app!, print_stats = false,
+            )
+        else
+            _run_interactive_gui!(app, cfg)
+        end
+    finally
+        mcp_server_stop!(app.mcp)
+    end
 end

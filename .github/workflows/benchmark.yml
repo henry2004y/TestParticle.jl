@@ -8,6 +8,7 @@ on:
       - 'AGENTS.md'
       - 'CONTRIBUTING.md'
       - 'test/**'
+      - 'apps/**'
       - 'docs/**'
       - 'examples/**'
       - 'bindings/**'
@@ -18,6 +19,7 @@ on:
       - '.github/workflows/TagBot.yml'
       - '.github/workflows/publish-python.yml'
       - '.github/workflows/python-wrapper.yml'
+      - '.github/workflows/release-gui.yml'
 
 permissions:
   contents: read

@@ -5,15 +5,18 @@ import TestParticle: AbstractField, Field, ZeroField, PerpField, FieldInterpolat
     FieldInterpolator1D, FieldInterpolator2D, SphericalFieldInterpolator, GPUGridSlab,
     AbstractBoundary, AbstractDetector,
     AbstractCollisionModel, NoCollision, CompositeCollision,
-    BackgroundPlasma, BackgroundNeutral, LangevinCollision, CoulombCollision,
+    AbstractNeutralBackground, BackgroundPlasma, BackgroundNeutral,
+    LangevinCollision, CoulombCollision,
     MCCCollision, NeutralAtmosphere, ChargeStateCollision,
+    SpontaneousTransition, _ScaledRate,
     AbstractCollisionRecorder, NoRecorder, RadialDepositionHistogram, ReactionKind,
     REACTION_IONIZATION, REACTION_EXCITATION, REACTION_CAPTURE, REACTION_STRIPPING,
     radial_bin, is_time_dependent, _to_gpu_grid, ODE_DEFAULT_ISOUTOFDOMAIN,
     _SameB, _trace_first_crossing_unchecked, _subcycle_step,
     _advance_collisional_particle, _thermal_v2_cutoff, _encode_fate,
     _trace_first_crossing_device!, _trace_boris_subcycled_device!,
-    _trace_boris_collisional_device!
+    _trace_boris_collisional_device!,
+    _adapt_recorder_for_backend, _sync_recorder_from_backend!
 
 using BorisPushers
 import BorisPushers: AbstractBoris, adapt_field_to_gpu, adapt_params,
@@ -124,6 +127,10 @@ end
 
 _adapt_coll_field(x::Union{Real, ZeroField, SVector}, ::CPU) = x
 _adapt_coll_field(x::Union{Real, ZeroField, SVector}, ::Backend) = x
+_adapt_coll_field(sr::_ScaledRate, ::CPU) = sr
+function _adapt_coll_field(sr::_ScaledRate, backend::Backend)
+    return _ScaledRate(sr.scale, _adapt_coll_field(sr.field, backend))
+end
 _adapt_coll_field(f, ::CPU) = f
 _adapt_coll_field(f, backend::Backend) = BorisPushers.adapt_field_to_gpu(f, backend)
 
@@ -149,6 +156,9 @@ function _adapt_collision_bg(bg::BackgroundNeutral, backend::Backend)
         bg.kB
     )
 end
+_adapt_collision_bg(bg::AbstractNeutralBackground, ::CPU) = bg
+_adapt_collision_bg(bg::AbstractNeutralBackground, backend::Backend) =
+    Adapt.adapt(backend, bg)
 
 _adapt_collision(c::NoCollision, ::CPU) = c
 _adapt_collision(c::NoCollision, ::Backend) = c
@@ -188,6 +198,12 @@ end
 _adapt_collision(c::CompositeCollision, ::CPU) = c
 function _adapt_collision(c::CompositeCollision, backend::Backend)
     return CompositeCollision(map(m -> _adapt_collision(m, backend), c.models))
+end
+_adapt_collision(c::SpontaneousTransition, ::CPU) = c
+function _adapt_collision(c::SpontaneousTransition, backend::Backend)
+    return SpontaneousTransition(
+        _adapt_coll_field(c.rate, backend), c.new_state, c.kind, c.ν_max
+    )
 end
 _adapt_collision(c::AbstractCollisionModel, ::CPU) = c
 _adapt_collision(c::AbstractCollisionModel, backend::Backend) = Adapt.adapt(backend, c)
@@ -230,21 +246,19 @@ Adapt.adapt_structure(to, rec::_AtomicRadialDepositionRecorder) =
     return nothing
 end
 
-@inline _adapt_recorder_for_backend(r::NoRecorder, ::Backend) = r
-@inline function _adapt_recorder_for_backend(
+@inline function TestParticle._adapt_recorder_for_backend(
         h::RadialDepositionHistogram, backend::Backend
     )
     h_dev = _is_on_backend(h.counts, backend) ? h : Adapt.adapt(backend, h)
     return _supports_ka_atomic(backend) ? _AtomicRadialDepositionRecorder(h_dev) : h_dev
 end
 
-@inline _sync_recorder_from_backend!(::AbstractCollisionRecorder, ::Any) = nothing
-function _sync_recorder_from_backend!(
+function TestParticle._sync_recorder_from_backend!(
         host_h::RadialDepositionHistogram, dev_rec::_AtomicRadialDepositionRecorder
     )
     return _sync_recorder_from_backend!(host_h, dev_rec.hist)
 end
-function _sync_recorder_from_backend!(
+function TestParticle._sync_recorder_from_backend!(
         host_h::RadialDepositionHistogram, dev_h::RadialDepositionHistogram
     )
     host_h === dev_h && return nothing

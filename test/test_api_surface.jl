@@ -8,6 +8,24 @@ import TestParticle as TP
 @testset "Public names are defined" begin
     @test all(name -> isdefined(TP, name), names(TP))
     @test Base.isexported(TP, :OpticalDepthBoris)
+    for sym in (
+            :AbstractNeutralBackground, :ExosphereBackground, :SpeedCrossSection,
+            :SpontaneousTransition, :PhotoionizationTransition, :REACTION_PHOTOIONIZATION,
+            :ExosphereRecorder, :sample_photoions,
+        )
+        @test isdefined(TP, sym)
+        @test !Base.isexported(TP, sym)
+    end
+    for sym in (
+            :AbstractNeutralBackground, :ExosphereBackground, :SpeedCrossSection,
+            :SpontaneousTransition, :PhotoionizationTransition, :ReactionKind,
+            :ExosphereRecorder, :sample_photoions,
+        )
+        binding = Base.Docs.Binding(TP, sym)
+        @test haskey(Base.Docs.meta(TP), binding)
+        doc_txt = join(first(values(Base.Docs.meta(TP)[binding].docs)).text, "\n")
+        @test !isempty(strip(doc_txt))
+    end
 end
 
 end
