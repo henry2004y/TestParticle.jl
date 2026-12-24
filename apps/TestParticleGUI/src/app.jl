@@ -1,4 +1,10 @@
 const PLOT_MODE_NAMES = String["Energy(t)", "|B|(t)", "X-Z Phase", "Field Slice"]
+const THEME_DARK = Int32(1)
+const THEME_LIGHT = Int32(2)
+const THEME_STARSHIP = Int32(3)
+const THEME_HIGH_CONTRAST = Int32(4)
+const THEME_PRESET_NAMES = String["Dark", "Light", "Starship", "High Contrast"]
+const DENSITY_NAMES = String["Compact", "Standard", "Comfortable"]
 const AGENT_BTN_OFF = "Agent: Off"
 const AGENT_BTN_READY = "Agent: Ready"
 const AGENT_BTN_ACTIVE = "Agent: Active"
@@ -194,7 +200,9 @@ mutable struct AppState
     dirty::Bool
     custom_synced_preset::Bool
     custom_user_edited::Bool
-    light_mode::Bool
+    theme_preset::Int32
+    ui_density::Int32
+    ui_scale::Float32
     playing::Bool
     play_frac::Float32
     plot_mode::Int32
@@ -217,6 +225,7 @@ mutable struct AppState
     viewport_legend_str::String
     time_cap_str::String
     fate_str::String
+    fate_badge_str::String
     status_msg::String
     export_format::Int32
     export_scope::Int32
@@ -244,14 +253,84 @@ function _fmt_sci(v::Float64)::String
     return string(mant_r) * "e" * string(exp10)
 end
 
+@inline _is_light_theme(preset::Int32)::Bool = preset == THEME_LIGHT
+
+function _resolve_base_theme(preset::Int32)::Theme
+    preset == THEME_LIGHT && return light_theme()
+    preset == THEME_STARSHIP && return starship_theme()
+    preset == THEME_HIGH_CONTRAST && return high_contrast_theme()
+    return dark_theme()
+end
+
+function _resolve_density(idx::Int32)::UIDensity
+    idx == Int32(2) && return DENSITY_STANDARD
+    idx == Int32(3) && return DENSITY_COMFORTABLE
+    return DENSITY_COMPACT
+end
+
+function _sync_ui_theme_and_density!(ui::UIContext, app::AppState)::Nothing
+    base_th = _resolve_base_theme(app.theme_preset)
+    want_th = app.ui_scale == 1.0f0 ? base_th : scale_theme(base_th, app.ui_scale)
+    if ui.theme != want_th
+        set_theme!(ui, want_th)
+    end
+    want_den = _resolve_density(app.ui_density)
+    if ui.tokens.density != want_den
+        set_density!(ui, want_den)
+    end
+    return nothing
+end
+
+function _fate_badge_label(fate::ExitFate)::String
+    fate == FATE_INNER_BOUNDARY && return "Absorbed (Inner)"
+    fate == FATE_OUTER_BOUNDARY && return "Absorbed (Outer)"
+    fate == FATE_OUTSIDE && return "Outside Domain"
+    fate == FATE_MAX_STEPS && return "Max Steps"
+    fate == FATE_ENERGY_LOW && return "Energy Low"
+    fate == FATE_ENERGY_HIGH && return "Energy High"
+    return "Active"
+end
+
 function _fate_label(fate::ExitFate)::String
-    fate == FATE_INNER_BOUNDARY && return "Fate: Absorbed (Inner)"
-    fate == FATE_OUTER_BOUNDARY && return "Fate: Absorbed (Outer)"
-    fate == FATE_OUTSIDE && return "Fate: Outside Domain"
-    fate == FATE_MAX_STEPS && return "Fate: Max Steps"
-    fate == FATE_ENERGY_LOW && return "Fate: Energy Low"
-    fate == FATE_ENERGY_HIGH && return "Fate: Energy High"
-    return "Fate: Active"
+    return "Fate: " * _fate_badge_label(fate)
+end
+
+function _solver_dt_bounds_err(sc::SolverConfig)::String
+    if sc.use_dt_bounds && sc.dt_min > sc.dt_max
+        return "dt min must be <= dt max."
+    end
+    return ""
+end
+
+function _solver_ek_bounds_err(sc::SolverConfig)::String
+    if sc.stop_ek_min && sc.stop_ek_max && sc.ek_min_ev >= sc.ek_max_ev
+        return "Ek min must be < Ek max."
+    end
+    return ""
+end
+
+function _boundary_validation_err(bc::BoundaryConfig)::String
+    if bc.kind in (
+            Int32(BC_ABSORBING_BOX),
+            Int32(BC_REFLECTING_BOX),
+            Int32(BC_PERIODIC_BOX),
+        )
+        if bc.lo.x >= bc.hi.x || bc.lo.y >= bc.hi.y || bc.lo.z >= bc.hi.z
+            return "Box min must be < max on every axis."
+        end
+    elseif bc.kind == Int32(BC_ABSORBING_SHELL) && bc.r_min >= bc.r_max
+        return "R min must be < R max."
+    end
+    return ""
+end
+
+function _batch_validation_err(app::AppState)::String
+    if app.batch_param == Int32(BATCH_ENERGY) &&
+            app.batch_log &&
+            (app.batch_min <= 0.0 || app.batch_max <= 0.0)
+        return "Log spacing requires Min > 0 and Max > 0."
+    end
+    return ""
 end
 
 function _safe_isdir(dir::String)::Bool
@@ -392,7 +471,8 @@ function _update_diagnostic_strings!(app::AppState)::Nothing
         ("|dE/E0|: " * _fmt_sci(d.rel_energy_err)) :
         "|dE/E0|: N/A"
     app.tgyro_str = "T_gyro: " * _fmt_sci(d.t_gyro) * " s"
-    app.fate_str = _fate_label(d.exit_fate)
+    app.fate_badge_str = _fate_badge_label(d.exit_fate)
+    app.fate_str = "Fate: " * app.fate_badge_str
     app.dt_used_str = if d.was_adaptive
         "dt: " * _fmt_sci(d.dt_min_used) * ".." * _fmt_sci(d.dt_max_used) * " s"
     else
@@ -468,8 +548,9 @@ end
 function update_plot_views!(app::AppState)::Nothing
     d = app.data
     empty!(app.series_views)
-    col1 = app.light_mode ? rgba(2, 132, 199) : rgba(56, 189, 248)
-    col2 = app.light_mode ? rgba(217, 119, 6) : rgba(251, 146, 60)
+    is_light = _is_light_theme(app.theme_preset)
+    col1 = is_light ? rgba(2, 132, 199) : rgba(56, 189, 248)
+    col2 = is_light ? rgba(217, 119, 6) : rgba(251, 146, 60)
     multi = length(app.trajectories) > 1 && app.plot_scope == Int32(1)
 
     if app.plot_mode == Int32(1)
@@ -484,7 +565,7 @@ function update_plot_views!(app::AppState)::Nothing
                 push!(
                     app.series_views,
                     PlotSeriesView(
-                        dk.ts, dk.energy, _particle_color(p_idx, app.light_mode);
+                        dk.ts, dk.energy, _particle_color(p_idx, is_light);
                         label = lbl, stroke_w = sw,
                     ),
                 )
@@ -521,7 +602,7 @@ function update_plot_views!(app::AppState)::Nothing
                 push!(
                     app.series_views,
                     PlotSeriesView(
-                        dk.ts, dk.bmag, _particle_color(p_idx, app.light_mode);
+                        dk.ts, dk.bmag, _particle_color(p_idx, is_light);
                         label = lbl, stroke_w = sw,
                     ),
                 )
@@ -558,13 +639,13 @@ function update_plot_views!(app::AppState)::Nothing
                 push!(
                     app.series_views,
                     PlotSeriesView(
-                        dk.xs, dk.zs, _particle_color(p_idx, app.light_mode);
+                        dk.xs, dk.zs, _particle_color(p_idx, is_light);
                         label = lbl, stroke_w = sw,
                     ),
                 )
             end
             if d.has_gc && app.params.show_gc && !isempty(d.gc_xs)
-                gc_col = app.light_mode ? rgba(225, 29, 72) : rgba(244, 63, 94)
+                gc_col = is_light ? rgba(225, 29, 72) : rgba(244, 63, 94)
                 push!(
                     app.series_views,
                     PlotSeriesView(
@@ -583,7 +664,7 @@ function update_plot_views!(app::AppState)::Nothing
                 ),
             )
             if d.has_gc && app.params.show_gc && !isempty(d.gc_xs)
-                gc_col = app.light_mode ? rgba(225, 29, 72) : rgba(244, 63, 94)
+                gc_col = is_light ? rgba(225, 29, 72) : rgba(244, 63, 94)
                 push!(
                     app.series_views,
                     PlotSeriesView(
@@ -702,7 +783,8 @@ end
 
 function AppState(;
         scenario::Int32 = Int32(SCENARIO_DIPOLE),
-        light_mode::Bool = false,
+        theme_preset::Int32 = THEME_DARK,
+        ui_density::Int32 = Int32(1),
         setup_mode::Int32 = Int32(SETUP_PRESET),
         sidebar_tab::Int32 = Int32(1),
         bc_kind::Int32 = Int32(BC_OPEN),
@@ -789,7 +871,9 @@ function AppState(;
         true,
         false,
         false,
-        light_mode,
+        Int32(clamp(Int(theme_preset), 1, length(THEME_PRESET_NAMES))),
+        Int32(clamp(Int(ui_density), 1, length(DENSITY_NAMES))),
+        1.0f0,
         false,
         1.0f0,
         plot_mode,
@@ -812,6 +896,7 @@ function AppState(;
         "Full Orbit",
         "",
         "Fate: Active",
+        "Active",
         "Ready",
         Int32(1),
         Int32(1),
@@ -840,14 +925,18 @@ function _spin_row!(
         min_v::Float64,
         max_v::Float64;
         step::Float64 = 1.0,
+        units::String = "",
         scientific::Bool = false,
     )::Tuple{Float64, Bool}
-    begin_hstack!(ui; gap = 6.0f0, weight = 0.0f0)
+    m = density_metrics(ui)
+    ctrl_h = max(m.button_h - 2.0f0, 24.0f0)
+    begin_hstack!(ui; gap = m.spacing, align = ALIGN_CENTER, weight = 0.0f0)
     ui_label!(ui, label; size_px = 12.0f0, color = ui.theme.text_muted)
     ui_spacer!(ui; weight = 1.0f0)
     new_v, committed = ui_spinbox!(
         ui, widget_id(id_name), st, val, min_v, max_v;
-        step = step, scientific = scientific, width = 160.0f0, height = 26.0f0,
+        step = step, units = units, scientific = scientific,
+        horizontal = true, width = 166.0f0, height = ctrl_h,
     )
     end_container!(ui)
     return new_v, committed
@@ -925,11 +1014,18 @@ function _render_solver_tab!(ui::UIContext, app::AppState)::Nothing
     th = ui.theme
     sc = app.solver_cfg
     sp = app.spins
+    m = density_metrics(ui)
+    ctrl_h = max(m.button_h, 26.0f0)
 
     ui_label!(ui, "Boris Pusher"; size_px = 12.0f0, color = th.text_muted)
+    pusher_id = widget_id("tp_sol_pusher")
     new_solver = ui_segmented!(
-        ui, widget_id("tp_sol_pusher"), SOLVER_NAMES, app.params.solver;
-        height = 28.0f0,
+        ui, pusher_id, SOLVER_NAMES, app.params.solver;
+        height = ctrl_h,
+    )
+    ui_tooltip!(
+        ui, pusher_id,
+        "Boris (2nd order), MB4 (4th order), MB6 (6th order) symplectic pushers",
     )
     if new_solver != app.params.solver
         app.params.solver = new_solver
@@ -940,10 +1036,12 @@ function _render_solver_tab!(ui::UIContext, app::AppState)::Nothing
     end
 
     ui_label!(ui, "Time Stepping"; size_px = 12.0f0, color = th.text_muted)
+    sm_id = widget_id("tp_sol_stepmode")
     new_sm = ui_segmented!(
-        ui, widget_id("tp_sol_stepmode"), STEP_MODE_NAMES, sc.step_mode;
-        height = 28.0f0,
+        ui, sm_id, STEP_MODE_NAMES, sc.step_mode;
+        height = ctrl_h,
     )
+    ui_tooltip!(ui, sm_id, "Fixed dt or local-gyroperiod adaptive time stepping")
     if new_sm != sc.step_mode
         sc.step_mode = new_sm
         _mark_solver_edited!(app)
@@ -953,7 +1051,7 @@ function _render_solver_tab!(ui::UIContext, app::AppState)::Nothing
         ui_label!(ui, "Fixed dt Source"; size_px = 11.0f0, color = th.text_muted)
         new_fm = ui_segmented!(
             ui, widget_id("tp_sol_fdtmode"), FIXED_DT_MODE_NAMES, sc.fixed_dt_mode;
-            height = 26.0f0,
+            height = max(ctrl_h - 2.0f0, 24.0f0),
         )
         if new_fm != sc.fixed_dt_mode
             sc.fixed_dt_mode = new_fm
@@ -965,6 +1063,10 @@ function _render_solver_tab!(ui::UIContext, app::AppState)::Nothing
                 ui, "tp_sol_spg", "Steps/gyro", sp.sol_spg,
                 Float64(sc.steps_per_gyro), 4.0, 500.0; step = 5.0,
             )
+            ui_tooltip!(
+                ui, widget_id("tp_sol_spg"),
+                "Number of integration steps per local gyroperiod T_gyro",
+            )
             if ok
                 sc.steps_per_gyro = Int32(round(Int, nv))
                 app.custom.steps_per_gyro = sc.steps_per_gyro
@@ -972,8 +1074,9 @@ function _render_solver_tab!(ui::UIContext, app::AppState)::Nothing
             end
         else
             nv, ok = _spin_row!(
-                ui, "tp_sol_mdt", "dt [s]", sp.sol_manual_dt,
-                sc.manual_dt, 1.0e-12, 1.0e4; step = 1.0e-4, scientific = true,
+                ui, "tp_sol_mdt", "dt", sp.sol_manual_dt,
+                sc.manual_dt, 1.0e-12, 1.0e4;
+                step = 1.0e-4, units = "s", scientific = true,
             )
             if ok
                 sc.manual_dt = nv
@@ -984,6 +1087,10 @@ function _render_solver_tab!(ui::UIContext, app::AppState)::Nothing
         nv, ok = _spin_row!(
             ui, "tp_sol_spg_ad", "Steps/gyro", sp.sol_spg,
             Float64(sc.steps_per_gyro), 4.0, 500.0; step = 5.0,
+        )
+        ui_tooltip!(
+            ui, widget_id("tp_sol_spg_ad"),
+            "Number of integration steps per local gyroperiod T_gyro",
         )
         if ok
             sc.steps_per_gyro = Int32(round(Int, nv))
@@ -1003,16 +1110,20 @@ function _render_solver_tab!(ui::UIContext, app::AppState)::Nothing
             _mark_solver_edited!(app)
         end
         if sc.use_dt_bounds
+            begin_field!(ui, "dt Bounds")
             nv1, ok1 = _spin_row!(
-                ui, "tp_sol_dtmin", "dt min [s]", sp.sol_dt_min,
-                sc.dt_min, 1.0e-15, 1.0e3; step = 1.0e-9, scientific = true,
+                ui, "tp_sol_dtmin", "dt min", sp.sol_dt_min,
+                sc.dt_min, 1.0e-15, 1.0e3;
+                step = 1.0e-9, units = "s", scientific = true,
             )
             ok1 && (sc.dt_min = nv1; _mark_solver_edited!(app))
             nv2, ok2 = _spin_row!(
-                ui, "tp_sol_dtmax", "dt max [s]", sp.sol_dt_max,
-                sc.dt_max, 1.0e-12, 1.0e4; step = 0.05, scientific = true,
+                ui, "tp_sol_dtmax", "dt max", sp.sol_dt_max,
+                sc.dt_max, 1.0e-12, 1.0e4;
+                step = 0.05, units = "s", scientific = true,
             )
             ok2 && (sc.dt_max = nv2; _mark_solver_edited!(app))
+            end_field!(ui; error = _solver_dt_bounds_err(sc), message_width = 230.0f0)
         end
     end
 
@@ -1035,14 +1146,6 @@ function _render_solver_tab!(ui::UIContext, app::AppState)::Nothing
         sc.stop_ek_min = new_emin
         _mark_solver_edited!(app)
     end
-    if sc.stop_ek_min
-        nv_el, ok_el = _spin_row!(
-            ui, "tp_sol_ekmin", "Ek min [eV]", sp.sol_ek_min,
-            sc.ek_min_ev, 1.0e-12, 1.0e12; step = 10.0, scientific = true,
-        )
-        ok_el && (sc.ek_min_ev = nv_el; _mark_solver_edited!(app))
-    end
-
     new_emax = ui_checkbox!(
         ui, widget_id("tp_sol_use_emax"), "Stop if Ek > max", sc.stop_ek_max;
         height = 24.0f0,
@@ -1051,12 +1154,25 @@ function _render_solver_tab!(ui::UIContext, app::AppState)::Nothing
         sc.stop_ek_max = new_emax
         _mark_solver_edited!(app)
     end
-    if sc.stop_ek_max
-        nv_eh, ok_eh = _spin_row!(
-            ui, "tp_sol_ekmax", "Ek max [eV]", sp.sol_ek_max,
-            sc.ek_max_ev, 1.0e-12, 1.0e12; step = 1.0e4, scientific = true,
-        )
-        ok_eh && (sc.ek_max_ev = nv_eh; _mark_solver_edited!(app))
+    if sc.stop_ek_min || sc.stop_ek_max
+        begin_field!(ui, "Energy Cutoffs")
+        if sc.stop_ek_min
+            nv_el, ok_el = _spin_row!(
+                ui, "tp_sol_ekmin", "Ek min", sp.sol_ek_min,
+                sc.ek_min_ev, 1.0e-12, 1.0e12;
+                step = 10.0, units = "eV", scientific = true,
+            )
+            ok_el && (sc.ek_min_ev = nv_el; _mark_solver_edited!(app))
+        end
+        if sc.stop_ek_max
+            nv_eh, ok_eh = _spin_row!(
+                ui, "tp_sol_ekmax", "Ek max", sp.sol_ek_max,
+                sc.ek_max_ev, 1.0e-12, 1.0e12;
+                step = 1.0e4, units = "eV", scientific = true,
+            )
+            ok_eh && (sc.ek_max_ev = nv_eh; _mark_solver_edited!(app))
+        end
+        end_field!(ui; error = _solver_ek_bounds_err(sc), message_width = 230.0f0)
     end
 
     ui_label!(
@@ -1112,17 +1228,23 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
     th = ui.theme
     c = app.custom
     sp = app.spins
+    m = density_metrics(ui)
+    sm_h = max(m.button_h - 4.0f0, 22.0f0)
+    is_light = _is_light_theme(app.theme_preset)
 
     ui_label!(ui, "Orbit Model"; size_px = 12.0f0, color = th.text_muted)
     m_idx = c.relativistic ? Int32(2) : Int32(1)
-    new_m = ui_segmented!(ui, widget_id("tp_c_model"), MODEL_NAMES, m_idx; height = 26.0f0)
+    new_m = ui_segmented!(
+        ui, widget_id("tp_c_model"), MODEL_NAMES, m_idx; height = sm_h + 2.0f0,
+    )
     if new_m != m_idx
         c.relativistic = (new_m == Int32(2))
         _mark_custom_edited!(app)
     end
 
     nv_t, ok_t = _spin_row!(
-        ui, "tp_c_tend", "Time [s]", sp.t_end, c.t_end, 1.0e-6, 1.0e4; step = 5.0,
+        ui, "tp_c_tend", "Time", sp.t_end, c.t_end, 1.0e-6, 1.0e4;
+        step = 5.0, units = "s",
     )
     ok_t && (c.t_end = nv_t; _mark_custom_edited!(app))
 
@@ -1133,14 +1255,17 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
     sel = clamp(Int(app.selected_particle), 1, length(app.particles))
     app.selected_particle = Int32(sel)
     p = app.particles[sel]
+    at_max = length(app.particles) >= MAX_PARTICLES
+    at_min = length(app.particles) <= 1
 
     ui_separator!(ui; label = "Particles")
-    begin_hstack!(ui; gap = 4.0f0, weight = 0.0f0)
+    begin_button_group!(ui; gap = 0.0f0, weight = 0.0f0)
     if ui_button!(
-            ui, widget_id("tp_p_add"), "+ Add";
-            min_w = 58.0f0, height = 24.0f0, weight = 1.0f0,
+            ui, widget_id("tp_p_add"), "Add";
+            variant = VARIANT_SECONDARY, icon = ICON_PLUS, disabled = at_max,
+            min_w = 58.0f0, height = sm_h, weight = 1.0f0,
         )
-        if length(app.particles) < MAX_PARTICLES
+        if !at_max
             np = copy_particle(p)
             np.enabled = true
             push!(app.particles, np)
@@ -1152,9 +1277,10 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
     end
     if ui_button!(
             ui, widget_id("tp_p_dup"), "Dup";
-            min_w = 50.0f0, height = 24.0f0, weight = 1.0f0,
+            variant = VARIANT_SECONDARY, icon = ICON_COPY, disabled = at_max,
+            min_w = 56.0f0, height = sm_h, weight = 1.0f0,
         )
-        if length(app.particles) < MAX_PARTICLES
+        if !at_max
             np = copy_particle(p)
             np.z0 += 0.25
             np.enabled = true
@@ -1167,9 +1293,11 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
     end
     if ui_button!(
             ui, widget_id("tp_p_del"), "Del";
-            min_w = 50.0f0, height = 24.0f0, weight = 1.0f0,
+            variant = at_min ? VARIANT_SECONDARY : VARIANT_DESTRUCTIVE,
+            icon = ICON_TRASH, disabled = at_min,
+            min_w = 56.0f0, height = sm_h, weight = 1.0f0,
         )
-        if length(app.particles) > 1
+        if !at_min
             deleteat!(app.particles, sel)
             app.selected_particle = Int32(clamp(sel, 1, length(app.particles)))
             _reset_particle_spinboxes!(sp)
@@ -1177,13 +1305,13 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
             _mark_custom_edited!(app)
         end
     end
-    end_container!(ui)
+    end_button_group!(ui)
 
     n_p = length(app.particles)
     for i in 1:min(n_p, MAX_PARTICLES)
         pi = app.particles[i]
         is_sel = (i == sel)
-        begin_hstack!(ui; gap = 4.0f0, weight = 0.0f0)
+        begin_hstack!(ui; gap = 4.0f0, align = ALIGN_CENTER, weight = 0.0f0)
         new_en = ui_checkbox!(
             ui, PARTICLE_CHK_IDS[i], "", pi.enabled; height = 22.0f0,
         )
@@ -1192,13 +1320,15 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
             _mark_custom_edited!(app)
         end
         lbl = i <= length(app.particle_labels) ? app.particle_labels[i] : "Particle"
-        pcol = _particle_color(i, app.light_mode)
-        btn_bg = is_sel ? with_alpha(pcol, 0x45) : th.surface_alt
-        btn_bd = is_sel ? pcol : th.border
+        pcol = _particle_color(i, is_light)
+        ui_rect!(ui, pcol; radius = 3.0f0, width = 8.0f0, height = 14.0f0)
         if ui_button!(
                 ui, PARTICLE_ROW_IDS[i], lbl;
-                min_w = 120.0f0, height = 22.0f0, weight = 1.0f0,
-                font_size = 11.0f0, bg = btn_bg, border = btn_bd,
+                variant = is_sel ? VARIANT_SUBTLE : VARIANT_GHOST,
+                selected = is_sel,
+                text_color = th.text,
+                min_w = 110.0f0, height = sm_h, weight = 1.0f0,
+                font_size = 11.0f0, text_align = TEXT_START,
             )
             _select_particle!(app, Int32(i))
         end
@@ -1210,7 +1340,7 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
         )
         new_bp = ui_dropdown!(
             ui, widget_id("tp_b_param"), app.batch_param, BATCH_PARAM_NAMES;
-            width = 210.0f0, height = 26.0f0,
+            width = 210.0f0, height = sm_h + 2.0f0,
         )
         if new_bp != app.batch_param
             app.batch_param = new_bp
@@ -1223,6 +1353,8 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
         ok_cnt && (app.batch_count = Int32(round(Int, nv_cnt)))
 
         use_sci = app.batch_param == Int32(BATCH_ENERGY)
+        batch_err = _batch_validation_err(app)
+        begin_field!(ui, "Sweep Range")
         nv_min, ok_min = _spin_row!(
             ui, "tp_b_min", "Min", sp.batch_min,
             app.batch_min, -1.0e9, 1.0e9; step = 5.0, scientific = use_sci,
@@ -1233,46 +1365,57 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
             app.batch_max, -1.0e9, 1.0e9; step = 5.0, scientific = use_sci,
         )
         ok_max && (app.batch_max = nv_max)
-
         if app.batch_param == Int32(BATCH_ENERGY)
             app.batch_log = ui_checkbox!(
                 ui, widget_id("tp_b_log"), "Log spacing", app.batch_log; height = 22.0f0,
             )
+            batch_err = _batch_validation_err(app)
         end
+        end_field!(ui; error = batch_err, message_width = 210.0f0)
 
-        begin_hstack!(ui; gap = 6.0f0, weight = 0.0f0)
+        begin_button_group!(ui; gap = 0.0f0, weight = 0.0f0)
         if ui_button!(
                 ui, widget_id("tp_b_replace"), "Replace";
-                min_w = 80.0f0, height = 24.0f0, weight = 1.0f0,
+                variant = VARIANT_SECONDARY, invalid = !isempty(batch_err),
+                min_w = 80.0f0, height = sm_h, weight = 1.0f0,
             )
-            gen = generate_particle_batch(
-                p, app.batch_param, Int(app.batch_count),
-                app.batch_min, app.batch_max;
-                log_scale = app.batch_log,
-            )
-            app.particles = gen
-            app.selected_particle = Int32(1)
-            _reset_particle_spinboxes!(sp)
-            _rebuild_particle_ui_cache!(app)
-            _mark_custom_edited!(app)
-        end
-        if ui_button!(
-                ui, widget_id("tp_b_append"), "Append";
-                min_w = 80.0f0, height = 24.0f0, weight = 1.0f0,
-            )
-            avail = MAX_PARTICLES - length(app.particles)
-            if avail >= 2
+            if isempty(batch_err)
                 gen = generate_particle_batch(
-                    p, app.batch_param, min(Int(app.batch_count), avail),
+                    p, app.batch_param, Int(app.batch_count),
                     app.batch_min, app.batch_max;
                     log_scale = app.batch_log,
                 )
-                append!(app.particles, gen)
+                app.particles = gen
+                app.selected_particle = Int32(1)
+                _reset_particle_spinboxes!(sp)
                 _rebuild_particle_ui_cache!(app)
                 _mark_custom_edited!(app)
+            else
+                focus_first_invalid!(ui)
             end
         end
-        end_container!(ui)
+        if ui_button!(
+                ui, widget_id("tp_b_append"), "Append";
+                variant = VARIANT_SECONDARY, invalid = !isempty(batch_err),
+                min_w = 80.0f0, height = sm_h, weight = 1.0f0,
+            )
+            if isempty(batch_err)
+                avail = MAX_PARTICLES - length(app.particles)
+                if avail >= 2
+                    gen = generate_particle_batch(
+                        p, app.batch_param, min(Int(app.batch_count), avail),
+                        app.batch_min, app.batch_max;
+                        log_scale = app.batch_log,
+                    )
+                    append!(app.particles, gen)
+                    _rebuild_particle_ui_cache!(app)
+                    _mark_custom_edited!(app)
+                end
+            else
+                focus_first_invalid!(ui)
+            end
+        end
+        end_button_group!(ui)
         end_section!(ui)
     end
 
@@ -1282,7 +1425,7 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
     ui_label!(ui, "Species"; size_px = 12.0f0, color = th.text_muted)
     new_sp = ui_dropdown!(
         ui, widget_id("tp_c_species"), p.species_idx, CUSTOM_SPECIES_NAMES;
-        width = 230.0f0, height = 28.0f0,
+        width = 230.0f0, height = m.button_h,
     )
     if new_sp != p.species_idx
         p.species_idx = new_sp
@@ -1293,32 +1436,32 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
 
     if p.species_idx == Int32(4)
         nv, ok = _spin_row!(
-            ui, "tp_c_q", "q [C]", sp.q_c, p.q_c, -1.0e-15, 1.0e-15;
-            step = 1.602e-19, scientific = true,
+            ui, "tp_c_q", "q", sp.q_c, p.q_c, -1.0e-15, 1.0e-15;
+            step = 1.602e-19, units = "C", scientific = true,
         )
         ok && (p.q_c = nv; c.q_c = nv; _mark_custom_edited!(app))
         nv, ok = _spin_row!(
-            ui, "tp_c_m", "m [kg]", sp.m_kg, p.m_kg, 1.0e-33, 1.0e-22;
-            step = 1.0e-28, scientific = true,
+            ui, "tp_c_m", "m", sp.m_kg, p.m_kg, 1.0e-33, 1.0e-22;
+            step = 1.0e-28, units = "kg", scientific = true,
         )
         ok && (p.m_kg = nv; c.m_kg = nv; _mark_custom_edited!(app))
     end
 
     nv, ok = _spin_row!(
-        ui, "tp_c_x0", "x0 [m]", sp.x0, p.x0, -1.0e9, 1.0e9; step = 0.5,
+        ui, "tp_c_x0", "x0", sp.x0, p.x0, -1.0e9, 1.0e9; step = 0.5, units = "m",
     )
     ok && (p.x0 = nv; c.x0 = nv; _mark_custom_edited!(app))
     nv, ok = _spin_row!(
-        ui, "tp_c_y0", "y0 [m]", sp.y0, p.y0, -1.0e9, 1.0e9; step = 0.5,
+        ui, "tp_c_y0", "y0", sp.y0, p.y0, -1.0e9, 1.0e9; step = 0.5, units = "m",
     )
     ok && (p.y0 = nv; c.y0 = nv; _mark_custom_edited!(app))
     nv, ok = _spin_row!(
-        ui, "tp_c_z0", "z0 [m]", sp.z0, p.z0, -1.0e9, 1.0e9; step = 0.5,
+        ui, "tp_c_z0", "z0", sp.z0, p.z0, -1.0e9, 1.0e9; step = 0.5, units = "m",
     )
     ok && (p.z0 = nv; c.z0 = nv; _mark_custom_edited!(app))
 
     new_ic = ui_segmented!(
-        ui, widget_id("tp_c_icmode"), IC_MODE_NAMES, p.ic_mode; height = 26.0f0,
+        ui, widget_id("tp_c_icmode"), IC_MODE_NAMES, p.ic_mode; height = sm_h + 2.0f0,
     )
     if new_ic != p.ic_mode
         p.ic_mode = new_ic
@@ -1328,47 +1471,55 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
 
     if p.ic_mode == Int32(IC_CARTESIAN)
         nv, ok = _spin_row!(
-            ui, "tp_c_vx0", "vx0 [m/s]", sp.vx0, p.vx0, -3.0e8, 3.0e8;
-            step = 0.5, scientific = true,
+            ui, "tp_c_vx0", "vx0", sp.vx0, p.vx0, -3.0e8, 3.0e8;
+            step = 0.5, units = "m/s", scientific = true,
         )
         ok && (p.vx0 = nv; c.vx0 = nv; _mark_custom_edited!(app))
         nv, ok = _spin_row!(
-            ui, "tp_c_vy0", "vy0 [m/s]", sp.vy0, p.vy0, -3.0e8, 3.0e8;
-            step = 0.5, scientific = true,
+            ui, "tp_c_vy0", "vy0", sp.vy0, p.vy0, -3.0e8, 3.0e8;
+            step = 0.5, units = "m/s", scientific = true,
         )
         ok && (p.vy0 = nv; c.vy0 = nv; _mark_custom_edited!(app))
         nv, ok = _spin_row!(
-            ui, "tp_c_vz0", "vz0 [m/s]", sp.vz0, p.vz0, -3.0e8, 3.0e8;
-            step = 0.5, scientific = true,
+            ui, "tp_c_vz0", "vz0", sp.vz0, p.vz0, -3.0e8, 3.0e8;
+            step = 0.5, units = "m/s", scientific = true,
         )
         ok && (p.vz0 = nv; c.vz0 = nv; _mark_custom_edited!(app))
     else
         nv, ok = _spin_row!(
-            ui, "tp_c_ek", "Ek [eV]", sp.ek_ev, p.ek_ev, 1.0e-9, 1.0e9;
-            step = 100.0, scientific = true,
+            ui, "tp_c_ek", "Ek", sp.ek_ev, p.ek_ev, 1.0e-9, 1.0e9;
+            step = 100.0, units = "eV", scientific = true,
         )
         ok && (p.ek_ev = nv; c.ek_ev = nv; _mark_custom_edited!(app))
         nv, ok = _spin_row!(
-            ui, "tp_c_pitch", "Pitch [deg]", sp.pitch_deg, p.pitch_deg, 0.0, 180.0;
-            step = 5.0,
+            ui, "tp_c_pitch", "Pitch", sp.pitch_deg, p.pitch_deg, 0.0, 180.0;
+            step = 5.0, units = "deg",
         )
         ok && (p.pitch_deg = nv; c.pitch_deg = nv; _mark_custom_edited!(app))
         nv, ok = _spin_row!(
-            ui, "tp_c_azim", "Phase [deg]", sp.azim_deg, p.azim_deg, 0.0, 360.0;
-            step = 15.0,
+            ui, "tp_c_azim", "Phase", sp.azim_deg, p.azim_deg, 0.0, 360.0;
+            step = 15.0, units = "deg",
         )
         ok && (p.azim_deg = nv; c.azim_deg = nv; _mark_custom_edited!(app))
     end
 
+    bc_err = _boundary_validation_err(app.bc)
     begin_hstack!(ui; gap = 6.0f0, weight = 0.0f0)
     app.auto_run = ui_toggle!(
         ui, widget_id("tp_c_autorun"), "Auto", app.auto_run; height = 26.0f0,
     )
     run_clicked = ui_button!(
         ui, widget_id("tp_c_run"), "Run";
-        min_w = 100.0f0, height = 28.0f0, weight = 1.0f0,
+        variant = VARIANT_PRIMARY, icon = ICON_PLAY, invalid = !isempty(bc_err),
+        min_w = 100.0f0, height = m.button_h, weight = 1.0f0,
     )
-    run_clicked && (app.dirty = true)
+    if run_clicked
+        if isempty(bc_err)
+            app.dirty = true
+        else
+            focus_first_invalid!(ui)
+        end
+    end
     end_container!(ui)
     return nothing
 end
@@ -1393,6 +1544,7 @@ function _render_boundary_controls!(ui::UIContext, app::AppState)::Nothing
             Int32(BC_REFLECTING_BOX),
             Int32(BC_PERIODIC_BOX),
         )
+        begin_field!(ui, "Box Limits")
         lx, ok1 = _spin_row!(
             ui, "tp_bx_lo", "x min", sp.bx_lo, bc.lo.x, -1.0e9, 1.0e9; step = 0.5,
         )
@@ -1416,12 +1568,14 @@ function _render_boundary_controls!(ui::UIContext, app::AppState)::Nothing
             bc.hi = Vec3(hx, hy, hz)
             app.dirty = true
         end
+        end_field!(ui; error = _boundary_validation_err(bc), message_width = 230.0f0)
     elseif bc.kind == Int32(BC_ABSORBING_SPHERE)
         rm, ok = _spin_row!(
             ui, "tp_b_rmax", "R max", sp.r_max, bc.r_max, 1.0e-6, 1.0e9; step = 0.5,
         )
         ok && (bc.r_max = rm; app.dirty = true)
     elseif bc.kind == Int32(BC_ABSORBING_SHELL)
+        begin_field!(ui, "Shell Radii")
         r1, ok1 = _spin_row!(
             ui, "tp_b_rmin", "R min", sp.r_min, bc.r_min, 0.0, 1.0e9; step = 0.25,
         )
@@ -1433,6 +1587,7 @@ function _render_boundary_controls!(ui::UIContext, app::AppState)::Nothing
             bc.r_max = r2
             app.dirty = true
         end
+        end_field!(ui; error = _boundary_validation_err(bc), message_width = 230.0f0)
     end
 
     if bc.kind != Int32(BC_OPEN)
@@ -1736,50 +1891,55 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
         end
         end_container!(ui)
 
-        ui_label!(
-            ui, "Assign Bx/By/Bz & optional Ex/Ey/Ez (x, y, z, t)";
-            size_px = 11.0f0, color = th.text_muted,
-        )
+        begin_field!(ui, "Field Equations")
         ui_code_editor!(
             ui, widget_id("tp_code_ed"), app.code_buf;
             syntax = SYNTAX_JULIA, show_line_numbers = true, font_size = 12.0f0,
             width = 240.0f0, height = 220.0f0,
         )
+        end_field!(
+            ui;
+            hint = "Assign Bx/By/Bz & optional Ex/Ey/Ez (x, y, z, t)",
+            error = app.field_bundle.error_msg,
+            message_width = 230.0f0,
+        )
         if ui_button!(
                 ui, widget_id("tp_compile_run"), "Compile & Run";
-                min_w = 140.0f0, height = 28.0f0,
+                variant = VARIANT_PRIMARY, icon = ICON_PLAY,
+                invalid = !isempty(app.field_bundle.error_msg),
+                min_w = 148.0f0, height = 28.0f0,
             )
             _apply_analytical_code!(app)
+            !isempty(app.field_bundle.error_msg) && focus_first_invalid!(ui)
         end
         if isempty(app.field_bundle.error_msg)
             ui_label!(
                 ui, app.field_bundle.summary;
                 size_px = 12.0f0, mono = true, color = th.success,
             )
-        else
-            ui_label!(
-                ui, app.field_bundle.error_msg;
-                size_px = 11.0f0, mono = true, color = th.danger,
-            )
         end
     else
-        ui_label!(
-            ui, "Load .vtk, .vti, .vtr, or .field";
-            size_px = 12.0f0, color = th.text_muted,
-        )
         ui_text_wrapped!(
             ui, FORMAT_SUMMARY_STR;
             size_px = 11.0f0, color = th.text_muted, width = 230.0f0,
         )
+        begin_field!(ui, "Field File")
         ui_text_input!(
             ui, widget_id("tp_fpath"), app.file_path_buf;
             placeholder = "Path to .vtk, .vti, .vtr, or .field...",
             width = 230.0f0, height = 28.0f0,
         )
-        begin_hstack!(ui; gap = 6.0f0, weight = 0.0f0)
+        end_field!(
+            ui;
+            hint = "Supports .vtk, .vti, .vtr, or .field",
+            error = app.field_bundle.error_msg,
+            message_width = 230.0f0,
+        )
+        begin_button_group!(ui; gap = 0.0f0, weight = 0.0f0)
         if ui_button!(
                 ui, widget_id("tp_browse"), "Browse...";
-                min_w = 90.0f0, height = 26.0f0, weight = 1.0f0,
+                variant = VARIANT_SECONDARY, icon = ICON_FOLDER,
+                min_w = 96.0f0, height = 26.0f0, weight = 1.0f0,
             )
             app.file_dialog_purpose = Int32(1)
             open_file_dialog!(
@@ -1791,15 +1951,18 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
         end
         if ui_button!(
                 ui, widget_id("tp_load_run"), "Load & Run";
-                min_w = 100.0f0, height = 26.0f0, weight = 1.0f0,
+                variant = VARIANT_PRIMARY, icon = ICON_PLAY,
+                min_w = 104.0f0, height = 26.0f0, weight = 1.0f0,
             )
             _apply_loaded_file!(app, text_buffer_string(app.file_path_buf))
+            !isempty(app.field_bundle.error_msg) && focus_first_invalid!(ui)
         end
-        end_container!(ui)
+        end_button_group!(ui)
 
         if ui_button!(
                 ui, widget_id("tp_save_sample"), "Save Sample .vtk";
-                min_w = 140.0f0, height = 26.0f0,
+                variant = VARIANT_SECONDARY, icon = ICON_SAVE,
+                min_w = 152.0f0, height = 26.0f0,
             )
             app.file_dialog_purpose = Int32(2)
             open_file_dialog!(
@@ -1825,15 +1988,21 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
         end
 
         if app.field_bundle.has_grid_bounds
+            ub_id = widget_id("tp_use_bounds")
             if ui_button!(
-                    ui, widget_id("tp_use_bounds"), "Use Grid Bounds";
-                    min_w = 140.0f0, height = 26.0f0,
+                    ui, ub_id, "Use Grid Bounds";
+                    variant = VARIANT_SECONDARY, icon = ICON_GRID,
+                    min_w = 148.0f0, height = 26.0f0,
                 )
                 app.bc.kind = Int32(BC_ABSORBING_BOX)
                 app.bc.lo = app.field_bundle.grid_lo
                 app.bc.hi = app.field_bundle.grid_hi
                 app.dirty = true
             end
+            ui_tooltip!(
+                ui, ub_id,
+                "Set an Absorbing Box boundary matching the loaded grid extent",
+            )
         end
 
         if isempty(app.field_bundle.error_msg)
@@ -1841,18 +2010,19 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
                 ui, app.field_bundle.summary;
                 size_px = 12.0f0, mono = true, color = th.success,
             )
-        else
-            ui_label!(
-                ui, app.field_bundle.error_msg;
-                size_px = 11.0f0, mono = true, color = th.danger,
-            )
         end
 
         if app.field_bundle.has_grid_bounds && !isempty(app.grid_info_lines)
-            ui_separator!(ui; label = "Loaded Grid Info")
+            begin_card!(
+                ui;
+                variant = VARIANT_OUTLINE, elevation = ELEV_NONE,
+                padding = Edges(8.0f0), gap = 3.0f0,
+            )
+            ui_label!(ui, "Loaded Grid Info"; size_px = 11.0f0, bold = true)
             for line in app.grid_info_lines
                 ui_label!(ui, line; size_px = 11.0f0, mono = true, color = th.text_muted)
             end
+            end_card!(ui)
         end
 
         if begin_section!(
@@ -1873,11 +2043,19 @@ function _render_display_tab!(
         ui::UIContext, app::AppState, metrics::AppMetrics,
     )::Nothing
     th = ui.theme
+    m = density_metrics(ui)
+    ctrl_h = max(m.button_h, 26.0f0)
+
     app.params.show_full = ui_toggle!(
         ui, widget_id("tp_tog_full"), "Full Orbit", app.params.show_full; height = 24.0f0,
     )
+    gc_id = widget_id("tp_tog_gc")
     new_gc = ui_toggle!(
-        ui, widget_id("tp_tog_gc"), "Guiding Center", app.params.show_gc; height = 24.0f0,
+        ui, gc_id, "Guiding Center", app.params.show_gc; height = 24.0f0,
+    )
+    ui_tooltip!(
+        ui, gc_id,
+        "Overlay guiding-center drift trajectory alongside full gyro-orbit",
     )
     if new_gc != app.params.show_gc
         app.params.show_gc = new_gc
@@ -1896,10 +2074,13 @@ function _render_display_tab!(
         )
     end
 
-    begin_hstack!(ui; gap = 6.0f0)
+    begin_button_group!(ui; gap = 0.0f0, weight = 0.0f0)
     play_lbl = app.playing ? "Pause" : "Play"
+    play_icon = app.playing ? ICON_PAUSE : ICON_PLAY
     play_clicked = ui_button!(
-        ui, widget_id("tp_play"), play_lbl; min_w = 72.0f0, height = 28.0f0, weight = 1.0f0,
+        ui, widget_id("tp_play"), play_lbl;
+        variant = VARIANT_PRIMARY, icon = play_icon,
+        min_w = 78.0f0, height = ctrl_h, weight = 1.0f0,
     )
     if play_clicked
         app.playing = !app.playing
@@ -1909,13 +2090,14 @@ function _render_display_tab!(
     end
     full_clicked = ui_button!(
         ui, widget_id("tp_full_btn"), "Full";
-        min_w = 60.0f0, height = 28.0f0, weight = 1.0f0,
+        variant = VARIANT_SECONDARY, icon = ICON_RESET,
+        min_w = 68.0f0, height = ctrl_h, weight = 1.0f0,
     )
     if full_clicked
         app.playing = false
         app.play_frac = 1.0f0
     end
-    end_container!(ui)
+    end_button_group!(ui)
 
     new_frac = ui_slider!(
         ui, widget_id("tp_prog"), "Progress", app.play_frac, 0.02f0, 1.0f0;
@@ -1923,6 +2105,28 @@ function _render_display_tab!(
     )
     if abs(new_frac - app.play_frac) > 1.0f-4
         app.play_frac = new_frac
+    end
+
+    ui_separator!(ui; label = "Appearance")
+    ui_label!(ui, "Theme"; size_px = 11.0f0, color = th.text_muted)
+    new_tp = ui_dropdown!(
+        ui, widget_id("tp_theme_preset"), app.theme_preset, THEME_PRESET_NAMES;
+        width = 230.0f0, height = ctrl_h,
+    )
+    if new_tp != app.theme_preset
+        app.theme_preset = new_tp
+        _sync_ui_theme_and_density!(ui, app)
+        update_plot_views!(app)
+        th = ui.theme
+    end
+    ui_label!(ui, "UI Density"; size_px = 11.0f0, color = th.text_muted)
+    new_den = ui_dropdown!(
+        ui, widget_id("tp_ui_density"), app.ui_density, DENSITY_NAMES;
+        width = 230.0f0, height = ctrl_h,
+    )
+    if new_den != app.ui_density
+        app.ui_density = new_den
+        _sync_ui_theme_and_density!(ui, app)
     end
 
     ui_separator!(ui; label = "Export Trajectory")
@@ -1944,7 +2148,8 @@ function _render_display_tab!(
     )
     if ui_button!(
             ui, widget_id("tp_exp_btn"), "Export Trajectory...";
-            min_w = 150.0f0, height = 28.0f0,
+            variant = VARIANT_SECONDARY, icon = ICON_EXPORT,
+            min_w = 158.0f0, height = ctrl_h,
         )
         app.file_dialog_purpose = Int32(3)
         is_legacy = app.export_format == Int32(2)
@@ -1965,17 +2170,38 @@ function _render_display_tab!(
         )
     end
 
-    ui_separator!(ui; label = "Diagnostics")
+    begin_card!(
+        ui;
+        variant = VARIANT_OUTLINE, elevation = ELEV_NONE,
+        padding = Edges(8.0f0), gap = 4.0f0,
+    )
+    begin_hstack!(ui; gap = 6.0f0, align = ALIGN_CENTER, weight = 0.0f0)
+    ui_label!(ui, "Diagnostics"; size_px = 12.0f0, bold = true)
+    ui_spacer!(ui; weight = 1.0f0)
+    fate = app.data.exit_fate
+    fate_col = if fate == FATE_ACTIVE
+        th.success
+    elseif fate == FATE_ENERGY_LOW || fate == FATE_ENERGY_HIGH
+        th.danger
+    else
+        th.warning
+    end
+    ui_badge!(
+        ui, app.fate_badge_str;
+        variant = VARIANT_SUBTLE, size = SIZE_XS, color = with_alpha(fate_col, 0x38),
+        text_color = fate_col,
+    )
+    end_container!(ui)
     ui_metric!(ui, "Solve (ms)", Float32(app.data.solve_ms); size_px = 13.0f0)
     ui_metric!(
         ui, "Samples", Float32(length(app.data.ts)); is_int = true, size_px = 13.0f0,
     )
     ui_metric!(ui, "FPS", metrics.fps; size_px = 13.0f0)
+    ui_metric!(ui, "RAM (MiB)", metrics.rss_mib; size_px = 13.0f0)
     ui_label!(ui, app.err_str; size_px = 12.0f0, mono = true, color = th.text_muted)
     ui_label!(ui, app.tgyro_str; size_px = 12.0f0, mono = true, color = th.text_muted)
     ui_label!(ui, app.dt_used_str; size_px = 12.0f0, mono = true, color = th.text_muted)
     ui_label!(ui, app.steps_str; size_px = 12.0f0, mono = true, color = th.text_muted)
-    ui_label!(ui, app.fate_str; size_px = 12.0f0, mono = true, color = th.text_muted)
     if !isempty(app.ensemble_str)
         ui_label!(
             ui, app.ensemble_str; size_px = 11.0f0, mono = true, color = th.text_muted,
@@ -1991,6 +2217,7 @@ function _render_display_tab!(
             ui, app.data.error_msg; size_px = 12.0f0, mono = true, color = th.danger,
         )
     end
+    end_card!(ui)
     return nothing
 end
 
@@ -2017,8 +2244,9 @@ function render_app!(
         end
     end
 
-    ui.theme = app.light_mode ? light_theme() : dark_theme()
+    _sync_ui_theme_and_density!(ui, app)
     th = ui.theme
+    m = density_metrics(ui)
 
     viewport_id = widget_id("tp_viewport3d")
     plot_id = widget_id("tp_diag_plot")
@@ -2081,16 +2309,26 @@ function render_app!(
         app.playing = false
         app.dirty = true
     end
-    new_light = ui_toggle!(
-        ui, widget_id("tp_theme"), "Light", app.light_mode; height = 28.0f0,
-    )
-    if new_light != app.light_mode
-        app.light_mode = new_light
+    is_light = _is_light_theme(app.theme_preset)
+    theme_btn_id = widget_id("tp_theme")
+    if ui_icon_button!(
+            ui, theme_btn_id, is_light ? ICON_MOON : ICON_SUN;
+            variant = VARIANT_SECONDARY, control_size = SIZE_SM, height = 30.0f0,
+        )
+        app.theme_preset = is_light ? THEME_DARK : THEME_LIGHT
+        _sync_ui_theme_and_density!(ui, app)
         update_plot_views!(app)
+        th = ui.theme
     end
-    reset_btn = ui_button!(
-        ui, widget_id("tp_reset_cam"), "Reset View"; min_w = 94.0f0, height = 30.0f0,
+    ui_tooltip!(
+        ui, theme_btn_id, "Toggle Light / Dark theme (more presets in Display)",
     )
+    reset_cam_id = widget_id("tp_reset_cam")
+    reset_btn = ui_button!(
+        ui, reset_cam_id, "Reset View";
+        variant = VARIANT_SECONDARY, icon = ICON_RESET, min_w = 104.0f0, height = 30.0f0,
+    )
+    ui_tooltip!(ui, reset_cam_id, "Reset 3D camera orbit angle and zoom")
     if reset_btn
         cam_scen = app.setup_mode == Int32(SETUP_CUSTOM) ? Int32(0) : app.params.scenario
         reset_camera!(app.cam, cam_scen)
@@ -2102,15 +2340,19 @@ function render_app!(
     else
         AGENT_BTN_READY
     end
+    agent_btn_id = widget_id("tp_agent_btn")
     if ui_button!(
-            ui, widget_id("tp_agent_btn"), agent_lbl;
-            min_w = 112.0f0, height = 30.0f0,
-            bg = app.mcp.active ? th.success : th.surface_alt,
-            bg_hover = app.mcp.active ? th.success : th.border,
-            bg_active = app.mcp.active ? th.success : th.accent,
+            ui, agent_btn_id, agent_lbl;
+            variant = app.mcp.active ? VARIANT_PRIMARY : VARIANT_SECONDARY,
+            selected = app.mcp.active,
+            icon = ICON_TERMINAL,
+            min_w = 118.0f0, height = 30.0f0,
         )
         app.agent_modal_open = !app.agent_modal_open
     end
+    ui_tooltip!(
+        ui, agent_btn_id, "Configure local MCP server for AI agent integration",
+    )
     end_container!(ui)
 
     # Main 2-pane split: sidebar (left) | 3D viewport + plot (right)
@@ -2120,12 +2362,12 @@ function render_app!(
     )
 
     begin_panel!(
-        ui, "Controls"; padding = Edges(10.0f0), gap = 6.0f0, weight = 1.0f0,
+        ui, "Controls"; padding = Edges(10.0f0), gap = m.spacing, weight = 1.0f0,
     )
     app.sidebar_tab = ui_tab_bar!(
         ui, widget_id("tp_sidebar_tab"), app.sidebar_tab, SIDEBAR_TABS; height = 30.0f0,
     )
-    begin_scroll!(ui, widget_id("tp_side_scroll"); gap = 6.0f0, weight = 1.0f0)
+    begin_scroll!(ui, widget_id("tp_side_scroll"); gap = m.spacing, weight = 1.0f0)
     if app.sidebar_tab == Int32(1)
         new_mode = ui_segmented!(
             ui, widget_id("tp_setup_mode"), SETUP_MODE_NAMES, app.setup_mode;
@@ -2328,7 +2570,7 @@ function render_app!(
         draw_viewport3d_ensemble!(
             list, ui, vr, app.cam, app.trajectories, app.traj_particle_indices,
             app.selected_particle, app.unified_bmin, app.unified_bmax,
-            app.params, app.play_frac, app.light_mode;
+            app.params, app.play_frac, _is_light_theme(app.theme_preset);
             hud_label = hud_lbl,
             is_custom = app.setup_mode == Int32(SETUP_CUSTOM),
             color_by_b = app.color_mode == Int32(2),
@@ -2353,6 +2595,16 @@ function _render_agent_modal!(ui::UIContext, app::AppState)::Nothing
             "simulations, inspect diagnostics, and export results in real time.";
         size_px = 12.0f0, color = th.text_muted, width = 470.0f0,
     )
+
+    begin_hstack!(ui; gap = 8.0f0, align = ALIGN_CENTER, weight = 0.0f0)
+    ui_led!(
+        ui,
+        srv.active ? "MCP BRIDGE ACTIVE" : "MCP BRIDGE OFF",
+        srv.active ? STATUS_OK : STATUS_OFF;
+        size = 12.0f0, mono = true,
+    )
+    ui_spacer!(ui; weight = 1.0f0)
+    end_container!(ui)
 
     new_active = ui_toggle!(
         ui, widget_id("tp_mcp_enable"), "Enable Local Agent Bridge (MCP)", srv.active;
@@ -2435,8 +2687,8 @@ function _render_agent_modal!(ui::UIContext, app::AppState)::Nothing
     end
     if ui_button!(
             ui, widget_id("tp_mcp_regen"), "Regenerate Token";
-            min_w = 135.0f0, height = 26.0f0,
-            bg = th.surface_alt, bg_hover = th.border, bg_active = th.accent,
+            variant = VARIANT_SECONDARY, icon = ICON_REFRESH,
+            min_w = 148.0f0, height = 26.0f0,
         )
         new_tok = mcp_regenerate_token!(srv)
         if isempty(new_tok)
@@ -2456,10 +2708,11 @@ function _render_agent_modal!(ui::UIContext, app::AppState)::Nothing
     )
 
     ui_separator!(ui; label = "Quick Setup (One-Click Copy)")
-    begin_hstack!(ui; gap = 8.0f0, weight = 0.0f0)
+    begin_button_group!(ui; gap = 0.0f0, weight = 0.0f0)
     if ui_button!(
             ui, widget_id("tp_mcp_copy_cli"), "Copy Gemini CLI Cmd";
-            min_w = 148.0f0, height = 30.0f0, weight = 1.0f0,
+            variant = VARIANT_SECONDARY, icon = ICON_COPY,
+            min_w = 152.0f0, height = 30.0f0, weight = 1.0f0,
         )
         input_set_clipboard!(ui.input, mcp_gemini_cli_command(srv))
         push_toast!(
@@ -2469,7 +2722,8 @@ function _render_agent_modal!(ui::UIContext, app::AppState)::Nothing
     end
     if ui_button!(
             ui, widget_id("tp_mcp_copy_json"), "Copy Antigravity JSON";
-            min_w = 152.0f0, height = 30.0f0, weight = 1.0f0,
+            variant = VARIANT_SECONDARY, icon = ICON_COPY,
+            min_w = 156.0f0, height = 30.0f0, weight = 1.0f0,
         )
         input_set_clipboard!(ui.input, mcp_json_snippet(srv))
         push_toast!(
@@ -2479,13 +2733,13 @@ function _render_agent_modal!(ui::UIContext, app::AppState)::Nothing
     end
     if ui_button!(
             ui, widget_id("tp_mcp_copy_url"), "Copy URL";
-            min_w = 88.0f0, height = 30.0f0,
-            bg = th.surface_alt, bg_hover = th.border, bg_active = th.accent,
+            variant = VARIANT_SECONDARY, icon = ICON_COPY,
+            min_w = 96.0f0, height = 30.0f0,
         )
         input_set_clipboard!(ui.input, mcp_endpoint_url(srv))
         push_toast!(app.toasts, "Copied MCP URL to clipboard"; severity = TOAST_SUCCESS)
     end
-    end_container!(ui)
+    end_button_group!(ui)
 
     ui_text_wrapped!(
         ui,
@@ -2499,8 +2753,8 @@ function _render_agent_modal!(ui::UIContext, app::AppState)::Nothing
     if !isempty(app.agent_undo_stack)
         if ui_button!(
                 ui, widget_id("tp_mcp_undo"), "Undo Last Agent Edit";
-                min_w = 160.0f0, height = 30.0f0,
-                bg = th.surface_alt, bg_hover = th.border, bg_active = th.accent,
+                variant = VARIANT_SECONDARY, icon = ICON_UNDO,
+                min_w = 166.0f0, height = 30.0f0,
             )
             undo_agent_edit!(app)
         end
@@ -2508,8 +2762,8 @@ function _render_agent_modal!(ui::UIContext, app::AppState)::Nothing
     ui_spacer!(ui; weight = 1.0f0)
     closed = ui_button!(
         ui, widget_id("tp_mcp_close"), "Close";
-        min_w = 88.0f0, height = 30.0f0,
-        bg = th.surface_alt, bg_hover = th.border, bg_active = th.accent,
+        variant = VARIANT_SECONDARY, icon = ICON_CLOSE,
+        min_w = 92.0f0, height = 30.0f0,
     )
     end_container!(ui)
     end_modal!(ui)
@@ -2532,6 +2786,45 @@ function _step_app!(
     return nothing
 end
 
+function _apply_zoom_shortcut!(app::AppState, inp::InputState)::Bool
+    (inp.key_mod & MOD_CTRL) == UInt16(0) && return false
+    k = inp.last_key
+    new_s = app.ui_scale
+    if k == KEY_PLUS || k == Int32(43)
+        new_s = clamp(app.ui_scale + 0.1f0, 0.75f0, 2.0f0)
+    elseif k == KEY_MINUS
+        new_s = clamp(app.ui_scale - 0.1f0, 0.75f0, 2.0f0)
+    elseif k == KEY_0
+        new_s = 1.0f0
+    else
+        return false
+    end
+    inp.last_key = Int32(0)
+    if new_s != app.ui_scale
+        app.ui_scale = new_s
+        return true
+    end
+    return false
+end
+
+function _sync_ime_caret_rect!(ui::UIContext, last_caret::Base.RefValue{Rect})::Nothing
+    r, focused = ui_caret_rect(ui)
+    if focused && r != last_caret[]
+        sdl_set_text_input_rect!(r)
+        last_caret[] = r
+    end
+    return nothing
+end
+
+function _interactive_wait_ms(
+        app::AppState, ui::UIContext, first_frame::Bool,
+    )::Int32
+    if first_frame || app.playing || app.dirty || ui_needs_redraw(ui)
+        return Int32(0)
+    end
+    return app.mcp.active ? Int32(16) : Int32(50)
+end
+
 function _run_interactive_gui!(app::AppState, cfg::AppConfig)::Cint
     atlas = _load_gui_atlas()
     wm = WindowManager(atlas; backend = cfg.backend, vsync = cfg.vsync)
@@ -2543,11 +2836,11 @@ function _run_interactive_gui!(app::AppState, cfg::AppConfig)::Cint
     metrics = AppMetrics()
     t_prev = time_ns()
     first_frame = true
+    last_caret = Ref(Rect(0.0f0, 0.0f0, 0.0f0, 0.0f0))
 
     try
         while !wm.quit_all && mw.open && !mw.input.quit && !mw.input.close_requested
-            wait_ms = first_frame ? Int32(0) :
-                (mw.input.window_focused ? Int32(0) : Int32(16))
+            wait_ms = _interactive_wait_ms(app, mw.ui, first_frame)
             wm_poll_events!(wm; timeout_ms = wait_ms)
             _suppress_escape_quit!(mw.input, wm.quit_all)
             (wm.quit_all || !mw.open || mw.input.quit || mw.input.close_requested) && break
@@ -2556,17 +2849,27 @@ function _run_interactive_gui!(app::AppState, cfg::AppConfig)::Cint
             dt = clamp(Float32((t_now - t_prev) * 1.0e-9), 0.0001f0, 0.1f0)
             t_prev = t_now
             metrics.dpi_scale = mw.dpi_scale
+            _apply_zoom_shortcut!(app, mw.input)
             mw.ui.input = mw.input
 
             w = Float32(mw.width)
             h = Float32(mw.height)
             tr0 = time_ns()
-            _step_app!(app, mw.input, dt, w, h)
-            render_app!(mw.list, app, mw.ui, w, h, metrics)
+            b = @allocated begin
+                _step_app!(app, mw.input, dt, w, h)
+                render_app!(mw.list, app, mw.ui, w, h, metrics)
+            end
             wm_present_window!(wm, pidx, mw.ui.theme.bg)
+            _sync_ime_caret_rect!(mw.ui, last_caret)
+            metrics.alloc_bytes = Int32(min(b, Int(typemax(Int32))))
             metrics.render_ms = Float32((time_ns() - tr0) * 1.0e-6)
             metrics.fps = metrics.fps * 0.9f0 + (1.0f0 / dt) * 0.1f0
             metrics.frame_count += Int64(1)
+            metrics.rss_acc += dt
+            if metrics.rss_acc >= 0.5f0
+                metrics.rss_mib = app_sample_rss_mib!(metrics.statm_buf)
+                metrics.rss_acc = 0.0f0
+            end
             first_frame = false
         end
     finally
@@ -2592,12 +2895,53 @@ function _load_gui_atlas()::SDFFontAtlas
     return load_sdf_font(fpath; mono_path = mpath)
 end
 
+function _render_app_to_png!(
+        app::AppState,
+        path::String;
+        width::Int = 1280,
+        height::Int = 800,
+        atlas::SDFFontAtlas = _load_gui_atlas(),
+        hide_overlays::Bool = false,
+    )::Bool
+    isempty(strip(path)) && return false
+    parent = dirname(abspath(path))
+    isdir(parent) || mkpath(parent)
+    inp = InputState()
+    ui = UIContext(atlas, inp)
+    list = DrawList(65536)
+    fb = Framebuffer(width, height)
+    metrics = AppMetrics()
+    metrics.fps = 60.0f0
+
+    was_modal = app.agent_modal_open
+    was_fd = app.file_dialog.is_open
+    if hide_overlays
+        app.agent_modal_open = false
+        app.file_dialog.is_open = false
+    end
+    try
+        for _ in 1:2
+            render_app!(list, app, ui, Float32(width), Float32(height), metrics)
+        end
+    finally
+        if hide_overlays
+            app.agent_modal_open = was_modal
+            app.file_dialog.is_open = was_fd
+        end
+    end
+
+    clear!(fb, ui.theme.bg)
+    execute!(fb, list, atlas)
+    return export_png(path, fb)
+end
+
 function render_screenshot(
         path::String;
         scenario::Int32 = Int32(SCENARIO_DIPOLE),
         width::Int = 1280,
         height::Int = 800,
-        light_mode::Bool = false,
+        theme_preset::Int32 = THEME_DARK,
+        ui_density::Int32 = Int32(1),
         setup_mode::Int32 = Int32(SETUP_PRESET),
         sidebar_tab::Int32 = Int32(1),
         bc_kind::Int32 = Int32(BC_OPEN),
@@ -2605,15 +2949,10 @@ function render_screenshot(
         plot_mode::Int32 = Int32(1),
         file_path::String = "",
     )::Bool
-    atlas = _load_gui_atlas()
-
-    inp = InputState()
-    ui = UIContext(atlas, inp)
-    list = DrawList(65536)
-    fb = Framebuffer(width, height)
     app = AppState(;
         scenario = scenario,
-        light_mode = light_mode,
+        theme_preset = theme_preset,
+        ui_density = ui_density,
         setup_mode = setup_mode,
         sidebar_tab = sidebar_tab,
         bc_kind = bc_kind,
@@ -2621,17 +2960,7 @@ function render_screenshot(
         plot_mode = plot_mode,
         file_path = file_path,
     )
-    metrics = AppMetrics()
-    metrics.fps = 60.0f0
-
-    for _ in 1:2
-        render_app!(list, app, ui, Float32(width), Float32(height), metrics)
-    end
-
-    bg = light_mode ? light_theme().bg : dark_theme().bg
-    clear!(fb, bg)
-    execute!(fb, list, atlas)
-    return export_png(path, fb)
+    return _render_app_to_png!(app, path; width = width, height = height)
 end
 
 function _parse_cli_int64(s::String, start_pos::Int, default_val::Int64)::Int64
@@ -2659,13 +2988,32 @@ function _substr_after(s::String, prefix_len::Int)::String
     return String(buf)
 end
 
+function _parse_theme_arg(name::String, default_val::Int32)::Int32
+    k = lowercase(String(strip(name)))
+    k == "dark" && return THEME_DARK
+    k == "light" && return THEME_LIGHT
+    k == "starship" && return THEME_STARSHIP
+    (k == "high-contrast" || k == "high_contrast" || k == "highcontrast") &&
+        return THEME_HIGH_CONTRAST
+    return default_val
+end
+
+function _parse_density_arg(name::String, default_val::Int32)::Int32
+    k = lowercase(String(strip(name)))
+    k == "compact" && return Int32(1)
+    k == "standard" && return Int32(2)
+    k == "comfortable" && return Int32(3)
+    return default_val
+end
+
 function _parse_cli_args(args::Vector{String})
     headless = false
     cpu = false
     frames = Int64(0)
     scenario = Int32(SCENARIO_DIPOLE)
     screenshot = ""
-    light_mode = false
+    theme_preset = THEME_DARK
+    ui_density = Int32(1)
     export_path = ""
     mcp_enable = false
     mcp_port = -1
@@ -2678,7 +3026,11 @@ function _parse_cli_args(args::Vector{String})
         elseif arg == "--cpu"
             cpu = true
         elseif arg == "--light"
-            light_mode = true
+            theme_preset = THEME_LIGHT
+        elseif startswith(arg, "--theme=")
+            theme_preset = _parse_theme_arg(_substr_after(arg, 8), theme_preset)
+        elseif startswith(arg, "--density=")
+            ui_density = _parse_density_arg(_substr_after(arg, 10), ui_density)
         elseif arg == "--mcp"
             mcp_enable = true
         elseif arg == "--mcp-no-auth"
@@ -2703,24 +3055,31 @@ function _parse_cli_args(args::Vector{String})
         end
     end
     return (;
-        headless, cpu, frames, scenario, screenshot, light_mode, export_path,
-        mcp_enable, mcp_port, mcp_no_auth, mcp_stdio,
+        headless, cpu, frames, scenario, screenshot, theme_preset, ui_density,
+        export_path, mcp_enable, mcp_port, mcp_no_auth, mcp_stdio,
     )
 end
 
 function run_gui(; args::Vector{String} = ARGS)::Cint
     opts = _parse_cli_args(args)
     if opts.mcp_stdio
-        return run_mcp_stdio(; scenario = opts.scenario, light_mode = opts.light_mode)
+        return run_mcp_stdio(;
+            scenario = opts.scenario, theme_preset = opts.theme_preset,
+        )
     end
     if !isempty(opts.screenshot)
         ok = render_screenshot(
             opts.screenshot;
             scenario = opts.scenario,
-            light_mode = opts.light_mode,
+            theme_preset = opts.theme_preset,
+            ui_density = opts.ui_density,
         )
         if !isempty(opts.export_path)
-            app_exp = AppState(; scenario = opts.scenario, light_mode = opts.light_mode)
+            app_exp = AppState(;
+                scenario = opts.scenario,
+                theme_preset = opts.theme_preset,
+                ui_density = opts.ui_density,
+            )
             exp_ok = _export_trajectories_to_path!(
                 app_exp, opts.export_path; infer_format = true,
             )
@@ -2729,7 +3088,11 @@ function run_gui(; args::Vector{String} = ARGS)::Cint
         return ok ? Cint(0) : Cint(1)
     end
 
-    app = AppState(; scenario = opts.scenario, light_mode = opts.light_mode)
+    app = AppState(;
+        scenario = opts.scenario,
+        theme_preset = opts.theme_preset,
+        ui_density = opts.ui_density,
+    )
     if !isempty(opts.export_path)
         exp_ok = _export_trajectories_to_path!(app, opts.export_path; infer_format = true)
         if opts.headless

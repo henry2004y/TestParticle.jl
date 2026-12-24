@@ -82,6 +82,8 @@ The bundle and archive are written to `apps/TestParticleGUI/build/dist/`.
 - `--scenario=1..4` (initial scenario)
 - `--cpu` (software CPU rasterizer instead of OpenGL 3.3)
 - `--light` (start in light theme)
+- `--theme=dark|light|starship|high-contrast` (initial theme preset)
+- `--density=compact|standard|comfortable` (initial UI layout density)
 - `--headless --frames=N` (headless smoke run)
 - `--screenshot=out.png` (render a headless PNG screenshot and exit)
 - `--export=out.vtp` (export initial scenario trajectories to `.vtp` or `.vtk` in SI units; runs headlessly when paired with `--headless`)
@@ -238,7 +240,7 @@ Add one of the following snippets to Antigravity's `mcp_config.json` or Gemini C
 | `set_particles` | Setup | Set Custom mode `relativistic`, `t_end`, and either an explicit `particles` array (up to 32) or a `batch` sweep (`param`: `pitch\|energy\|phase\|x\|y\|z`, `count`, `min`, `max`, `log_scale`). |
 | `set_solver` | Setup | Configure `pusher` (`Boris`, `MB4`, `MB6`), `step_mode` (`Fixed`, `Adaptive`), `steps_per_gyro`, `manual_dt`, `dt_min`/`dt_max`, `max_steps`, and `ek_min_ev`/`ek_max_ev` cutoffs. |
 | `set_boundary` | Setup | Configure `kind` (`Open`, `Absorbing Box`, `Reflecting Box`, `Periodic Box`, `Absorbing Sphere`, `Absorbing Shell`), `lo`, `hi`, `r_min`, `r_max`, `show_wireframe`. |
-| `set_view` | View | Set `camera` (`az`, `el`, `zoom` or `reset_camera`), `plot_mode`, `plot_scope`, `slice_plane`, `slice_qty`, `slice_frac`, `show_full`, `show_gc`, `show_guides`, `color_mode`, `light_mode`, `play_frac`, `sidebar_tab`. |
+| `set_view` | View | Set `camera` (`az`, `el`, `zoom` or `reset_camera`), `plot_mode`, `plot_scope`, `slice_plane`, `slice_qty`, `slice_frac`, `show_full`, `show_gc`, `show_guides`, `color_mode`, `theme`, `density`, `play_frac`, `sidebar_tab`. |
 | `capture_screenshot` | Output | Render the live 3D viewport + telemetry panel to PNG (`width`, `height`, optional `path` on disk, and/or inline `image/png` with `return_image = true`). |
 | `export_outputs` | Output | Write `trajectory_vtp`, `trajectory_vtk` (with `scope` and companion `*_gc` file when `include_gc = true`), `plot_csv`, or `plot_png` to `path`. |
 

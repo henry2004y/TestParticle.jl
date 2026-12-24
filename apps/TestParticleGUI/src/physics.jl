@@ -367,6 +367,8 @@ mutable struct TrajectoryData
     solve_ms::Float64
     bounds_min::Vec3
     bounds_max::Vec3
+    bmag_min::Float64
+    bmag_max::Float64
     has_gc::Bool
     has_energy_err::Bool
     exit_fate::ExitFate
@@ -384,6 +386,7 @@ function TrajectoryData()
         "Re", 1.0, "MeV", "uT",
         0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, Int64(0), false, false, 0.0,
         Vec3(-1.0, -1.0, -1.0), Vec3(1.0, 1.0, 1.0),
+        0.0, 0.0,
         false,
         true,
         FATE_ACTIVE,
@@ -1313,6 +1316,7 @@ function _populate_common!(
 
     min_x = Inf; min_y = Inf; min_z = Inf
     max_x = -Inf; max_y = -Inf; max_z = -Inf
+    b_min = Inf; b_max = -Inf
     e0_tot = 0.0
     e_max_err = 0.0
     inv_c2 = inv(C_SI^2)
@@ -1347,7 +1351,10 @@ function _populate_common!(
         data.energy[i] = ke_j * energy_scale
         _, b_vec = eval_eb!(fm, r, ts[i])
         b_n = norm3(b_vec)
-        data.bmag[i] = isfinite(b_n) ? b_n * b_scale : 0.0
+        bv = isfinite(b_n) ? b_n * b_scale : 0.0
+        data.bmag[i] = bv
+        bv < b_min && (b_min = bv)
+        bv > b_max && (b_max = bv)
 
         if compute_energy_err
             e_tot = ke_j - q * dot3(efield_const, r)
@@ -1372,6 +1379,8 @@ function _populate_common!(
     data.rel_energy_err = compute_energy_err ? e_max_err : NaN
     data.bounds_min = Vec3(min_x, min_y, min_z)
     data.bounds_max = Vec3(max_x, max_y, max_z)
+    data.bmag_min = isfinite(b_min) ? b_min : 0.0
+    data.bmag_max = isfinite(b_max) ? b_max : 0.0
     return nothing
 end
 

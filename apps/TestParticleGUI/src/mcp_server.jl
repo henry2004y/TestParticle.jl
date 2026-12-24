@@ -742,7 +742,7 @@ function _process_stdio_line!(
         headless_box::Vector{AppState},
         config_dir::String;
         scenario::Int32 = Int32(SCENARIO_DIPOLE),
-        light_mode::Bool = false,
+        theme_preset::Int32 = THEME_DARK,
     )::Tuple{Bool, String}
     clean = String(strip(line))
     isempty(clean) && return false, ""
@@ -773,7 +773,7 @@ function _process_stdio_line!(
     end
 
     if isempty(headless_box)
-        push!(headless_box, AppState(; scenario = scenario, light_mode = light_mode))
+        push!(headless_box, AppState(; scenario = scenario, theme_preset = theme_preset))
     end
     app = headless_box[1]
     code, resp_body = _handle_mcp_jsonrpc!(app.mcp, app, clean)
@@ -805,7 +805,7 @@ end
 
 function run_mcp_stdio(;
         scenario::Int32 = Int32(SCENARIO_DIPOLE),
-        light_mode::Bool = false,
+        theme_preset::Int32 = THEME_DARK,
         config_dir::String = _default_agent_config_dir(),
     )::Cint
     headless_box = AppState[]
@@ -814,7 +814,7 @@ function run_mcp_stdio(;
         if !isempty(raw_line)
             emit, resp = _process_stdio_line!(
                 raw_line, headless_box, config_dir;
-                scenario = scenario, light_mode = light_mode,
+                scenario = scenario, theme_preset = theme_preset,
             )
             if emit && !isempty(resp)
                 _stdio_write_line(resp)
