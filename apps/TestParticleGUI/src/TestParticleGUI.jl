@@ -11,7 +11,8 @@ export run_gui, render_screenshot, run_simulation!, run_custom_simulation!,
     sync_custom_from_preset!, reset_custom_defaults!
 export compile_analytical_fields, preset_field_bundle, load_field_file,
     write_vtk, write_sample_field, write_trajectory, write_trajectory_vtp,
-    write_trajectory_vtk, sample_field_slice!, compile_expr_program, eval_eb!
+    write_trajectory_vtk, sample_field_slice!, compile_expr_program, eval_eb!,
+    write_baked_atlas, read_baked_atlas
 
 include("vec3.jl")
 include("expr_vm.jl")
@@ -22,6 +23,7 @@ include("trajectory_io.jl")
 include("viewport3d.jl")
 include("json_mini.jl")
 include("agent_state.jl")
+include("atlas_io.jl")
 include("app.jl")
 include("agent_tools.jl")
 include("mcp_server.jl")

@@ -1,4 +1,8 @@
-const PLOT_MODE_NAMES = String["Energy(t)", "|B|(t)", "X-Z Phase", "Field Slice"]
+const PLOT_MODE_NAMES = String[
+    "Energy(t)", "|B|(t)", "X-Z Phase", "Field Slice", "Ensemble",
+]
+const ENSEMBLE_ACT_SELECT = widget_id("tp_ens_select")
+const ENSEMBLE_ACT_ENABLE = widget_id("tp_ens_enable")
 const THEME_DARK = Int32(1)
 const THEME_LIGHT = Int32(2)
 const THEME_STARSHIP = Int32(3)
@@ -238,6 +242,8 @@ mutable struct AppState
     agent_last_action::String
     agent_auto_start_pref::Bool
     toasts::ToastQueue
+    ensemble_table::RichTable
+    ensemble_row_pids::Vector{Int32}
 end
 
 function _fmt_sci(v::Float64)::String
@@ -465,11 +471,165 @@ function _update_field_ui_cache!(app::AppState)::Nothing
     return nothing
 end
 
+@inline function _fate_color(th::Theme, fate::ExitFate)::ColorRGBA
+    fate == FATE_ACTIVE && return th.success
+    (fate == FATE_ENERGY_LOW || fate == FATE_ENERGY_HIGH) && return th.danger
+    return th.warning
+end
+
+function _make_ensemble_table()::RichTable
+    cols = TableColumn[
+        TableColumn("Particle"; width = 148.0f0, weight = 1.0f0, sortable = false),
+        TableColumn("Fate"; width = 132.0f0, sortable = false),
+        TableColumn(
+            "Steps"; width = 76.0f0, align = ALIGN_END, sortable = false, mono = true,
+        ),
+        TableColumn(
+            "Sim Time"; width = 114.0f0, align = ALIGN_END, sortable = false, mono = true,
+        ),
+        TableColumn(
+            "|ΔE/E₀|"; width = 94.0f0, align = ALIGN_END, sortable = false, mono = true,
+        ),
+        TableColumn(
+            "Final KE"; width = 104.0f0, align = ALIGN_END, sortable = false, mono = true,
+        ),
+        TableColumn("Action"; width = 82.0f0, sortable = false),
+    ]
+    return RichTable(cols, TableRow[]; sticky_columns = 1)
+end
+
+function _sync_ensemble_selection!(app::AppState)::Nothing
+    st = app.ensemble_table.state
+    if app.setup_mode == Int32(SETUP_CUSTOM)
+        @inbounds for ridx in eachindex(app.ensemble_row_pids)
+            if app.ensemble_row_pids[ridx] == app.selected_particle &&
+                    ridx <= length(app.ensemble_table.rows) &&
+                    app.ensemble_table.rows[ridx].group === nothing
+                table_select_row!(st, ridx)
+                return nothing
+            end
+        end
+    end
+    table_clear_selection!(st)
+    return nothing
+end
+
+function _rebuild_ensemble_table!(app::AppState)::Nothing
+    th = _resolve_base_theme(app.theme_preset)
+    is_light = _is_light_theme(app.theme_preset)
+    is_custom = app.setup_mode == Int32(SETUP_CUSTOM)
+    show_select_act = is_custom && length(app.particles) > 1
+    rows = app.ensemble_table.rows
+    pids = app.ensemble_row_pids
+    empty!(rows)
+    empty!(pids)
+
+    push!(rows, table_group("Traced Particles"))
+    push!(pids, Int32(0))
+    for k in eachindex(app.trajectories)
+        dk = app.trajectories[k]
+        pid = k <= length(app.traj_particle_indices) ?
+            app.traj_particle_indices[k] : Int32(k)
+        pcol = _particle_color(Int(pid), is_light)
+        prim = if is_custom
+            Int(pid) <= length(app.particle_labels) ?
+                app.particle_labels[Int(pid)] : ("#" * string(pid))
+        else
+            sp_idx = clamp(Int(app.params.species), 1, length(SPECIES_NAMES))
+            "#1 " * SPECIES_NAMES[sp_idx]
+        end
+        sec = if is_custom && Int(pid) <= length(app.particles)
+            p = app.particles[Int(pid)]
+            if p.ic_mode == Int32(IC_PITCH_ENERGY)
+                _fmt_sci(p.ek_ev) * " eV, " *
+                    string(round(p.pitch_deg; digits = 1)) * "°"
+            else
+                "(" * string(round(p.x0; digits = 1)) * ", " *
+                    string(round(p.y0; digits = 1)) * ", " *
+                    string(round(p.z0; digits = 1)) * ") m"
+            end
+        else
+            SCENARIO_NAMES[clamp(Int(app.params.scenario), 1, length(SCENARIO_NAMES))]
+        end
+        frac = dk.t_requested > 0.0 ?
+            clamp(Float32(dk.t_simulated / dk.t_requested), 0.0f0, 1.0f0) : 1.0f0
+        ke_str = isempty(dk.energy) ? "N/A" :
+            (_fmt_sci(dk.energy[end]) * " " * dk.energy_unit)
+        act_cell = if show_select_act
+            TableCell(
+                pid == app.selected_particle ? "Active" : "Focus";
+                action = ENSEMBLE_ACT_SELECT, color = pcol,
+            )
+        else
+            TableCell("—")
+        end
+        push!(
+            rows,
+            TableRow(
+                TableCell[
+                    TableCell(prim; secondary = sec, color = pcol),
+                    TableCell(
+                        _fate_badge_label(dk.exit_fate);
+                        badge = true, color = _fate_color(th, dk.exit_fate),
+                    ),
+                    TableCell(string(dk.steps_taken)),
+                    TableCell(
+                        _fmt_sci(dk.t_simulated) * " s"; progress = frac, color = pcol,
+                    ),
+                    TableCell(dk.has_energy_err ? _fmt_sci(dk.rel_energy_err) : "N/A"),
+                    TableCell(ke_str),
+                    act_cell,
+                ],
+            ),
+        )
+        push!(pids, pid)
+    end
+
+    if is_custom
+        has_disabled = false
+        for p in app.particles
+            if !p.enabled
+                has_disabled = true
+                break
+            end
+        end
+        if has_disabled
+            push!(rows, table_group("Disabled Particles"))
+            push!(pids, Int32(0))
+            for i in eachindex(app.particles)
+                p = app.particles[i]
+                p.enabled && continue
+                lbl = i <= length(app.particle_labels) ?
+                    app.particle_labels[i] : ("#" * string(i))
+                push!(
+                    rows,
+                    TableRow(
+                        TableCell[
+                            TableCell(lbl; secondary = "Skipped", color = th.text_muted),
+                            TableCell("Disabled"; badge = true, color = th.text_muted),
+                            TableCell("0"),
+                            TableCell("0 s"),
+                            TableCell("N/A"),
+                            TableCell("N/A"),
+                            TableCell("Enable"; action = ENSEMBLE_ACT_ENABLE),
+                        ],
+                    ),
+                )
+                push!(pids, Int32(i))
+            end
+        end
+    end
+
+    table_refresh!(app.ensemble_table)
+    _sync_ensemble_selection!(app)
+    return nothing
+end
+
 function _update_diagnostic_strings!(app::AppState)::Nothing
     d = app.data
     app.err_str = d.has_energy_err ?
-        ("|dE/E0|: " * _fmt_sci(d.rel_energy_err)) :
-        "|dE/E0|: N/A"
+        ("|ΔE/E₀|: " * _fmt_sci(d.rel_energy_err)) :
+        "|ΔE/E₀|: N/A"
     app.tgyro_str = "T_gyro: " * _fmt_sci(d.t_gyro) * " s"
     app.fate_badge_str = _fate_badge_label(d.exit_fate)
     app.fate_str = "Fate: " * app.fate_badge_str
@@ -531,6 +691,7 @@ function _sync_selected_trajectory!(app::AppState)::Nothing
     end
     _update_diagnostic_strings!(app)
     update_plot_views!(app)
+    _rebuild_ensemble_table!(app)
     return nothing
 end
 
@@ -747,6 +908,7 @@ function refresh_simulation!(app::AppState)::Nothing
 
     _update_diagnostic_strings!(app)
     update_plot_views!(app)
+    _rebuild_ensemble_table!(app)
     app.slice_dirty = true
     app.dirty = false
     return nothing
@@ -888,7 +1050,7 @@ function AppState(;
         "Particle #1",
         format_grid_inspector_lines(bundle),
         "",
-        "|dE/E0|: 0.00e0",
+        "|ΔE/E₀|: 0.00e0",
         "T_gyro: 0.00e0 s",
         "dt: 0.00e0 s",
         "Steps: 0",
@@ -909,6 +1071,8 @@ function AppState(;
         "",
         false,
         ToastQueue(8),
+        _make_ensemble_table(),
+        Int32[],
     )
     _rebuild_solver_summary!(app)
     _rebuild_particle_ui_cache!(app)
@@ -1493,12 +1657,12 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
         ok && (p.ek_ev = nv; c.ek_ev = nv; _mark_custom_edited!(app))
         nv, ok = _spin_row!(
             ui, "tp_c_pitch", "Pitch", sp.pitch_deg, p.pitch_deg, 0.0, 180.0;
-            step = 5.0, units = "deg",
+            step = 5.0, units = "°",
         )
         ok && (p.pitch_deg = nv; c.pitch_deg = nv; _mark_custom_edited!(app))
         nv, ok = _spin_row!(
             ui, "tp_c_azim", "Phase", sp.azim_deg, p.azim_deg, 0.0, 360.0;
-            step = 15.0, units = "deg",
+            step = 15.0, units = "°",
         )
         ok && (p.azim_deg = nv; c.azim_deg = nv; _mark_custom_edited!(app))
     end
@@ -1870,18 +2034,10 @@ function _render_em_field_tab!(ui::UIContext, app::AppState)::Nothing
         )
     elseif app.field_source == Int32(FIELD_ANALYTICAL)
         ui_label!(ui, "Templates"; size_px = 12.0f0, color = th.text_muted)
-        begin_hstack!(ui; gap = 6.0f0, weight = 0.0f0)
-        for k in 1:2
-            if ui_button!(
-                    ui, widget_id("tp_tpl_" * string(k)), ANALYTICAL_TEMPLATE_NAMES[k];
-                    min_w = 90.0f0, height = 24.0f0, weight = 1.0f0,
-                )
-                code_buffer_set!(app.code_buf, ANALYTICAL_TEMPLATES[k])
-            end
-        end
-        end_container!(ui)
-        begin_hstack!(ui; gap = 6.0f0, weight = 0.0f0)
-        for k in 3:4
+        begin_responsive_grid!(
+            ui; min_column_width = 108.0f0, max_columns = 2, gap = 6.0f0,
+        )
+        for k in 1:4
             if ui_button!(
                     ui, widget_id("tp_tpl_" * string(k)), ANALYTICAL_TEMPLATE_NAMES[k];
                     min_w = 90.0f0, height = 24.0f0, weight = 1.0f0,
@@ -2117,6 +2273,7 @@ function _render_display_tab!(
         app.theme_preset = new_tp
         _sync_ui_theme_and_density!(ui, app)
         update_plot_views!(app)
+        _rebuild_ensemble_table!(app)
         th = ui.theme
     end
     ui_label!(ui, "UI Density"; size_px = 11.0f0, color = th.text_muted)
@@ -2178,14 +2335,7 @@ function _render_display_tab!(
     begin_hstack!(ui; gap = 6.0f0, align = ALIGN_CENTER, weight = 0.0f0)
     ui_label!(ui, "Diagnostics"; size_px = 12.0f0, bold = true)
     ui_spacer!(ui; weight = 1.0f0)
-    fate = app.data.exit_fate
-    fate_col = if fate == FATE_ACTIVE
-        th.success
-    elseif fate == FATE_ENERGY_LOW || fate == FATE_ENERGY_HIGH
-        th.danger
-    else
-        th.warning
-    end
+    fate_col = _fate_color(th, app.data.exit_fate)
     ui_badge!(
         ui, app.fate_badge_str;
         variant = VARIANT_SUBTLE, size = SIZE_XS, color = with_alpha(fate_col, 0x38),
@@ -2247,6 +2397,7 @@ function render_app!(
     _sync_ui_theme_and_density!(ui, app)
     th = ui.theme
     m = density_metrics(ui)
+    win_bp = ui_breakpoint(ui)
 
     viewport_id = widget_id("tp_viewport3d")
     plot_id = widget_id("tp_diag_plot")
@@ -2256,14 +2407,22 @@ function render_app!(
 
     begin_vstack!(ui; gap = 8.0f0, padding = Edges(10.0f0), weight = 1.0f0)
 
-    # Top header bar
-    begin_hstack!(ui; gap = 10.0f0, padding = Edges(2.0f0, 6.0f0), weight = 0.0f0)
-    ui_label!(ui, "TestParticle.jl"; size_px = 16.0f0, bold = true, color = th.accent)
-    ui_label!(
-        ui, "Interactive Charged Particle Explorer";
-        size_px = 13.0f0, color = th.text_muted,
+    # Top header bar (reflows to two rows on narrow viewports)
+    begin_reflow!(
+        ui;
+        stack_below = 840.0f0, gap = 8.0f0,
+        padding = Edges(2.0f0, 6.0f0), align = ALIGN_CENTER, weight = 0.0f0,
     )
-    ui_spacer!(ui; weight = 1.0f0)
+    begin_hstack!(ui; gap = 10.0f0, align = ALIGN_CENTER, weight = 1.0f0)
+    ui_label!(ui, "TestParticle.jl"; size_px = 16.0f0, bold = true, color = th.accent)
+    if win_bp >= BP_MEDIUM
+        ui_label!(
+            ui, "Interactive Charged Particle Explorer";
+            size_px = 13.0f0, color = th.text_muted,
+        )
+    end
+    end_container!(ui)
+    begin_hstack!(ui; gap = 8.0f0, align = ALIGN_CENTER, weight = 0.0f0)
     ui_label!(ui, "Scenario:"; size_px = 13.0f0)
     cur_header_scen = app.setup_mode == Int32(SETUP_CUSTOM) ?
         HEADER_SCENARIO_CUSTOM : app.params.scenario
@@ -2318,6 +2477,7 @@ function render_app!(
         app.theme_preset = is_light ? THEME_DARK : THEME_LIGHT
         _sync_ui_theme_and_density!(ui, app)
         update_plot_views!(app)
+        _rebuild_ensemble_table!(app)
         th = ui.theme
     end
     ui_tooltip!(
@@ -2353,6 +2513,7 @@ function render_app!(
     ui_tooltip!(
         ui, agent_btn_id, "Configure local MCP server for AI agent integration",
     )
+    end_container!(ui)
     end_container!(ui)
 
     # Main 2-pane split: sidebar (left) | 3D viewport + plot (right)
@@ -2439,7 +2600,10 @@ function render_app!(
     begin_panel!(
         ui, "Trajectory Telemetry"; padding = Edges(10.0f0), gap = 6.0f0, weight = 1.0f0,
     )
-    begin_hstack!(ui; gap = 8.0f0, weight = 0.0f0)
+    begin_reflow!(
+        ui;
+        stack_below = 640.0f0, gap = 6.0f0, align = ALIGN_CENTER, weight = 0.0f0,
+    )
     new_pmode = ui_segmented!(
         ui, widget_id("tp_plot_mode"), PLOT_MODE_NAMES, app.plot_mode;
         height = 26.0f0, weight = 1.0f0,
@@ -2448,15 +2612,16 @@ function render_app!(
         app.plot_mode = new_pmode
         if new_pmode == Int32(4)
             app.slice_dirty = true
-        else
+        elseif new_pmode <= Int32(3)
             update_plot_views!(app)
         end
     end
-    if app.plot_mode != Int32(4)
+    if app.plot_mode <= Int32(3)
+        begin_hstack!(ui; gap = 6.0f0, align = ALIGN_CENTER, weight = 0.0f0)
         if length(app.trajectories) > 1
             new_ps = ui_segmented!(
                 ui, widget_id("tp_plot_scope"), PLOT_SCOPE_NAMES, app.plot_scope;
-                height = 26.0f0, weight = 0.32f0,
+                height = 26.0f0, weight = 1.0f0,
             )
             if new_ps != app.plot_scope
                 app.plot_scope = new_ps
@@ -2469,11 +2634,16 @@ function render_app!(
         if plot_reset_clicked
             reset_plot_zoom!(app.plot_state)
         end
+        end_container!(ui)
     end
     end_container!(ui)
 
     if app.plot_mode == Int32(4)
-        begin_hstack!(ui; gap = 8.0f0, weight = 0.0f0)
+        begin_reflow!(
+            ui;
+            stack_below = 520.0f0, gap = 6.0f0, align = ALIGN_CENTER, weight = 0.0f0,
+        )
+        begin_hstack!(ui; gap = 6.0f0, align = ALIGN_CENTER, weight = 1.0f0)
         new_pl = ui_segmented!(
             ui, widget_id("tp_sl_plane"), SLICE_PLANE_NAMES, app.slice_plane;
             height = 24.0f0, weight = 1.0f0,
@@ -2490,6 +2660,7 @@ function render_app!(
             app.slice_qty = new_qty
             app.slice_dirty = true
         end
+        end_container!(ui)
         new_sfrac = ui_slider!(
             ui, widget_id("tp_sl_frac"), "Slice", app.slice_frac, 0.0f0, 1.0f0;
             width = 160.0f0, height = 26.0f0,
@@ -2512,6 +2683,37 @@ function render_app!(
             title = q_lbl * " Slice (" * p_lbl * ")",
             show_colorbar = true, width = 480.0f0, height = 135.0f0, weight = 1.0f0,
         )
+    elseif app.plot_mode == Int32(5)
+        prev_sel_row = app.ensemble_table.state.selected_row
+        ev = ui_table!(
+            ui, widget_id("tp_ens_table"), app.ensemble_table;
+            height = 150.0f0, weight = 1.0f0,
+        )
+        if ev.action == ENSEMBLE_ACT_SELECT &&
+                ev.row >= 1 && ev.row <= length(app.ensemble_row_pids)
+            pid = app.ensemble_row_pids[ev.row]
+            if pid > Int32(0) && app.setup_mode == Int32(SETUP_CUSTOM)
+                _select_particle!(app, pid)
+            end
+        elseif ev.action == ENSEMBLE_ACT_ENABLE &&
+                ev.row >= 1 && ev.row <= length(app.ensemble_row_pids)
+            pid = app.ensemble_row_pids[ev.row]
+            if pid >= Int32(1) && Int(pid) <= length(app.particles)
+                app.particles[Int(pid)].enabled = true
+                _mark_custom_edited!(app)
+            end
+        elseif app.setup_mode == Int32(SETUP_CUSTOM)
+            sel_row = Int(app.ensemble_table.state.selected_row)
+            if sel_row != Int(prev_sel_row) &&
+                    sel_row >= 1 && sel_row <= length(app.ensemble_row_pids)
+                pid = app.ensemble_row_pids[sel_row]
+                if pid > Int32(0) && pid != app.selected_particle &&
+                        Int(pid) <= length(app.particles) &&
+                        app.particles[Int(pid)].enabled
+                    _select_particle!(app, pid)
+                end
+            end
+        end
     else
         ui_plot!(
             ui, plot_id, app.plot_state, app.series_views, app.plot_config;
@@ -2540,7 +2742,7 @@ function render_app!(
         end
     end
 
-    if app.plot_mode != Int32(4) &&
+    if app.plot_mode <= Int32(3) &&
             begin_context_menu!(ui, widget_id("tp_plot_ctx"), plot_id; width = 160.0f0)
         if ui_menu_item!(ui, widget_id("tp_ctx_reset"), "Reset Zoom")
             reset_plot_zoom!(app.plot_state)
@@ -2826,7 +3028,7 @@ function _interactive_wait_ms(
 end
 
 function _run_interactive_gui!(app::AppState, cfg::AppConfig)::Cint
-    atlas = _load_gui_atlas()
+    atlas = cfg.atlas === nothing ? _load_gui_atlas() : cfg.atlas
     wm = WindowManager(atlas; backend = cfg.backend, vsync = cfg.vsync)
     pidx = wm_open_window!(
         wm, cfg.title, cfg.width, cfg.height;
@@ -2878,7 +3080,27 @@ function _run_interactive_gui!(app::AppState, cfg::AppConfig)::Cint
     return Cint(0)
 end
 
+function _safe_load_sdf_font(
+        fpath::String, mpath::String, fallback_path::String,
+    )::SDFFontAtlas
+    return try
+        load_sdf_font(fpath; mono_path = mpath, fallback_path = fallback_path)
+    catch
+        empty_sdf_atlas()
+    end
+end
+
 function _load_gui_atlas()::SDFFontAtlas
+    for cand in (
+            joinpath(dirname(Sys.BINDIR), "assets", "fonts", BAKED_ATLAS_FILENAME),
+            joinpath(dirname(Sys.BINDIR), "Resources", "fonts", BAKED_ATLAS_FILENAME),
+            joinpath(@__DIR__, "..", "assets", "fonts", BAKED_ATLAS_FILENAME),
+        )
+        if isfile(cand)
+            baked = read_baked_atlas(cand)
+            baked.loaded && return baked
+        end
+    end
     fpath = default_system_font_path()
     mpath = default_system_mono_font_path()
     if !isfile(fpath)
@@ -2892,7 +3114,7 @@ function _load_gui_atlas()::SDFFontAtlas
         mpath = isfile(cand1) ? cand1 : (isfile(cand2) ? cand2 : "")
     end
     isempty(fpath) && return empty_sdf_atlas()
-    return load_sdf_font(fpath; mono_path = mpath)
+    return _safe_load_sdf_font(fpath, mpath, _default_fallback_font_path())
 end
 
 function _render_app_to_png!(
@@ -3114,6 +3336,7 @@ function run_gui(; args::Vector{String} = ARGS)::Cint
 
     backend = opts.cpu ? BACKEND_CPU : BACKEND_GL
     frames = opts.headless && opts.frames == Int64(0) ? Int64(5) : opts.frames
+    atlas = _load_gui_atlas()
     cfg = AppConfig(;
         title = "TestParticle.jl — Strata GUI",
         width = 1280,
@@ -3122,6 +3345,7 @@ function run_gui(; args::Vector{String} = ARGS)::Cint
         headless = opts.headless,
         frames = frames,
         drawlist_cap = 65536,
+        atlas = atlas,
     )
     return try
         if opts.headless
