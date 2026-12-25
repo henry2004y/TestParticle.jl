@@ -17,7 +17,7 @@ Standalone pure-Julia interactive desktop GUI for charged particle tracing, buil
   - **Load File**: Browse and load external `.vtk` (legacy `STRUCTURED_POINTS` / `RECTILINEAR_GRID`, ASCII or binary), `.vti` / `.vtr` (VTK XML `ImageData` / `RectilinearGrid`, ASCII/binary/appended, uncompressed or zlib-compressed — directly compatible with `WriteVTK.jl` and ParaView), or `.field`/`.txt` analytical expression files, with linear or Catmull-Rom cubic interpolation, **Save Sample .vtk**, an inline **Loaded Grid Info** inspector, a collapsible **Format Guide**, and one-click **Use Grid Bounds**.
 - **Interactive 3D Viewport, Telemetry & Export**:
   - Drag to orbit, scroll to zoom, playback animation, coordinate triad, and field guides.
-  - `ui_plot!` charts for `Energy(t)`, `|B|(t)`, and `X-Z Phase` (with zoom/pan and CSV export), plus a 2D **`Field Slice`** heatmap (`ui_heatmap!`) for $|B|$ and $|E|$ across `X-Y`, `X-Z`, and `Y-Z` planes.
+  - `ui_plot!` charts for `Energy(t)`, `|B|(t)`, and `X-Z Phase` (with zoom/pan and CSV export), a 2D **`Field Slice`** heatmap (`ui_heatmap!`) for $|B|$ and $|E|$ across `X-Y`, `X-Z`, and `Y-Z` planes, and a grouped virtual **`Ensemble`** table (`RichTable`) with pinned particle column, `ExitFate` badges, progress bars, and inline Focus/Enable actions.
   - **VTK Trajectory Export**: Export traced particle orbits (`All` or `Selected` ensemble trajectories, plus an optional Guiding Center companion file `*_gc.vtp` / `*_gc.vtk`) in ParaView-ready VTK PolyData `.vtp` (XML ASCII) or `.vtk` (Legacy binary) format in SI units (`s`, `m`, `m/s`, `eV`, `T`), via the **Display** tab or headless CLI.
 
 ## External Field Formats
@@ -66,7 +66,7 @@ Prebuilt native bundles (compiled with `JuliaC.jl --trim=safe`, no Julia install
   hdiutil detach /Volumes/TestParticleGUI
   ```
 
-- **Linux (`x86_64`)**: install system SDL2 and FreeType (`sudo apt install libsdl2-2.0-0 libfreetype6`), extract `testparticle-gui-linux-x86_64.tar.gz`, and run `./TestParticleGUI` (run `./TestParticleGUI --install-desktop` to register an application menu entry and icon).
+- **Linux (`x86_64`)**: install system SDL2 (`sudo apt install libsdl2-2.0-0`; fonts are pre-baked via `Strata.bake_atlas` with no runtime FreeType dependency), extract `testparticle-gui-linux-x86_64.tar.gz`, and run `./TestParticleGUI` (run `./TestParticleGUI --install-desktop` to register an application menu entry and icon).
 
 ### Building a Standalone Bundle Locally
 

@@ -1718,6 +1718,127 @@ end
         end
     end
 
+    @testset "Strata 1.7 Tier 2: RichTable, responsive layout, and baked atlas" begin
+        mktempdir() do tmp
+            # Baked SDF font atlas roundtrip + Unicode fallback + error handling
+            strata_dir = pkgdir(Strata)
+            reg_ttf = joinpath(strata_dir, "assets", "fonts", "DejaVuSans.ttf")
+            mono_ttf = joinpath(strata_dir, "assets", "fonts", "DejaVuSansMono.ttf")
+            @test isfile(reg_ttf)
+            meta, pixels = Strata.bake_atlas(
+                reg_ttf, 40, TestParticleGUI.PHYSICS_EXTRA_CHARSET;
+                atlas_size = 1536,
+                mono_path = isfile(mono_ttf) ? mono_ttf : "",
+                bold_path = "",
+                fallback_path = reg_ttf,
+            )
+            tpfa = joinpath(tmp, TestParticleGUI.BAKED_ATLAS_FILENAME)
+            @test write_baked_atlas(tpfa, meta, pixels) == tpfa
+            @test filesize(tpfa) > 1000
+            baked = read_baked_atlas(tpfa)
+            @test baked.loaded
+            @test baked.width == meta.width
+            @test baked.height == meta.height
+            @test baked.mono_loaded == meta.mono_loaded
+            @test glyph_metric(baked, UInt32('₀')).valid
+            @test glyph_metric(baked, UInt32('°')).valid
+            @test glyph_metric(baked, UInt32('Δ')).valid
+
+            # Missing & corrupted files fail closed to empty_sdf_atlas()
+            @test !read_baked_atlas(joinpath(tmp, "missing.tpfa")).loaded
+            bad_tpfa = joinpath(tmp, "bad.tpfa")
+            write(bad_tpfa, UInt8[0x01, 0x02, 0x03, 0x04])
+            @test !read_baked_atlas(bad_tpfa).loaded
+
+            # Render full screenshot using baked atlas without FreeType
+            app_b = AppState(; scenario = Int32(1), plot_mode = Int32(5))
+            shot_baked = joinpath(tmp, "baked_ensemble.png")
+            @test TestParticleGUI._render_app_to_png!(
+                app_b, shot_baked; width = 1280, height = 800, atlas = baked,
+            )
+            @test isfile(shot_baked) && filesize(shot_baked) > 1000
+
+            # Ensemble RichTable groups, rows, selection sync, and disabled group
+            app_e = AppState(; scenario = Int32(2), setup_mode = Int32(2))
+            base_p = ParticleSpec()
+            batch = generate_particle_batch(
+                base_p, Int32(TestParticleGUI.BATCH_PITCH), 4, 20.0, 80.0,
+            )
+            batch[3].enabled = false
+            app_e.particles = batch
+            app_e.selected_particle = Int32(2)
+            TestParticleGUI._rebuild_particle_ui_cache!(app_e)
+            TestParticleGUI.refresh_simulation!(app_e)
+
+            tbl = app_e.ensemble_table
+            @test length(tbl.columns) == 7
+            @test tbl.sticky_columns == 1
+            # 1 traced group + 3 traced rows + 1 disabled group + 1 disabled row = 6
+            @test length(tbl.rows) == 6
+            @test tbl.rows[1].group == "Traced Particles"
+            @test tbl.rows[5].group == "Disabled Particles"
+            @test app_e.ensemble_row_pids == Int32[0, 1, 2, 4, 0, 3]
+            @test table_is_row_selected(tbl.state, 3)
+
+            # Switch to Ensemble via MCP set_view & verify plot_png rejects cleanly
+            is_err, _ = TestParticleGUI.dispatch_agent_tool!(
+                app_e,
+                "set_view",
+                TestParticleGUI.j_obj("plot_mode" => TestParticleGUI.j_str("Ensemble")),
+            )
+            @test !is_err && app_e.plot_mode == Int32(5)
+            p_err, _ = TestParticleGUI.dispatch_agent_tool!(
+                app_e,
+                "export_outputs",
+                TestParticleGUI.j_obj(
+                    "kind" => TestParticleGUI.j_str("plot_png"),
+                    "path" => TestParticleGUI.j_str(joinpath(tmp, "ens.png")),
+                ),
+            )
+            @test p_err
+
+            # Steady-frame allocation gate on Ensemble RichTable & narrow 820x640 reflow
+            ui_e = UIContext(baked, InputState())
+            list_e = DrawList(65536)
+            metrics_e = AppMetrics()
+            metrics_e.fps = 60.0f0
+            for _ in 1:5
+                TestParticleGUI.render_app!(
+                    list_e, app_e, ui_e, 1280.0f0, 800.0f0, metrics_e,
+                )
+            end
+            alloc_ens = @allocated TestParticleGUI.render_app!(
+                list_e, app_e, ui_e, 1280.0f0, 800.0f0, metrics_e,
+            )
+            @test alloc_ens <= 256
+
+            for _ in 1:5
+                TestParticleGUI.render_app!(
+                    list_e, app_e, ui_e, 820.0f0, 640.0f0, metrics_e,
+                )
+            end
+            alloc_narrow = @allocated TestParticleGUI.render_app!(
+                list_e, app_e, ui_e, 820.0f0, 640.0f0, metrics_e,
+            )
+            @test alloc_narrow <= 256
+
+            # Responsive narrow & wide screenshots across modes
+            for (fname, w, h, pm) in (
+                    ("wide_ens.png", 1280, 800, Int32(5)),
+                    ("narrow_ens.png", 820, 640, Int32(5)),
+                    ("narrow_slice.png", 820, 640, Int32(4)),
+                )
+                app_e.plot_mode = pm
+                app_e.slice_dirty = true
+                outp = joinpath(tmp, fname)
+                @test TestParticleGUI._render_app_to_png!(
+                    app_e, outp; width = w, height = h, atlas = baked,
+                )
+                @test isfile(outp) && filesize(outp) > 1000
+            end
+        end
+    end
+
     @testset "Escape key behavior" begin
         inp = InputState()
         inp.quit = true

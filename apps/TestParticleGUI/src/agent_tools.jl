@@ -1254,7 +1254,8 @@ function _tool_set_view(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
     app.sidebar_tab = new_st
 
     app.dirty && refresh_simulation!(app)
-    plot_changed && app.plot_mode != Int32(4) && update_plot_views!(app)
+    plot_changed && app.plot_mode <= Int32(3) && update_plot_views!(app)
+    plot_changed && _rebuild_ensemble_table!(app)
     if slice_changed || (app.plot_mode == Int32(4) && app.slice_dirty)
         app.slice_dirty = true
         app.plot_mode == Int32(4) && _refresh_slice!(app)
@@ -1388,10 +1389,10 @@ function _tool_export_outputs(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal
         _notify_agent_mutation!(app, "exported " * basename(raw_path))
         return _tool_json_result(j_obj("files" => j_arr(JsonVal[j_str(abspath(raw_path))])))
     elseif kind == "plot_png"
-        if app.plot_mode == Int32(4)
+        if app.plot_mode > Int32(3)
             return _tool_text_result(
                 "plot_png exports 1D telemetry charts (plot_mode 1..3); " *
-                    "use capture_screenshot for Field Slice.";
+                    "use capture_screenshot for Field Slice or Ensemble.";
                 is_error = true,
             )
         end

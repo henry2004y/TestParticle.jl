@@ -54,9 +54,8 @@ function _probe_strata_assets()
     Pkg.instantiate(; io = devnull)
     using Strata
     println("STRATA_DIR=", pkgdir(Strata))
-    println("FT_PATH=", Strata.FreeType2_jll.libfreetype_path)
     println("SDL_PATH=", Strata.SDL2_jll.libsdl2_path)
-    for d in vcat(Strata.FreeType2_jll.LIBPATH_list, Strata.SDL2_jll.LIBPATH_list)
+    for d in Strata.SDL2_jll.LIBPATH_list
         println("LIB_DIR=", d)
     end
     """
@@ -67,7 +66,6 @@ function _probe_strata_assets()
     out = read(cmd, String)
 
     strata_dir = ""
-    ft_path = ""
     sdl_path = ""
     lib_dirs = String[]
 
@@ -75,8 +73,6 @@ function _probe_strata_assets()
         line = strip(raw)
         if startswith(line, "STRATA_DIR=")
             strata_dir = String(line[12:end])
-        elseif startswith(line, "FT_PATH=")
-            ft_path = String(line[9:end])
         elseif startswith(line, "SDL_PATH=")
             sdl_path = String(line[10:end])
         elseif startswith(line, "LIB_DIR=")
@@ -86,21 +82,48 @@ function _probe_strata_assets()
     end
 
     isdir(strata_dir) || error("Could not locate Strata package directory")
-    return (; strata_dir, ft_path, sdl_path, lib_dirs)
+    return (; strata_dir, sdl_path, lib_dirs)
 end
 
-function _stage_fonts!(bundle_dir::String, strata_dir::String)
+function _bake_strata_atlas!(bundle_dir::String, strata_dir::String)
     fonts_src = joinpath(strata_dir, "assets", "fonts")
-    isdir(fonts_src) || return nothing
+    reg_ttf = joinpath(fonts_src, "DejaVuSans.ttf")
+    mono_ttf = joinpath(fonts_src, "DejaVuSansMono.ttf")
+    isfile(reg_ttf) || error("Missing bundled DejaVuSans.ttf in $fonts_src")
     fonts_dst = joinpath(bundle_dir, "assets", "fonts")
-    mkpath(dirname(fonts_dst))
-    cp(fonts_src, fonts_dst; force = true)
+    mkpath(fonts_dst)
+    out_atlas = joinpath(fonts_dst, "strata_atlas.tpfa")
+
+    bake_expr = """
+    using Strata
+    using TestParticleGUI
+    reg = $(repr(reg_ttf))
+    mono = $(repr(mono_ttf))
+    out = $(repr(out_atlas))
+    meta, pixels = Strata.bake_atlas(
+        reg, 40, TestParticleGUI.PHYSICS_EXTRA_CHARSET;
+        atlas_size = 1536,
+        mono_path = isfile(mono) ? mono : "",
+        bold_path = "",
+        fallback_path = reg,
+    )
+    TestParticleGUI.write_baked_atlas(out, meta, pixels)
+    println("BAKED_BYTES=", filesize(out))
+    """
+    cmd = addenv(
+        `$(Base.julia_cmd()) --startup-file=no --project=$GUI_ROOT -e $bake_expr`,
+        "JULIA_LOAD_PATH" => nothing,
+    )
+    run(cmd)
+    isfile(out_atlas) || error("Failed to bake SDF font atlas: $out_atlas")
+
+    lic_src = joinpath(fonts_src, "LICENSE")
+    isfile(lic_src) && cp(lic_src, joinpath(fonts_dst, "LICENSE"); force = true)
     return nothing
 end
 
 function _stage_windows_jll_dlls!(
         bundle_dir::String,
-        ft_path::String,
         sdl_path::String,
         lib_dirs::Vector{String},
     )
@@ -108,10 +131,8 @@ function _stage_windows_jll_dlls!(
     mkpath(bin_dir)
     julia_bin = normpath(Sys.BINDIR)
 
-    for p in (sdl_path, ft_path)
-        isfile(p) || error("Missing JLL DLL: $p")
-        cp(p, joinpath(bin_dir, basename(p)); force = true)
-    end
+    isfile(sdl_path) || error("Missing JLL DLL: $sdl_path")
+    cp(sdl_path, joinpath(bin_dir, basename(sdl_path)); force = true)
 
     for d in lib_dirs
         isdir(d) || continue
@@ -166,7 +187,6 @@ end
 
 function _stage_macos_dylibs!(
         bundle_dir::String,
-        ft_path::String,
         sdl_path::String,
         lib_dirs::Vector{String},
     )
@@ -174,7 +194,6 @@ function _stage_macos_dylibs!(
     mkpath(lib_dir)
 
     seeds = Tuple{String, String}[
-        ("libfreetype.6.dylib", ft_path),
         ("libSDL2-2.0.0.dylib", sdl_path),
     ]
     staged = Dict{String, String}()
@@ -319,7 +338,6 @@ function _sign_and_verify_macos_app!(
     inspect_targets = String[
         exe_path,
         joinpath(lib_dir, "libSDL2-2.0.0.dylib"),
-        joinpath(lib_dir, "libfreetype.6.dylib"),
     ]
     for path in inspect_targets
         isfile(path) || error("Expected macOS binary missing for otool verification: $path")
@@ -535,10 +553,6 @@ function _write_linux_launcher!(bundle_dir::String, exe_name::String)
             io,
             "    grep -Fq 'libSDL2-2.0.so.0' <<< \"\$ldcache\" || missing+=(\"libsdl2-2.0-0\")",
         )
-        println(
-            io,
-            "    grep -Fq 'libfreetype.so.6' <<< \"\$ldcache\" || missing+=(\"libfreetype6\")",
-        )
         println(io, "    if [ \${#missing[@]} -gt 0 ]; then")
         println(
             io,
@@ -591,7 +605,10 @@ function _write_bundle_readme!(bundle_dir::String, exe_name::String)
         println(io, "Platform notes:")
         println(io, "  - macOS: if Gatekeeper blocks an unsigned build, run `xattr -cr /Applications/TestParticleGUI.app`.")
         println(io, "  - Windows: if SmartScreen prompts on first launch, choose More info -> Run anyway.")
-        println(io, "  - Linux: requires system SDL2 and FreeType (e.g. `sudo apt install libsdl2-2.0-0 libfreetype6`).")
+        println(
+            io,
+            "  - Linux: requires system SDL2 (e.g. `sudo apt install libsdl2-2.0-0`).",
+        )
     end
     return nothing
 end
@@ -838,11 +855,11 @@ function main(args::Vector{String})
     end
 
     assets = _probe_strata_assets()
-    _stage_fonts!(bundle_root, assets.strata_dir)
+    _bake_strata_atlas!(bundle_root, assets.strata_dir)
     if Sys.iswindows()
-        _stage_windows_jll_dlls!(bundle_root, assets.ft_path, assets.sdl_path, assets.lib_dirs)
+        _stage_windows_jll_dlls!(bundle_root, assets.sdl_path, assets.lib_dirs)
     elseif Sys.isapple()
-        _stage_macos_dylibs!(bundle_root, assets.ft_path, assets.sdl_path, assets.lib_dirs)
+        _stage_macos_dylibs!(bundle_root, assets.sdl_path, assets.lib_dirs)
     else
         _stage_linux_icon!(bundle_dir)
         _write_linux_launcher!(bundle_dir, opts.exe_name)
