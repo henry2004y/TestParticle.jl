@@ -2684,6 +2684,7 @@ function render_app!(
             show_colorbar = true, width = 480.0f0, height = 135.0f0, weight = 1.0f0,
         )
     elseif app.plot_mode == Int32(5)
+        prev_sel_row = app.ensemble_table.state.selected_row
         ev = ui_table!(
             ui, widget_id("tp_ens_table"), app.ensemble_table;
             height = 150.0f0, weight = 1.0f0,
@@ -2703,7 +2704,8 @@ function render_app!(
             end
         elseif app.setup_mode == Int32(SETUP_CUSTOM)
             sel_row = Int(app.ensemble_table.state.selected_row)
-            if sel_row >= 1 && sel_row <= length(app.ensemble_row_pids)
+            if sel_row != Int(prev_sel_row) &&
+                    sel_row >= 1 && sel_row <= length(app.ensemble_row_pids)
                 pid = app.ensemble_row_pids[sel_row]
                 if pid > Int32(0) && pid != app.selected_particle &&
                         Int(pid) <= length(app.particles) &&
@@ -3078,6 +3080,16 @@ function _run_interactive_gui!(app::AppState, cfg::AppConfig)::Cint
     return Cint(0)
 end
 
+function _safe_load_sdf_font(
+        fpath::String, mpath::String, fallback_path::String,
+    )::SDFFontAtlas
+    return try
+        load_sdf_font(fpath; mono_path = mpath, fallback_path = fallback_path)
+    catch
+        empty_sdf_atlas()
+    end
+end
+
 function _load_gui_atlas()::SDFFontAtlas
     for cand in (
             joinpath(dirname(Sys.BINDIR), "assets", "fonts", BAKED_ATLAS_FILENAME),
@@ -3102,9 +3114,7 @@ function _load_gui_atlas()::SDFFontAtlas
         mpath = isfile(cand1) ? cand1 : (isfile(cand2) ? cand2 : "")
     end
     isempty(fpath) && return empty_sdf_atlas()
-    return load_sdf_font(
-        fpath; mono_path = mpath, fallback_path = _default_fallback_font_path(),
-    )
+    return _safe_load_sdf_font(fpath, mpath, _default_fallback_font_path())
 end
 
 function _render_app_to_png!(

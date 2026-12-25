@@ -1750,6 +1750,16 @@ end
             write(bad_tpfa, UInt8[0x01, 0x02, 0x03, 0x04])
             @test !read_baked_atlas(bad_tpfa).loaded
 
+            # Font-load failure falls back to empty_sdf_atlas() without throwing
+            fb_missing = TestParticleGUI._safe_load_sdf_font(
+                joinpath(tmp, "missing.ttf"), "", "",
+            )
+            @test fb_missing isa SDFFontAtlas && !fb_missing.loaded
+            bad_ttf = joinpath(tmp, "bad.ttf")
+            write(bad_ttf, UInt8[0x01, 0x02, 0x03, 0x04])
+            fb_corrupt = TestParticleGUI._safe_load_sdf_font(bad_ttf, "", "")
+            @test fb_corrupt isa SDFFontAtlas && !fb_corrupt.loaded
+
             # Render full screenshot using baked atlas without FreeType
             app_b = AppState(; scenario = Int32(1), plot_mode = Int32(5))
             shot_baked = joinpath(tmp, "baked_ensemble.png")
@@ -1797,6 +1807,19 @@ end
             )
             @test p_err
 
+            ens_csv = joinpath(tmp, "ens.csv")
+            c_err, c_msg = TestParticleGUI.dispatch_agent_tool!(
+                app_e,
+                "export_outputs",
+                TestParticleGUI.j_obj(
+                    "kind" => TestParticleGUI.j_str("plot_csv"),
+                    "path" => TestParticleGUI.j_str(ens_csv),
+                ),
+            )
+            @test c_err &&
+                occursin("Ensemble", TestParticleGUI.json_string(c_msg)) &&
+                !isfile(ens_csv)
+
             # Steady-frame allocation gate on Ensemble RichTable & narrow 820x640 reflow
             ui_e = UIContext(baked, InputState())
             list_e = DrawList(65536)
@@ -1821,6 +1844,20 @@ end
                 list_e, app_e, ui_e, 820.0f0, 640.0f0, metrics_e,
             )
             @test alloc_narrow <= 256
+
+            # Idle Ensemble frame must not overwrite sidebar Add/Dup selection
+            push!(app_e.particles, ParticleSpec())
+            new_pid = Int32(length(app_e.particles))
+            app_e.selected_particle = new_pid
+            @test table_is_row_selected(app_e.ensemble_table.state, 3)
+            TestParticleGUI.render_app!(
+                list_e, app_e, ui_e, 1280.0f0, 800.0f0, metrics_e,
+            )
+            @test app_e.selected_particle == new_pid
+            pop!(app_e.particles)
+            app_e.selected_particle = Int32(2)
+            TestParticleGUI._rebuild_particle_ui_cache!(app_e)
+            TestParticleGUI.refresh_simulation!(app_e)
 
             # Responsive narrow & wide screenshots across modes
             for (fname, w, h, pm) in (

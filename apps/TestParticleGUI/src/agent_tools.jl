@@ -1363,10 +1363,11 @@ function _tool_export_outputs(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal
             j_obj("status" => j_str(app.export_status_str), "files" => j_arr(files)),
         )
     elseif kind == "plot_csv"
-        if app.plot_mode == Int32(4)
+        if app.plot_mode > Int32(3)
+            mode_lbl = app.plot_mode == Int32(4) ? "Field Slice" : "Ensemble"
             return _tool_text_result(
                 "plot_csv exports 1D telemetry charts (plot_mode 1..3); " *
-                    "current plot_mode is Field Slice.";
+                    "current plot_mode is " * mode_lbl * ".";
                 is_error = true,
             )
         end
