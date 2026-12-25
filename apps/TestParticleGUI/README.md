@@ -57,7 +57,7 @@ julia --project=apps/TestParticleGUI apps/TestParticleGUI/run.jl
 Prebuilt native bundles (compiled with `JuliaC.jl --trim=safe`, no Julia installation required) are attached to `TestParticleGUI-v*` entries on [GitHub Releases](https://github.com/henry2004y/TestParticle.jl/releases):
 
 - **Windows (`x86_64`)**: extract `testparticle-gui-windows-x86_64.zip` and double-click `TestParticleGUI.exe` (if SmartScreen prompts on first launch, choose **More info → Run anyway**; CLI flags also work via `bin\testparticle-gui.exe`).
-- **macOS (`arm64`)**: open `testparticle-gui-macos-aarch64.dmg`, drag `TestParticleGUI.app` to **Applications**, and launch it. Because the release is currently unsigned/unnotarized, click **Open Anyway** in **System Settings → Privacy & Security** or run `xattr -cr /Applications/TestParticleGUI.app` (CLI path: `/Applications/TestParticleGUI.app/Contents/MacOS/testparticle-gui`). To install without browser quarantine prompts, download and copy via Terminal (replace `<TAG>` with a release tag such as `TestParticleGUI-v0.2.0`):
+- **macOS (`arm64`)**: open `testparticle-gui-macos-aarch64.dmg`, drag `TestParticleGUI.app` to **Applications**, and launch it. Because the release is currently unsigned/unnotarized, click **Open Anyway** in **System Settings → Privacy & Security** or run `xattr -cr /Applications/TestParticleGUI.app` (CLI path: `/Applications/TestParticleGUI.app/Contents/MacOS/testparticle-gui`). To install without browser quarantine prompts, download and copy via Terminal (replace `<TAG>` with the desired `TestParticleGUI-v*` release tag):
 
   ```bash
   curl -fLO https://github.com/henry2004y/TestParticle.jl/releases/download/<TAG>/testparticle-gui-macos-aarch64.dmg
