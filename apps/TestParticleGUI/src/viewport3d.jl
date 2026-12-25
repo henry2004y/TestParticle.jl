@@ -40,6 +40,61 @@ end
     return right, up, fwd
 end
 
+struct _ViewportProj
+    center::Vec3f
+    inv_span::Float32
+    right::NTuple{3, Float32}
+    up::NTuple{3, Float32}
+    fwd::NTuple{3, Float32}
+    cx::Float32
+    cy::Float32
+    scale0::Float32
+end
+
+@inline function _make_viewport_proj(
+        cam::Camera3D,
+        bmin::Vec3,
+        bmax::Vec3,
+        r::Rect,
+    )::_ViewportProj
+    center = Vec3f(
+        Float32(0.5 * (bmin.x + bmax.x)),
+        Float32(0.5 * (bmin.y + bmax.y)),
+        Float32(0.5 * (bmin.z + bmax.z)),
+    )
+    span = max(
+        Float32(bmax.x - bmin.x),
+        Float32(bmax.y - bmin.y),
+        Float32(bmax.z - bmin.z),
+        1.0f-3,
+    )
+    inv_span = 1.0f0 / (0.55f0 * span)
+    right, up, fwd = _camera_basis(cam.az, cam.el)
+    cx = r.x + 0.5f0 * r.w
+    cy = r.y + 0.5f0 * r.h
+    scale0 = 0.42f0 * min(r.w, r.h) * cam.zoom
+    return _ViewportProj(center, inv_span, right, up, fwd, cx, cy, scale0)
+end
+
+@inline function _project_point(
+        p::_ViewportProj,
+        x::Float64,
+        y::Float64,
+        z::Float64,
+    )::NTuple{3, Float32}
+    nx = (Float32(x) - p.center.x) * p.inv_span
+    ny = (Float32(y) - p.center.y) * p.inv_span
+    nz = (Float32(z) - p.center.z) * p.inv_span
+
+    u = nx * p.right[1] + ny * p.right[2] + nz * p.right[3]
+    v = nx * p.up[1] + ny * p.up[2] + nz * p.up[3]
+    d = nx * p.fwd[1] + ny * p.fwd[2] + nz * p.fwd[3]
+
+    persp = 1.0f0 / (1.0f0 - clamp(d * 0.22f0, -0.65f0, 0.65f0))
+    scale = p.scale0 * persp
+    return (p.cx + u * scale, p.cy - v * scale, d)
+end
+
 @inline function project_point(
         cam::Camera3D,
         center::Vec3f,
@@ -49,20 +104,18 @@ end
         y::Float64,
         z::Float64,
     )::NTuple{3, Float32}
-    nx = (Float32(x) - center.x) * inv_span
-    ny = (Float32(y) - center.y) * inv_span
-    nz = (Float32(z) - center.z) * inv_span
-
     right, up, fwd = _camera_basis(cam.az, cam.el)
-    u = nx * right[1] + ny * right[2] + nz * right[3]
-    v = nx * up[1] + ny * up[2] + nz * up[3]
-    d = nx * fwd[1] + ny * fwd[2] + nz * fwd[3]
-
-    persp = 1.0f0 / (1.0f0 - clamp(d * 0.22f0, -0.65f0, 0.65f0))
-    scale = 0.42f0 * min(r.w, r.h) * cam.zoom * persp
-    sx = r.x + 0.5f0 * r.w + u * scale
-    sy = r.y + 0.5f0 * r.h - v * scale
-    return (sx, sy, d)
+    p = _ViewportProj(
+        center,
+        inv_span,
+        right,
+        up,
+        fwd,
+        r.x + 0.5f0 * r.w,
+        r.y + 0.5f0 * r.h,
+        0.42f0 * min(r.w, r.h) * cam.zoom,
+    )
+    return _project_point(p, x, y, z)
 end
 
 function handle_viewport_input!(
@@ -161,10 +214,7 @@ end
 
 function _draw_wire_polyline_circle!(
         list::DrawList,
-        cam::Camera3D,
-        center::Vec3f,
-        inv_span::Float32,
-        r::Rect,
+        proj::_ViewportProj,
         col::ColorRGBA,
         width::Float32,
         axis_mode::Int,
@@ -183,7 +233,7 @@ function _draw_wire_polyline_circle!(
         else
             wx, wy, wz = rad * ct * cp, rad * ct * sp, rad * st
         end
-        sx, sy, _ = project_point(cam, center, inv_span, r, wx, wy, wz)
+        sx, sy, _ = _project_point(proj, wx, wy, wz)
         if i > 0
             draw!(list, Line(Vec2(prev_x, prev_y), Vec2(sx, sy)), Stroke(col, width))
         end
@@ -195,21 +245,16 @@ end
 
 function _draw_dipole_guides!(
         list::DrawList,
-        cam::Camera3D,
-        center::Vec3f,
-        inv_span::Float32,
-        r::Rect,
+        proj::_ViewportProj,
         l_shell::Float64,
         light_mode::Bool,
     )::Nothing
     earth_col = light_mode ? rgba(37, 99, 235, 110) : rgba(96, 165, 250, 120)
-    _draw_wire_polyline_circle!(
-        list, cam, center, inv_span, r, earth_col, 1.3f0, 1, 0.0, 48
-    )
+    _draw_wire_polyline_circle!(list, proj, earth_col, 1.3f0, 1, 0.0, 48)
     for m in 0:3
         phi = Float64(m) * (Float64(pi) / 4.0)
         _draw_wire_polyline_circle!(
-            list, cam, center, inv_span, r, with_alpha(earth_col, 0x58), 1.0f0, 2, phi, 48
+            list, proj, with_alpha(earth_col, 0x58), 1.0f0, 2, phi, 48
         )
     end
 
@@ -227,8 +272,8 @@ function _draw_dipole_guides!(
             lat = -lat_max + 2.0 * lat_max * frac
             sl, cl = sincos(lat)
             rad = l_shell * cl * cl
-            sx, sy, _ = project_point(
-                cam, center, inv_span, r, rad * cl * cp, rad * cl * sp, rad * sl
+            sx, sy, _ = _project_point(
+                proj, rad * cl * cp, rad * cl * sp, rad * sl
             )
             if il > 0
                 draw!(list, Line(Vec2(prev_x, prev_y), Vec2(sx, sy)), Stroke(fl_col, 1.0f0))
@@ -242,10 +287,7 @@ end
 
 function _draw_plane_grid!(
         list::DrawList,
-        cam::Camera3D,
-        center::Vec3f,
-        inv_span::Float32,
-        r::Rect,
+        proj::_ViewportProj,
         bmin::Vec3,
         bmax::Vec3,
         z_plane::Float64,
@@ -260,18 +302,18 @@ function _draw_plane_grid!(
     for i in 0:n_lines
         f = Float64(i) / Float64(n_lines)
         gx = x0 + f * (x1 - x0)
-        sx0, sy0, _ = project_point(cam, center, inv_span, r, gx, y0, z_plane)
-        sx1, sy1, _ = project_point(cam, center, inv_span, r, gx, y1, z_plane)
+        sx0, sy0, _ = _project_point(proj, gx, y0, z_plane)
+        sx1, sy1, _ = _project_point(proj, gx, y1, z_plane)
         draw!(list, Line(Vec2(sx0, sy0), Vec2(sx1, sy1)), Stroke(grid_col, 1.0f0))
 
         gy = y0 + f * (y1 - y0)
-        tx0, ty0, _ = project_point(cam, center, inv_span, r, x0, gy, z_plane)
-        tx1, ty1, _ = project_point(cam, center, inv_span, r, x1, gy, z_plane)
+        tx0, ty0, _ = _project_point(proj, x0, gy, z_plane)
+        tx1, ty1, _ = _project_point(proj, x1, gy, z_plane)
         draw!(list, Line(Vec2(tx0, ty0), Vec2(tx1, ty1)), Stroke(grid_col, 1.0f0))
     end
     if xline_highlight
-        ax0, ay0, _ = project_point(cam, center, inv_span, r, 0.0, y0, 0.0)
-        ax1, ay1, _ = project_point(cam, center, inv_span, r, 0.0, y1, 0.0)
+        ax0, ay0, _ = _project_point(proj, 0.0, y0, 0.0)
+        ax1, ay1, _ = _project_point(proj, 0.0, y1, 0.0)
         draw!(
             list,
             Line(Vec2(ax0, ay0), Vec2(ax1, ay1)),
@@ -283,18 +325,17 @@ end
 
 function _draw_triad!(
         list::DrawList,
-        atlas::SDFFontAtlas,
+        ui::UIContext,
         cam::Camera3D,
         r::Rect,
-        light_mode::Bool,
     )::Nothing
     ox = r.x + 42.0f0
     oy = r.y + r.h - 42.0f0
     len = 24.0f0
     right, up, _ = _camera_basis(cam.az, cam.el)
 
-    bg_col = light_mode ? rgba(248, 250, 252, 210) : rgba(12, 19, 34, 200)
-    bd_col = light_mode ? rgba(148, 163, 184, 140) : rgba(56, 189, 248, 70)
+    bg_col = with_alpha(ui.tokens.surface_overlay, 0xd8)
+    bd_col = ui.theme.border
     draw!(list, Circle(ox, oy, 30.0f0), Fill(bg_col))
     draw!(list, Circle(ox, oy, 30.0f0), Stroke(bd_col, 1.0f0))
 
@@ -311,17 +352,14 @@ function _draw_triad!(
         draw!(list, Line(Vec2(ox, oy), Vec2(ex, ey)), Stroke(col, 2.0f0))
         lx = ox + u * (len + 7.0f0) - 3.5f0
         ly = oy - v * (len + 7.0f0) - 5.5f0
-        draw_sdf_text!(list, atlas, lx, ly, lbl, 11.0f0, col; bold = true)
+        draw_sdf_text!(list, ui.atlas, lx, ly, lbl, 11.0f0, col; bold = true)
     end
     return nothing
 end
 
 function _draw_boundary_wireframe!(
         list::DrawList,
-        cam::Camera3D,
-        center::Vec3f,
-        inv_span::Float32,
-        r::Rect,
+        proj::_ViewportProj,
         bc::BoundaryConfig,
         light_mode::Bool,
     )::Nothing
@@ -352,18 +390,18 @@ function _draw_boundary_wireframe!(
         for (a, b) in edges
             ca = corners[a]
             cb = corners[b]
-            ax, ay, _ = project_point(cam, center, inv_span, r, ca[1], ca[2], ca[3])
-            bx, by, _ = project_point(cam, center, inv_span, r, cb[1], cb[2], cb[3])
+            ax, ay, _ = _project_point(proj, ca[1], ca[2], ca[3])
+            bx, by, _ = _project_point(proj, cb[1], cb[2], cb[3])
             draw!(list, Line(Vec2(ax, ay), Vec2(bx, by)), Stroke(col, 1.3f0))
         end
     else
         for (axis_m, phi) in ((1, 0.0), (2, 0.0), (2, 0.5 * Float64(pi)))
             _draw_wire_polyline_circle!(
-                list, cam, center, inv_span, r, col, 1.3f0, axis_m, phi, 48, bc.r_max,
+                list, proj, col, 1.3f0, axis_m, phi, 48, bc.r_max,
             )
             if bc.kind == Int32(BC_ABSORBING_SHELL) && bc.r_min > 0.0
                 _draw_wire_polyline_circle!(
-                    list, cam, center, inv_span, r, with_alpha(col, 0x80),
+                    list, proj, with_alpha(col, 0x80),
                     1.1f0, axis_m, phi, 48, bc.r_min,
                 )
             end
@@ -374,10 +412,7 @@ end
 
 function _draw_single_orbit!(
         list::DrawList,
-        cam::Camera3D,
-        center::Vec3f,
-        inv_span::Float32,
-        r::Rect,
+        proj::_ViewportProj,
         data::TrajectoryData,
         n_draw::Int,
         use_b_grad::Bool,
@@ -387,23 +422,15 @@ function _draw_single_orbit!(
         head_r::Float32,
         light_mode::Bool,
     )::Nothing
-    n_total = length(data.xs)
     n_draw >= 2 || return nothing
-    b_min_v = 0.0
-    b_span = 0.0
-    use_b_color = false
-    if use_b_grad && !isempty(data.bmag)
-        b_min_v, b_max_v = extrema(data.bmag)
-        b_span = b_max_v - b_min_v
-        use_b_color = b_span > 1.0e-9
-    end
+    b_min_v = data.bmag_min
+    b_span = data.bmag_max - b_min_v
+    use_b_color = use_b_grad && !isempty(data.bmag) && b_span > 1.0e-9
 
     prev_x = 0.0f0
     prev_y = 0.0f0
     @inbounds for i in 1:n_draw
-        sx, sy, _ = project_point(
-            cam, center, inv_span, r, data.xs[i], data.ys[i], data.zs[i],
-        )
+        sx, sy, _ = _project_point(proj, data.xs[i], data.ys[i], data.zs[i])
         is_break = i <= length(data.periodic_breaks) && data.periodic_breaks[i]
         if i > 1 && !is_break
             col = if use_b_color
@@ -428,10 +455,7 @@ end
 
 function _draw_single_gc!(
         list::DrawList,
-        cam::Camera3D,
-        center::Vec3f,
-        inv_span::Float32,
-        r::Rect,
+        proj::_ViewportProj,
         data::TrajectoryData,
         n_draw::Int,
         gc_col::ColorRGBA,
@@ -444,9 +468,7 @@ function _draw_single_gc!(
     drawn_gc = 0
     @inbounds for i in 1:ngc
         data.gc_ts[i] > t_cur && i > 1 && break
-        sx, sy, _ = project_point(
-            cam, center, inv_span, r, data.gc_xs[i], data.gc_ys[i], data.gc_zs[i],
-        )
+        sx, sy, _ = _project_point(proj, data.gc_xs[i], data.gc_ys[i], data.gc_zs[i])
         if i > 1
             draw!(list, Line(Vec2(prev_x, prev_y), Vec2(sx, sy)), Stroke(gc_col, 2.2f0))
         end
@@ -457,6 +479,28 @@ function _draw_single_gc!(
     if drawn_gc >= 1
         draw!(list, Circle(prev_x, prev_y, 3.6f0), Fill(gc_col))
     end
+    return nothing
+end
+
+function _draw_viewport_backdrop!(
+        list::DrawList,
+        ui::UIContext,
+        r::Rect,
+        light_mode::Bool,
+    )::Nothing
+    th = ui.theme
+    rr = RoundedRect(r.x, r.y, r.w, r.h, th.radius_md)
+    if light_mode
+        draw!(list, rr, Fill(th.surface))
+    else
+        draw!(list, rr, GradientFill(th.bg, th.surface_alt, 90.0f0, true))
+    end
+    draw!(
+        list,
+        rr,
+        PanelPaint(th; tokens = ui.tokens, elevation = ELEV_NONE);
+        fill_body = false,
+    )
     return nothing
 end
 
@@ -473,7 +517,12 @@ function _draw_viewport_chrome!(
         light_mode::Bool,
     )::Nothing
     th = ui.theme
-    _draw_triad!(list, ui.atlas, cam, r, light_mode)
+    _draw_triad!(list, ui, cam, r)
+
+    hud_style = surface_style(
+        ui, SURFACE_FLOATING_NAV;
+        radius = 6.0f0, blur_radius = 0.0f0, elevation = ELEV_SM,
+    )
 
     scen_idx = clamp(Int(params.scenario), 1, length(SCENARIO_NAMES))
     base_title = isempty(hud_label) ? SCENARIO_NAMES[scen_idx] : hud_label
@@ -485,10 +534,7 @@ function _draw_viewport_chrome!(
     pill_h = 42.0f0
     px = r.x + 12.0f0
     py = r.y + 10.0f0
-    pill_bg = light_mode ? rgba(248, 250, 252, 224) : rgba(12, 19, 34, 212)
-    pill_bd = light_mode ? rgba(148, 163, 184, 150) : rgba(56, 189, 248, 90)
-    draw!(list, RoundedRect(px, py, pill_w, pill_h, 6.0f0), Fill(pill_bg))
-    draw!(list, RoundedRect(px, py, pill_w, pill_h, 6.0f0), Stroke(pill_bd, 1.0f0))
+    draw_glass!(list, Rect(px, py, pill_w, pill_h), hud_style)
     draw_sdf_text!(
         list, ui.atlas, px + 10.0f0, py + 6.0f0, hud_title, 13.0f0, th.text; bold = true,
     )
@@ -499,8 +545,7 @@ function _draw_viewport_chrome!(
     lx = r.x + r.w - leg_w - 12.0f0
     ly = r.y + 10.0f0
     if lx > px + pill_w + 10.0f0
-        draw!(list, RoundedRect(lx, ly, leg_w, leg_h, 6.0f0), Fill(pill_bg))
-        draw!(list, RoundedRect(lx, ly, leg_w, leg_h, 6.0f0), Stroke(pill_bd, 1.0f0))
+        draw_glass!(list, Rect(lx, ly, leg_w, leg_h), hud_style)
         orb_c = _lerp_orbit_color(0.25f0, light_mode)
         draw!(list, Circle(lx + 14.0f0, ly + 12.0f0, 4.0f0), Fill(orb_c))
         draw_sdf_text!(
@@ -530,64 +575,38 @@ function draw_viewport3d!(
         is_custom::Bool = !isempty(hud_label),
     )::Nothing
     (r.w <= 8.0f0 || r.h <= 8.0f0) && return nothing
-    th = ui.theme
 
-    if light_mode
-        draw!(list, RoundedRect(r.x, r.y, r.w, r.h, th.radius_md), Fill(th.surface))
-    else
-        draw!(
-            list,
-            RoundedRect(r.x, r.y, r.w, r.h, th.radius_md),
-            GradientFill(rgba(7, 11, 24), rgba(15, 23, 44), 90.0f0, true),
-        )
-    end
-    draw!(list, RoundedRect(r.x, r.y, r.w, r.h, th.radius_md), Stroke(th.border, 1.0f0))
+    _draw_viewport_backdrop!(list, ui, r, light_mode)
 
     bmin = data.bounds_min
     bmax = data.bounds_max
-    cx = Float32(0.5 * (bmin.x + bmax.x))
-    cy = Float32(0.5 * (bmin.y + bmax.y))
-    cz = Float32(0.5 * (bmin.z + bmax.z))
-    center = Vec3f(cx, cy, cz)
-    span = max(
-        Float32(bmax.x - bmin.x),
-        Float32(bmax.y - bmin.y),
-        Float32(bmax.z - bmin.z),
-        1.0f-3,
-    )
-    inv_span = 1.0f0 / (0.55f0 * span)
+    proj = _make_viewport_proj(cam, bmin, bmax, r)
 
     if params.show_guides
         grid_col = light_mode ? rgba(15, 23, 42, 24) : rgba(56, 189, 248, 28)
         if !is_custom && params.scenario == Int32(SCENARIO_DIPOLE)
-            _draw_dipole_guides!(list, cam, center, inv_span, r, params.p3, light_mode)
+            _draw_dipole_guides!(list, proj, params.p3, light_mode)
         elseif !is_custom && params.scenario == Int32(SCENARIO_XLINE)
-            _draw_plane_grid!(
-                list, cam, center, inv_span, r, bmin, bmax, 0.0, grid_col, true,
-            )
+            _draw_plane_grid!(list, proj, bmin, bmax, 0.0, grid_col, true)
         else
-            _draw_plane_grid!(
-                list, cam, center, inv_span, r, bmin, bmax, bmin.z, grid_col, false,
-            )
+            _draw_plane_grid!(list, proj, bmin, bmax, bmin.z, grid_col, false)
         end
     end
 
-    _draw_boundary_wireframe!(
-        list, cam, center, inv_span, r, data.boundary_snap, light_mode,
-    )
+    _draw_boundary_wireframe!(list, proj, data.boundary_snap, light_mode)
 
     n_total = length(data.xs)
     n_draw = n_total > 0 ? clamp(round(Int, Float64(play_frac) * n_total), 1, n_total) : 0
     if params.show_full
         _draw_single_orbit!(
-            list, cam, center, inv_span, r, data, n_draw,
+            list, proj, data, n_draw,
             true, _lerp_orbit_color(0.25f0, light_mode), 1.7f0,
             rgba(251, 191, 36), 3.6f0, light_mode,
         )
     end
     if params.show_gc
         gc_col = light_mode ? rgba(225, 29, 72) : rgba(244, 63, 94)
-        _draw_single_gc!(list, cam, center, inv_span, r, data, n_draw, gc_col)
+        _draw_single_gc!(list, proj, data, n_draw, gc_col)
     end
 
     _draw_viewport_chrome!(
@@ -623,45 +642,20 @@ function draw_viewport3d_ensemble!(
         )
     end
     (r.w <= 8.0f0 || r.h <= 8.0f0) && return nothing
-    th = ui.theme
 
-    if light_mode
-        draw!(list, RoundedRect(r.x, r.y, r.w, r.h, th.radius_md), Fill(th.surface))
-    else
-        draw!(
-            list,
-            RoundedRect(r.x, r.y, r.w, r.h, th.radius_md),
-            GradientFill(rgba(7, 11, 24), rgba(15, 23, 44), 90.0f0, true),
-        )
-    end
-    draw!(list, RoundedRect(r.x, r.y, r.w, r.h, th.radius_md), Stroke(th.border, 1.0f0))
+    _draw_viewport_backdrop!(list, ui, r, light_mode)
 
     bmin = unified_bmin
     bmax = unified_bmax
-    center = Vec3f(
-        Float32(0.5 * (bmin.x + bmax.x)),
-        Float32(0.5 * (bmin.y + bmax.y)),
-        Float32(0.5 * (bmin.z + bmax.z)),
-    )
-    span = max(
-        Float32(bmax.x - bmin.x),
-        Float32(bmax.y - bmin.y),
-        Float32(bmax.z - bmin.z),
-        1.0f-3,
-    )
-    inv_span = 1.0f0 / (0.55f0 * span)
+    proj = _make_viewport_proj(cam, bmin, bmax, r)
 
     if params.show_guides
         grid_col = light_mode ? rgba(15, 23, 42, 24) : rgba(56, 189, 248, 28)
-        _draw_plane_grid!(
-            list, cam, center, inv_span, r, bmin, bmax, bmin.z, grid_col, false,
-        )
+        _draw_plane_grid!(list, proj, bmin, bmax, bmin.z, grid_col, false)
     end
 
     d_ref = trajectories[1]
-    _draw_boundary_wireframe!(
-        list, cam, center, inv_span, r, d_ref.boundary_snap, light_mode,
-    )
+    _draw_boundary_wireframe!(list, proj, d_ref.boundary_snap, light_mode)
 
     t_max_sim = 0.0
     @inbounds for k in eachindex(trajectories)
@@ -688,12 +682,12 @@ function draw_viewport3d_ensemble!(
         pcol = _particle_color(p_idx, light_mode)
         if params.show_full
             _draw_single_orbit!(
-                list, cam, center, inv_span, r, dk, n_draw,
+                list, proj, dk, n_draw,
                 color_by_b, pcol, 1.45f0, pcol, 3.0f0, light_mode,
             )
         end
         if params.show_gc && dk.has_gc
-            _draw_single_gc!(list, cam, center, inv_span, r, dk, n_draw, gc_col)
+            _draw_single_gc!(list, proj, dk, n_draw, gc_col)
         end
     end
 
@@ -706,12 +700,12 @@ function draw_viewport3d_ensemble!(
         head_c = color_by_b ? rgba(251, 191, 36) : pcol
         if params.show_full
             _draw_single_orbit!(
-                list, cam, center, inv_span, r, ds, n_draw,
+                list, proj, ds, n_draw,
                 color_by_b, pcol, 2.3f0, head_c, 4.0f0, light_mode,
             )
         end
         if params.show_gc && ds.has_gc
-            _draw_single_gc!(list, cam, center, inv_span, r, ds, n_draw, gc_col)
+            _draw_single_gc!(list, proj, ds, n_draw, gc_col)
         end
     end
 

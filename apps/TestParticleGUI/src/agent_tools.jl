@@ -96,33 +96,11 @@ end
 function render_app_to_png_file(
         app::AppState, path::String; width::Int = 800, height::Int = 500,
     )::Bool
-    isempty(strip(path)) && return false
-    parent = dirname(abspath(path))
-    isdir(parent) || mkpath(parent)
-    atlas = _get_agent_atlas()
-    inp = InputState()
-    ui = UIContext(atlas, inp)
-    list = DrawList(65536)
-    fb = Framebuffer(width, height)
-    metrics = AppMetrics()
-    metrics.fps = 60.0f0
-
-    was_modal = app.agent_modal_open
-    was_fd = app.file_dialog.is_open
-    app.agent_modal_open = false
-    app.file_dialog.is_open = false
-    try
-        for _ in 1:2
-            render_app!(list, app, ui, Float32(width), Float32(height), metrics)
-        end
-    finally
-        app.agent_modal_open = was_modal
-        app.file_dialog.is_open = was_fd
-    end
-    bg = app.light_mode ? light_theme().bg : dark_theme().bg
-    clear!(fb, bg)
-    execute!(fb, list, atlas)
-    return export_png(path, fb)
+    return _render_app_to_png!(
+        app, path;
+        width = width, height = height,
+        atlas = _get_agent_atlas(), hide_overlays = true,
+    )
 end
 
 function _exit_fate_slug(f::ExitFate)::String
@@ -307,7 +285,12 @@ function _state_summary_json(app::AppState)::JsonVal
         "show_gc" => j_bool(app.params.show_gc),
         "show_guides" => j_bool(app.params.show_guides),
         "color_mode" => j_str(COLOR_MODE_NAMES[cm_idx]),
-        "light_mode" => j_bool(app.light_mode),
+        "theme" => j_str(
+            THEME_PRESET_NAMES[clamp(Int(app.theme_preset), 1, length(THEME_PRESET_NAMES))],
+        ),
+        "density" => j_str(
+            DENSITY_NAMES[clamp(Int(app.ui_density), 1, length(DENSITY_NAMES))],
+        ),
         "play_frac" => j_num(app.play_frac),
         "camera" => j_obj(
             "az" => j_num(app.cam.az),
@@ -1213,9 +1196,23 @@ function _tool_set_view(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
         cm == Int32(0) && return _tool_text_result("Invalid color_mode."; is_error = true)
         new_cm = cm
     end
-    new_lm = j_has(args, "light_mode") ?
-        j_bool_field(args, "light_mode", app.light_mode) : app.light_mode
-    new_lm != app.light_mode && (plot_changed = true)
+    new_tp = app.theme_preset
+    if j_has(args, "theme")
+        tp = _match_named_choice(j_get(args, "theme"), THEME_PRESET_NAMES, Int32(0))
+        tp == Int32(0) && return _tool_text_result(
+            "Invalid theme (Dark, Light, Starship, or High Contrast)."; is_error = true,
+        )
+        new_tp = tp
+        new_tp != app.theme_preset && (plot_changed = true)
+    end
+    new_den = app.ui_density
+    if j_has(args, "density")
+        dn = _match_named_choice(j_get(args, "density"), DENSITY_NAMES, Int32(0))
+        dn == Int32(0) && return _tool_text_result(
+            "Invalid density (Compact, Standard, or Comfortable)."; is_error = true,
+        )
+        new_den = dn
+    end
     has_play_frac = j_has(args, "play_frac")
     new_play_frac = has_play_frac ?
         clamp(Float32(j_f64_field(args, "play_frac", Float64(app.play_frac))), 0.02f0, 1.0f0) :
@@ -1248,7 +1245,8 @@ function _tool_set_view(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
     end
     app.params.show_guides = new_show_guides
     app.color_mode = new_cm
-    app.light_mode = new_lm
+    app.theme_preset = new_tp
+    app.ui_density = new_den
     if has_play_frac
         app.playing = false
         app.play_frac = new_play_frac
@@ -1405,7 +1403,7 @@ function _tool_export_outputs(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal
         try
             parent = dirname(abspath(raw_path))
             isdir(parent) || mkpath(parent)
-            th = app.light_mode ? light_theme() : dark_theme()
+            th = _resolve_base_theme(app.theme_preset)
             ok = export_plot_png(
                 raw_path, app.series_views, app.plot_config, app.plot_state,
                 _get_agent_atlas();
@@ -1582,7 +1580,8 @@ function agent_tool_schemas()::JsonVal
                 "show_gc" => _schema_prop("boolean", "Show guiding center"),
                 "show_guides" => _schema_prop("boolean", "Show field guides"),
                 "color_mode" => _schema_enum(COLOR_MODE_NAMES, "Multi-particle coloring mode"),
-                "light_mode" => _schema_prop("boolean", "Light theme if true"),
+                "theme" => _schema_enum(THEME_PRESET_NAMES, "UI theme preset"),
+                "density" => _schema_enum(DENSITY_NAMES, "UI layout density preset"),
                 "play_frac" => _schema_prop("number", "Playback fraction 0.02..1.0"),
                 "sidebar_tab" => _schema_enum(SIDEBAR_TABS, "Active sidebar tab"),
             ),

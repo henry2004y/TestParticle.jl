@@ -1533,6 +1533,191 @@ end
         end
     end
 
+    @testset "Strata 1.7 themes, density, viewport, and validation" begin
+        atlas = TestParticleGUI._load_gui_atlas()
+        ui = UIContext(atlas, InputState())
+        app = AppState(; scenario = Int32(1))
+
+        # ThemePresets + ThemeTokens sync
+        elev_colors = ColorRGBA[]
+        for tp in Int32(1):Int32(4)
+            app.theme_preset = tp
+            TestParticleGUI._sync_ui_theme_and_density!(ui, app)
+            @test ui.theme == TestParticleGUI._resolve_base_theme(tp)
+            push!(elev_colors, ui.tokens.surface_elevated)
+        end
+        # Light and Dark tokens must differ (fixes direct ui.theme assignment desync)
+        @test elev_colors[1] != elev_colors[2]
+
+        # Density presets
+        for (idx, exp_den) in (
+                (Int32(1), DENSITY_COMPACT),
+                (Int32(2), DENSITY_STANDARD),
+                (Int32(3), DENSITY_COMFORTABLE),
+            )
+            app.ui_density = idx
+            TestParticleGUI._sync_ui_theme_and_density!(ui, app)
+            @test ui.tokens.density == exp_den
+        end
+
+        # CLI theme & density parsing
+        opts = TestParticleGUI._parse_cli_args(
+            ["--theme=starship", "--density=comfortable"],
+        )
+        @test opts.theme_preset == TestParticleGUI.THEME_STARSHIP
+        @test opts.ui_density == Int32(3)
+        opts_l = TestParticleGUI._parse_cli_args(["--light"])
+        @test opts_l.theme_preset == TestParticleGUI.THEME_LIGHT
+
+        # Zoom shortcuts
+        inp_z = InputState()
+        inp_z.key_mod = MOD_CTRL
+        inp_z.last_key = KEY_PLUS
+        app.ui_scale = 1.0f0
+        @test TestParticleGUI._apply_zoom_shortcut!(app, inp_z)
+        @test app.ui_scale ≈ 1.1f0
+        inp_z.last_key = KEY_MINUS
+        @test TestParticleGUI._apply_zoom_shortcut!(app, inp_z)
+        @test app.ui_scale ≈ 1.0f0
+        app.ui_scale = 1.95f0
+        inp_z.last_key = KEY_PLUS
+        @test TestParticleGUI._apply_zoom_shortcut!(app, inp_z)
+        @test app.ui_scale == 2.0f0
+        inp_z.last_key = KEY_0
+        @test TestParticleGUI._apply_zoom_shortcut!(app, inp_z)
+        @test app.ui_scale == 1.0f0
+
+        # Smart idle-wait
+        app_w = AppState(; scenario = Int32(1))
+        app_w.dirty = false
+        app_w.playing = false
+        ui_w = UIContext(atlas, InputState())
+        @test TestParticleGUI._interactive_wait_ms(app_w, ui_w, true) == Int32(0)
+        @test TestParticleGUI._interactive_wait_ms(app_w, ui_w, false) == Int32(50)
+        app_w.playing = true
+        @test TestParticleGUI._interactive_wait_ms(app_w, ui_w, false) == Int32(0)
+        app_w.playing = false
+        app_w.dirty = true
+        @test TestParticleGUI._interactive_wait_ms(app_w, ui_w, false) == Int32(0)
+        app_w.dirty = false
+        app_w.mcp.active = true
+        @test TestParticleGUI._interactive_wait_ms(app_w, ui_w, false) == Int32(16)
+        app_w.mcp.active = false
+
+        # Precomputed _ViewportProj matches project_point
+        cam = TestParticleGUI.Camera3D()
+        r = Rect(10.0f0, 20.0f0, 640.0f0, 480.0f0)
+        bmin = Vec3(-2.0, -3.0, -1.5)
+        bmax = Vec3(4.0, 1.0, 2.5)
+        proj = TestParticleGUI._make_viewport_proj(cam, bmin, bmax, r)
+        for pt in (
+                (0.0, 0.0, 0.0),
+                (1.5, -1.2, 0.7),
+                (-1.8, 0.9, 2.2),
+            )
+            a = TestParticleGUI._project_point(proj, pt[1], pt[2], pt[3])
+            b = TestParticleGUI.project_point(
+                cam, proj.center, proj.inv_span, r, pt[1], pt[2], pt[3],
+            )
+            @test a[1] ≈ b[1] atol = 1.0f-4
+            @test a[2] ≈ b[2] atol = 1.0f-4
+            @test a[3] ≈ b[3] atol = 1.0f-5
+        end
+
+        # Cached bmag_min / bmag_max match extrema(data.bmag)
+        for sc in Int32(1):Int32(4)
+            d = AppState(; scenario = sc).data
+            @test !isempty(d.bmag)
+            bmin_e, bmax_e = extrema(d.bmag)
+            @test d.bmag_min == bmin_e
+            @test d.bmag_max == bmax_e
+        end
+
+        # Inline validation helpers
+        sc_v = SolverConfig()
+        sc_v.use_dt_bounds = true
+        sc_v.dt_min = 1.0e-3
+        sc_v.dt_max = 1.0e-2
+        @test isempty(TestParticleGUI._solver_dt_bounds_err(sc_v))
+        sc_v.dt_min = 0.1
+        @test !isempty(TestParticleGUI._solver_dt_bounds_err(sc_v))
+
+        sc_v.stop_ek_min = true
+        sc_v.stop_ek_max = true
+        sc_v.ek_min_ev = 10.0
+        sc_v.ek_max_ev = 100.0
+        @test isempty(TestParticleGUI._solver_ek_bounds_err(sc_v))
+        sc_v.ek_min_ev = 100.0
+        @test !isempty(TestParticleGUI._solver_ek_bounds_err(sc_v))
+
+        bc_v = BoundaryConfig()
+        bc_v.kind = Int32(TestParticleGUI.BC_ABSORBING_BOX)
+        @test isempty(TestParticleGUI._boundary_validation_err(bc_v))
+        bc_v.lo = Vec3(5.0, -4.0, -4.0)
+        @test !isempty(TestParticleGUI._boundary_validation_err(bc_v))
+        bc_v.kind = Int32(TestParticleGUI.BC_ABSORBING_SHELL)
+        bc_v.r_min = 2.0
+        bc_v.r_max = 1.0
+        @test !isempty(TestParticleGUI._boundary_validation_err(bc_v))
+
+        app_b = AppState(; scenario = Int32(1))
+        app_b.batch_param = Int32(TestParticleGUI.BATCH_ENERGY)
+        app_b.batch_log = true
+        app_b.batch_min = 10.0
+        app_b.batch_max = 100.0
+        @test isempty(TestParticleGUI._batch_validation_err(app_b))
+        app_b.batch_min = 0.0
+        @test !isempty(TestParticleGUI._batch_validation_err(app_b))
+
+        # MCP set_view theme & density + screenshot & plot_png export
+        mktempdir() do tmp
+            for tp in Int32(1):Int32(4)
+                p = joinpath(tmp, "theme_" * string(tp) * ".png")
+                @test render_screenshot(
+                    p; scenario = Int32(1), theme_preset = tp, sidebar_tab = Int32(4),
+                )
+                @test isfile(p) && filesize(p) > 1000
+            end
+
+            is_err, _ = TestParticleGUI.dispatch_agent_tool!(
+                app,
+                "set_view",
+                TestParticleGUI.j_obj(
+                    "theme" => TestParticleGUI.j_str("Starship"),
+                    "density" => TestParticleGUI.j_str("Standard"),
+                    "plot_mode" => TestParticleGUI.j_str("Energy(t)"),
+                ),
+            )
+            @test !is_err
+            @test app.theme_preset == TestParticleGUI.THEME_STARSHIP
+            @test app.ui_density == Int32(2)
+
+            state_j = TestParticleGUI._state_summary_json(app)
+            disp_j = TestParticleGUI.j_get(state_j, "display")
+            @test TestParticleGUI.j_str_field(disp_j, "theme", "") == "Starship"
+            @test TestParticleGUI.j_str_field(disp_j, "density", "") == "Standard"
+
+            plot_out = joinpath(tmp, "starship_plot.png")
+            p_err, _ = TestParticleGUI.dispatch_agent_tool!(
+                app,
+                "export_outputs",
+                TestParticleGUI.j_obj(
+                    "kind" => TestParticleGUI.j_str("plot_png"),
+                    "path" => TestParticleGUI.j_str(plot_out),
+                ),
+            )
+            @test !p_err && isfile(plot_out) && filesize(plot_out) > 1000
+
+            bad_err, _ = TestParticleGUI.dispatch_agent_tool!(
+                app,
+                "set_view",
+                TestParticleGUI.j_obj("theme" => TestParticleGUI.j_str("Nonexistent")),
+            )
+            @test bad_err
+            @test app.theme_preset == TestParticleGUI.THEME_STARSHIP
+        end
+    end
+
     @testset "Escape key behavior" begin
         inp = InputState()
         inp.quit = true
@@ -1649,7 +1834,16 @@ end
         app = AppState(; scenario = Int32(1))
         metrics = AppMetrics()
         metrics.fps = 60.0f0
-        @test _bench_steady_frame!(list, app, ui, metrics) <= 256
+        for tp in Int32(1):Int32(4)
+            app.theme_preset = tp
+            @test _bench_steady_frame!(list, app, ui, metrics) <= 256
+        end
+        app.theme_preset = TestParticleGUI.THEME_DARK
+        for tab in Int32(1):Int32(4)
+            app.sidebar_tab = tab
+            @test _bench_steady_frame!(list, app, ui, metrics) <= 256
+        end
+        app.sidebar_tab = Int32(1)
 
         mktempdir() do tmp
             app.mcp.config_dir = tmp
