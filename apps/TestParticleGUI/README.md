@@ -8,7 +8,7 @@ Standalone pure-Julia interactive desktop GUI for charged particle tracing, buil
   - **Preset**: 4 ready-to-explore scenarios (**Earth Dipole**, **ExB Drift**, **Reconnection X-Line**, **Curvature Drift**) with live parameter sliders.
   - **Custom Setup**: Full control over orbit model (`FullOrbit` / `Relativistic`), multiple particles (editable list with per-particle species, `Cartesian` or field-aligned `Pitch/Energy` initial conditions, and a **Batch Generator** for pitch/energy/phase/position sweeps), and duration.
 - **Solver Tab**:
-  - Choose pusher (`Boris`, `MB4`, `MB6`), stepping mode (`Fixed` with `Steps/gyro` or `Manual dt`, vs local-gyroperiod `Adaptive` with `Steps/gyro` and optional `dt min`/`dt max` bounds), and stopping criteria (`Max steps` and optional `Ek min` / `Ek max` energy cutoffs) across both Preset and Custom modes.
+  - Choose pusher (`Boris`, `MB4`, `MB6`, and relativistic `Vay`, `HigueraCary`), stepping mode (`Fixed` with `Steps/gyro` or `Manual dt`, vs local-gyroperiod `Adaptive` with `Steps/gyro` and optional `dt min`/`dt max` bounds), and stopping criteria (`Max steps` and optional `Ek min` / `Ek max` energy cutoffs) across both Preset and Custom modes.
 - **Boundary Conditions**:
   - `Open`, `Absorbing Box`, `Reflecting Box`, `Periodic Box`, `Absorbing Sphere`, and `Absorbing Shell` with 3D wireframe overlays and `ExitFate` reporting.
 - **EM Field Tab**:
@@ -238,7 +238,7 @@ Add one of the following snippets to Antigravity's `mcp_config.json` or Gemini C
 | `set_preset` | Setup | Switch to `Earth Dipole`, `ExB Drift`, `Reconnection X-Line`, or `Curvature Drift`; set `species`, `p1..p4`, or named aliases (`ek_mev`, `pitch_deg`, `l_shell`, `t_end`, etc.). |
 | `set_field` | Setup | Set EM field `source` to `preset`, `analytical` (`code` / `template` evaluated in the zero-`eval` bytecode VM; returns compiler errors on failure), or `file` (`.vtk`, `.vti`, `.vtr`, `.field` with `interp_order` and `use_grid_bounds`). |
 | `set_particles` | Setup | Set Custom mode `relativistic`, `t_end`, and either an explicit `particles` array (up to 32) or a `batch` sweep (`param`: `pitch\|energy\|phase\|x\|y\|z`, `count`, `min`, `max`, `log_scale`). |
-| `set_solver` | Setup | Configure `pusher` (`Boris`, `MB4`, `MB6`), `step_mode` (`Fixed`, `Adaptive`), `steps_per_gyro`, `manual_dt`, `dt_min`/`dt_max`, `max_steps`, and `ek_min_ev`/`ek_max_ev` cutoffs. |
+| `set_solver` | Setup | Configure `pusher` (`Boris`, `MB4`, `MB6`, `Vay`, `HigueraCary`), `step_mode` (`Fixed`, `Adaptive`), `steps_per_gyro`, `manual_dt`, `dt_min`/`dt_max`, `max_steps`, and `ek_min_ev`/`ek_max_ev` cutoffs. |
 | `set_boundary` | Setup | Configure `kind` (`Open`, `Absorbing Box`, `Reflecting Box`, `Periodic Box`, `Absorbing Sphere`, `Absorbing Shell`), `lo`, `hi`, `r_min`, `r_max`, `show_wireframe`. |
 | `set_view` | View | Set `camera` (`az`, `el`, `zoom` or `reset_camera`), `plot_mode`, `plot_scope`, `slice_plane`, `slice_qty`, `slice_frac`, `show_full`, `show_gc`, `show_guides`, `color_mode`, `theme`, `density`, `play_frac`, `sidebar_tab`. |
 | `capture_screenshot` | Output | Render the live 3D viewport + telemetry panel to PNG (`width`, `height`, optional `path` on disk, and/or inline `image/png` with `return_image = true`). |

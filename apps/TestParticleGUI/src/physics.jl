@@ -545,6 +545,10 @@ end
     return r, v, false
 end
 
+@inline function _is_relativistic_pusher(solver::Int32)::Bool
+    return solver == Int32(SOLVER_VAY) || solver == Int32(SOLVER_HIGUERA_CARY)
+end
+
 @inline function _update_vel(
         v::Vec3, r::Vec3, dt::Float64, t::Float64, q2m::Float64,
         fm::FieldModel, solver::Int32, relativistic::Bool, inv_c2::Float64,
@@ -565,6 +569,10 @@ end
         relativistic ?
             update_velocity_multistep(vt, et, bt, qdt2m, inv_c2, 4, Val(6)) :
             update_velocity_multistep(vt, et, bt, qdt2m, 4, Val(6))
+    elseif solver == Int32(SOLVER_VAY)
+        update_velocity_vay(vt, et, bt, qdt2m, inv_c2)
+    elseif solver == Int32(SOLVER_HIGUERA_CARY)
+        update_velocity_higuera_cary(vt, et, bt, qdt2m, inv_c2)
     else
         relativistic ?
             update_velocity_boris(vt, et, bt, qdt2m, inv_c2) :
@@ -577,8 +585,9 @@ end
         v_half::Vec3, r::Vec3, dt::Float64, t::Float64, q2m::Float64,
         fm::FieldModel, solver::Int32, relativistic::Bool, inv_c2::Float64,
     )::Tuple{Vec3, Vec3}
-    v_half_new = _update_vel(v_half, r, dt, t, q2m, fm, solver, relativistic, inv_c2)
-    gamma = relativistic ? sqrt(1.0 + norm2(v_half_new) * inv_c2) : 1.0
+    eff_rel = relativistic || _is_relativistic_pusher(solver)
+    v_half_new = _update_vel(v_half, r, dt, t, q2m, fm, solver, eff_rel, inv_c2)
+    gamma = eff_rel ? sqrt(1.0 + norm2(v_half_new) * inv_c2) : 1.0
     r_new = r + v_half_new * (dt / gamma)
     return r_new, v_half_new
 end
@@ -620,6 +629,7 @@ function _trace_boris_loop!(
         dt_last::Float64 = 0.0,
     )::Tuple{Vector{Float64}, Vector{State6}, Vector{Bool}, ExitFate, Int64}
     inv_c2 = inv(C_SI^2)
+    eff_rel = relativistic || _is_relativistic_pusher(solver)
     is_box = bnd.kind == Int32(BC_REFLECTING_BOX) || bnd.kind == Int32(BC_PERIODIC_BOX)
     is_abs = bnd.kind == Int32(BC_ABSORBING_BOX) ||
         bnd.kind == Int32(BC_ABSORBING_SPHERE) ||
@@ -637,7 +647,7 @@ function _trace_boris_loop!(
         end
     end
 
-    ef0 = _energy_fate(u_vel, sc, relativistic, inv_c2)
+    ef0 = _energy_fate(u_vel, sc, eff_rel, inv_c2)
     if ef0 != FATE_ACTIVE
         return Float64[0.0], State6[State6(r, u_vel)], Bool[false], ef0, Int64(0)
     end
@@ -658,7 +668,7 @@ function _trace_boris_loop!(
 
     dt_init = (nt == Int64(0) && has_last) ? dt_last : dt
     v_half = _update_vel(
-        u_vel, r, -0.5 * dt_init, 0.0, q2m, fm, solver, relativistic, inv_c2,
+        u_vel, r, -0.5 * dt_init, 0.0, q2m, fm, solver, eff_rel, inv_c2,
     )
     if !isfinite3(v_half)
         push!(ts, 0.0)
@@ -679,7 +689,7 @@ function _trace_boris_loop!(
         if is_tail && nt > Int64(0)
             if !have_u_cur
                 u_cur = _update_vel(
-                    v_half, r, 0.5 * dt, t_cur, q2m, fm, solver, relativistic, inv_c2,
+                    v_half, r, 0.5 * dt, t_cur, q2m, fm, solver, eff_rel, inv_c2,
                 )
                 if !isfinite3(u_cur)
                     push!(ts, t_cur)
@@ -690,7 +700,7 @@ function _trace_boris_loop!(
                 have_u_cur = true
             end
             v_half = _update_vel(
-                u_cur, r, -0.5 * dt_step, t_cur, q2m, fm, solver, relativistic, inv_c2,
+                u_cur, r, -0.5 * dt_step, t_cur, q2m, fm, solver, eff_rel, inv_c2,
             )
             if !isfinite3(v_half)
                 push!(ts, t_cur)
@@ -701,7 +711,7 @@ function _trace_boris_loop!(
         end
 
         r_new, v_half_new = _advance_boris(
-            v_half, r, dt_step, t_vel, q2m, fm, solver, relativistic, inv_c2,
+            v_half, r, dt_step, t_vel, q2m, fm, solver, eff_rel, inv_c2,
         )
         t_next = is_tail ? (Float64(nt) * dt + dt_last) : (Float64(it) * dt)
         if !(isfinite3(r_new) && isfinite3(v_half_new))
@@ -717,7 +727,7 @@ function _trace_boris_loop!(
                 if !have_u_cur
                     u_cur = _update_vel(
                         v_half, r, 0.5 * dt_step, t_cur, q2m, fm, solver,
-                        relativistic, inv_c2,
+                        eff_rel, inv_c2,
                     )
                 end
                 if isempty(ts) || ts[end] != t_cur
@@ -740,7 +750,7 @@ function _trace_boris_loop!(
             if !have_u_cur
                 u_cur = _update_vel(
                     v_half, r, 0.5 * dt_step, t_cur, q2m, fm, solver,
-                    relativistic, inv_c2,
+                    eff_rel, inv_c2,
                 )
             end
             if isempty(ts) || ts[end] != t_cur
@@ -755,7 +765,7 @@ function _trace_boris_loop!(
         if is_abs || need_save || check_energy
             u_node = _update_vel(
                 v_next, r_next, 0.5 * dt_step, t_next, q2m, fm, solver,
-                relativistic, inv_c2,
+                eff_rel, inv_c2,
             )
             if !isfinite3(u_node)
                 push!(ts, t_next)
@@ -765,7 +775,7 @@ function _trace_boris_loop!(
             end
             u_cur = u_node
             have_u_cur = true
-            ef = _energy_fate(u_node, sc, relativistic, inv_c2)
+            ef = _energy_fate(u_node, sc, eff_rel, inv_c2)
             if ef != FATE_ACTIVE
                 push!(ts, t_next)
                 push!(us, State6(r_next, u_node))
@@ -837,6 +847,7 @@ function _trace_boris_adaptive_loop!(
         Vector{Float64}, Vector{State6}, Vector{Bool}, ExitFate, Int64, Float64, Float64,
     }
     inv_c2 = inv(C_SI^2)
+    eff_rel = relativistic || _is_relativistic_pusher(solver)
     is_box = bnd.kind == Int32(BC_REFLECTING_BOX) || bnd.kind == Int32(BC_PERIODIC_BOX)
     is_abs = bnd.kind == Int32(BC_ABSORBING_BOX) ||
         bnd.kind == Int32(BC_ABSORBING_SPHERE) ||
@@ -855,7 +866,7 @@ function _trace_boris_adaptive_loop!(
         end
     end
 
-    ef0 = _energy_fate(u_vel, sc, relativistic, inv_c2)
+    ef0 = _energy_fate(u_vel, sc, eff_rel, inv_c2)
     if ef0 != FATE_ACTIVE
         return Float64[0.0], State6[State6(r, u_vel)], Bool[false], ef0,
             Int64(0), 0.0, 0.0
@@ -874,7 +885,7 @@ function _trace_boris_adaptive_loop!(
     push!(breaks, false)
 
     dt_prev = _propose_adaptive_dt(
-        fm, r, u_vel, 0.0, q2m, spg, dt_min, dt_max, t_end, relativistic, inv_c2,
+        fm, r, u_vel, 0.0, q2m, spg, dt_min, dt_max, t_end, eff_rel, inv_c2,
     )
     if !isfinite(dt_prev) || dt_prev <= 0.0
         push!(ts, 0.0)
@@ -884,7 +895,7 @@ function _trace_boris_adaptive_loop!(
     end
 
     v_half = _update_vel(
-        u_vel, r, -0.5 * dt_prev, 0.0, q2m, fm, solver, relativistic, inv_c2,
+        u_vel, r, -0.5 * dt_prev, 0.0, q2m, fm, solver, eff_rel, inv_c2,
     )
     if !isfinite3(v_half)
         push!(ts, 0.0)
@@ -913,7 +924,7 @@ function _trace_boris_adaptive_loop!(
             u_ref = have_u_cur ? u_cur : v_half
             dt_new = _propose_adaptive_dt(
                 fm, r, u_ref, t_cur, q2m, spg, dt_min, dt_max, t_rem,
-                relativistic, inv_c2,
+                eff_rel, inv_c2,
             )
             if !isfinite(dt_new) || dt_new <= 0.0
                 push!(ts, t_cur)
@@ -925,7 +936,7 @@ function _trace_boris_adaptive_loop!(
                 if !have_u_cur
                     u_cur = _update_vel(
                         v_half, r, 0.5 * dt_prev, t_cur, q2m, fm, solver,
-                        relativistic, inv_c2,
+                        eff_rel, inv_c2,
                     )
                     if !isfinite3(u_cur)
                         push!(ts, t_cur)
@@ -938,7 +949,7 @@ function _trace_boris_adaptive_loop!(
                 end
                 v_half = _update_vel(
                     u_cur, r, -0.5 * dt_new, t_cur, q2m, fm, solver,
-                    relativistic, inv_c2,
+                    eff_rel, inv_c2,
                 )
                 if !isfinite3(v_half)
                     push!(ts, t_cur)
@@ -955,7 +966,7 @@ function _trace_boris_adaptive_loop!(
         dt_prev > dt_max_used && (dt_max_used = dt_prev)
 
         r_new, v_half_new = _advance_boris(
-            v_half, r, dt_prev, t_cur, q2m, fm, solver, relativistic, inv_c2,
+            v_half, r, dt_prev, t_cur, q2m, fm, solver, eff_rel, inv_c2,
         )
         t_next = t_cur + dt_prev
         if !(isfinite3(r_new) && isfinite3(v_half_new))
@@ -971,7 +982,7 @@ function _trace_boris_adaptive_loop!(
                 if !have_u_cur
                     u_cur = _update_vel(
                         v_half, r, 0.5 * dt_prev, t_cur, q2m, fm, solver,
-                        relativistic, inv_c2,
+                        eff_rel, inv_c2,
                     )
                 end
                 if isempty(ts) || ts[end] != t_cur
@@ -994,7 +1005,7 @@ function _trace_boris_adaptive_loop!(
             if !have_u_cur
                 u_cur = _update_vel(
                     v_half, r, 0.5 * dt_prev, t_cur, q2m, fm, solver,
-                    relativistic, inv_c2,
+                    eff_rel, inv_c2,
                 )
             end
             if isempty(ts) || ts[end] != t_cur
@@ -1008,10 +1019,10 @@ function _trace_boris_adaptive_loop!(
         steps_taken = it
         is_last = (t_end - t_next) <= t_tol || it == max_steps
         need_save = t_next >= next_save_t || is_last
-        if relativistic || is_abs || need_save || check_energy
+        if eff_rel || is_abs || need_save || check_energy
             u_node = _update_vel(
                 v_next, r_next, 0.5 * dt_prev, t_next, q2m, fm, solver,
-                relativistic, inv_c2,
+                eff_rel, inv_c2,
             )
             if !isfinite3(u_node)
                 push!(ts, t_next)
@@ -1021,7 +1032,7 @@ function _trace_boris_adaptive_loop!(
             end
             u_cur = u_node
             have_u_cur = true
-            ef = _energy_fate(u_node, sc, relativistic, inv_c2)
+            ef = _energy_fate(u_node, sc, eff_rel, inv_c2)
             if ef != FATE_ACTIVE
                 push!(ts, t_next)
                 push!(us, State6(r_next, u_node))
@@ -1648,8 +1659,11 @@ function run_simulation!(
 
         r0 = Vec3(1.0, 0.0, 0.0)
         v0 = Vec3(0.0, vy0, 0.15)
+        rel = _is_relativistic_pusher(params.solver)
+        gamma0 = rel ? inv(sqrt(max(1.0e-12, 1.0 - norm2(v0) / C_SI^2))) : 1.0
+        u0 = rel ? gamma0 * v0 : v0
         b_mag = norm3(b0)
-        t_gyro = 2.0 * Float64(pi) / (abs(q2m) * b_mag)
+        t_gyro = 2.0 * Float64(pi) * gamma0 / (abs(q2m) * b_mag)
         dt_max = min(0.05, t_gyro / 40.0)
 
         if solver_cfg === nothing
@@ -1658,8 +1672,8 @@ function run_simulation!(
                 min_nt = Int64(200), max_nt = Int64(50_000), max_pts = Int64(1000),
             )
             ts, us, breaks, fate, steps_taken = _trace_boris_loop!(
-                fm, r0, v0, q2m, grid.dt, grid.nt, grid.stride, bnd,
-                params.solver, false;
+                fm, r0, u0, q2m, grid.dt, grid.nt, grid.stride, bnd,
+                params.solver, rel;
                 hit_max_steps_cap = grid.capped,
             )
             dt_used = grid.dt
@@ -1669,8 +1683,8 @@ function run_simulation!(
             capped = grid.capped
         else
             res = _run_boris_with_config!(
-                fm, r0, v0, q2m, m_val, t_end, dt_max, 40.0, bnd,
-                params.solver, false, solver_cfg;
+                fm, r0, u0, q2m, m_val, t_end, dt_max, 40.0, bnd,
+                params.solver, rel, solver_cfg;
                 min_nt = Int64(200), max_pts = Int64(1000),
             )
             ts, us, breaks, fate = res.ts, res.us, res.breaks, res.fate
@@ -1703,7 +1717,7 @@ function run_simulation!(
         can_err = !(bc.kind == Int32(BC_PERIODIC_BOX) && !iszero3(e0))
         _populate_common!(
             data, ts, us, breaks, fm, e0, q_val, m_val, 1.0, energy_scale, 1.0e9;
-            compute_energy_err = can_err,
+            relativistic = rel, compute_energy_err = can_err,
         )
 
         if params.show_gc && bc.kind == Int32(BC_OPEN)
@@ -1807,9 +1821,12 @@ function run_simulation!(
 
         r0 = Vec3(1.0, 0.0, 0.0)
         v0 = Vec3(0.0, vy0, vz0)
+        rel = _is_relativistic_pusher(params.solver)
+        gamma0 = rel ? inv(sqrt(max(1.0e-12, 1.0 - norm2(v0) / C_SI^2))) : 1.0
+        u0 = rel ? gamma0 * v0 : v0
         _, b0_vec = eval_eb!(fm, r0, 0.0)
         b_mag = norm3(b0_vec)
-        t_gyro = 2.0 * Float64(pi) / (abs(q2m) * b_mag)
+        t_gyro = 2.0 * Float64(pi) * gamma0 / (abs(q2m) * b_mag)
         dt_max = min(0.05, t_gyro / 40.0)
 
         if solver_cfg === nothing
@@ -1818,8 +1835,8 @@ function run_simulation!(
                 min_nt = Int64(200), max_nt = Int64(50_000), max_pts = Int64(1000),
             )
             ts, us, breaks, fate, steps_taken = _trace_boris_loop!(
-                fm, r0, v0, q2m, grid.dt, grid.nt, grid.stride, bnd,
-                params.solver, false;
+                fm, r0, u0, q2m, grid.dt, grid.nt, grid.stride, bnd,
+                params.solver, rel;
                 hit_max_steps_cap = grid.capped,
             )
             dt_used = grid.dt
@@ -1829,8 +1846,8 @@ function run_simulation!(
             capped = grid.capped
         else
             res = _run_boris_with_config!(
-                fm, r0, v0, q2m, m_val, t_end, dt_max, 40.0, bnd,
-                params.solver, false, solver_cfg;
+                fm, r0, u0, q2m, m_val, t_end, dt_max, 40.0, bnd,
+                params.solver, rel, solver_cfg;
                 min_nt = Int64(200), max_pts = Int64(1000),
             )
             ts, us, breaks, fate = res.ts, res.us, res.breaks, res.fate
@@ -1862,14 +1879,15 @@ function run_simulation!(
         energy_scale = 1.0e9 / EV_SI
         _populate_common!(
             data, ts, us, breaks, fm, Vec3(0.0, 0.0, 0.0), q_val, m_val,
-            1.0, energy_scale, 1.0e9,
+            1.0, energy_scale, 1.0e9;
+            relativistic = rel,
         )
 
         if params.show_gc && bc.kind == Int32(BC_OPEN) && ts[end] > 0.0
             gc_dt = min(0.05, max(ts[end] / 200.0, 1.0e-5))
             _trace_gc_rk4!(
-                data, r0, v0, q_val, m_val, fm, ts[end], gc_dt, 1.0;
-                max_nt = Int64(1200), max_pts = Int64(600),
+                data, r0, u0, q_val, m_val, fm, ts[end], gc_dt, 1.0;
+                relativistic = rel, max_nt = Int64(1200), max_pts = Int64(600),
             )
             _expand_bounds_for_gc!(data)
         else
@@ -2159,7 +2177,8 @@ function _solve_single_custom!(
     t0_ns = time_ns()
     data.error_msg = ""
 
-    ic = _prepare_particle_ic(p, custom.relativistic, fm)
+    eff_rel = custom.relativistic || _is_relativistic_pusher(params.solver)
+    ic = _prepare_particle_ic(p, eff_rel, fm)
     if !ic.ok
         data.error_msg = ic.err
         return false
@@ -2174,7 +2193,7 @@ function _solve_single_custom!(
 
     res = _run_boris_with_config!(
         fm, ic.r0, ic.u_vec, ic.q2m, ic.m, t_end, dt_auto, spg, bnd,
-        params.solver, custom.relativistic, sc_cfg;
+        params.solver, eff_rel, sc_cfg;
         min_nt = Int64(200), max_pts = max_pts,
     )
     _validate_finite_trajectory!(data, res.ts, res.us) || return false
@@ -2207,7 +2226,7 @@ function _solve_single_custom!(
     _populate_common!(
         data, res.ts, res.us, res.breaks, fm, fm.e_const, ic.q, ic.m,
         length_scale, energy_scale, b_scale;
-        relativistic = custom.relativistic, compute_energy_err = can_err,
+        relativistic = eff_rel, compute_energy_err = can_err,
     )
 
     if compute_gc && params.show_gc && has_gyro && res.ts[end] > 0.0 &&
@@ -2215,7 +2234,7 @@ function _solve_single_custom!(
         gc_dt = min(max(t_gyro, res.ts[end] / 400.0), max(res.ts[end] / 150.0, 1.0e-6))
         _trace_gc_rk4!(
             data, ic.r0, ic.u_vec, ic.q, ic.m, fm, res.ts[end], gc_dt, length_scale;
-            relativistic = custom.relativistic,
+            relativistic = eff_rel,
             max_nt = gc_max_nt, max_pts = gc_max_pts,
         )
         _expand_bounds_for_gc!(data)
@@ -2257,8 +2276,9 @@ function run_custom_simulation!(
         return nothing
     end
 
+    eff_rel = custom.relativistic || _is_relativistic_pusher(params.solver)
     p = particle_from_custom(custom)
-    ic = _prepare_particle_ic(p, custom.relativistic, fm)
+    ic = _prepare_particle_ic(p, eff_rel, fm)
     if !ic.ok
         data.error_msg = ic.err
         return nothing
@@ -2319,10 +2339,11 @@ function run_custom_ensemble!(
             bc.kind == Int32(BC_PERIODIC_BOX)
         ref_scale = max(ref_scale, norm3(bc.lo), norm3(bc.hi))
     end
+    eff_rel = custom.relativistic || _is_relativistic_pusher(params.solver)
     max_ke0_ev = 0.0
     max_b0 = 0.0
     for idx in enabled_idxs
-        ic = _prepare_particle_ic(particles[idx], custom.relativistic, fm)
+        ic = _prepare_particle_ic(particles[idx], eff_rel, fm)
         if !ic.ok
             msg = length(enabled_idxs) > 1 ?
                 ("Particle #" * string(idx) * ": " * ic.err) : ic.err

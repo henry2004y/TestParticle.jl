@@ -9,6 +9,8 @@ end
     SOLVER_BORIS = Int32(1)
     SOLVER_MB4 = Int32(2)
     SOLVER_MB6 = Int32(3)
+    SOLVER_VAY = Int32(4)
+    SOLVER_HIGUERA_CARY = Int32(5)
 end
 
 @enum SetupMode::Int32 begin
@@ -69,7 +71,7 @@ const SCENARIO_NAMES = String[
     "Curvature Drift",
 ]
 
-const SOLVER_NAMES = String["Boris", "MB4", "MB6"]
+const SOLVER_NAMES = String["Boris", "MB4", "MB6", "Vay", "HigueraCary"]
 const SPECIES_NAMES = String["Proton", "Electron"]
 const SETUP_MODE_NAMES = String["Preset", "Custom"]
 const IC_MODE_NAMES = String["Cartesian", "Pitch/Energy"]

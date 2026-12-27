@@ -1181,15 +1181,15 @@ function _render_solver_tab!(ui::UIContext, app::AppState)::Nothing
     m = density_metrics(ui)
     ctrl_h = max(m.button_h, 26.0f0)
 
-    ui_label!(ui, "Boris Pusher"; size_px = 12.0f0, color = th.text_muted)
+    ui_label!(ui, "Particle Pusher"; size_px = 12.0f0, color = th.text_muted)
     pusher_id = widget_id("tp_sol_pusher")
-    new_solver = ui_segmented!(
-        ui, pusher_id, SOLVER_NAMES, app.params.solver;
-        height = ctrl_h,
+    new_solver = ui_dropdown!(
+        ui, pusher_id, app.params.solver, SOLVER_NAMES;
+        width = 230.0f0, height = ctrl_h,
     )
     ui_tooltip!(
         ui, pusher_id,
-        "Boris (2nd order), MB4 (4th order), MB6 (6th order) symplectic pushers",
+        "Boris / MB4 / MB6 (symplectic) or Vay / HigueraCary (relativistic exact ExB)",
     )
     if new_solver != app.params.solver
         app.params.solver = new_solver
@@ -1197,6 +1197,17 @@ function _render_solver_tab!(ui::UIContext, app::AppState)::Nothing
         if app.setup_mode == Int32(SETUP_PRESET) || app.auto_run
             app.dirty = true
         end
+    end
+    if app.params.solver == Int32(SOLVER_VAY)
+        ui_label!(
+            ui, "Relativistic (Vay 2008): exact ExB drift.";
+            size_px = 11.0f0, color = th.text_muted,
+        )
+    elseif app.params.solver == Int32(SOLVER_HIGUERA_CARY)
+        ui_label!(
+            ui, "Relativistic (Higuera-Cary 2017): volume-preserving.";
+            size_px = 11.0f0, color = th.text_muted,
+        )
     end
 
     ui_label!(ui, "Time Stepping"; size_px = 12.0f0, color = th.text_muted)
@@ -1404,6 +1415,12 @@ function _render_custom_controls!(ui::UIContext, app::AppState)::Nothing
     if new_m != m_idx
         c.relativistic = (new_m == Int32(2))
         _mark_custom_edited!(app)
+    end
+    if !c.relativistic && _is_relativistic_pusher(app.params.solver)
+        ui_label!(
+            ui, "Relativistic active (required by selected pusher).";
+            size_px = 11.0f0, color = th.text_muted,
+        )
     end
 
     nv_t, ok_t = _spin_row!(

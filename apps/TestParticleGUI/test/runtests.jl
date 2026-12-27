@@ -401,6 +401,76 @@ end
         @test isempty(d_el.error_msg)
         @test d_el.exit_fate == TestParticleGUI.FATE_ENERGY_LOW
         @test d_el.energy[end] <= 5.0
+
+        # Relativistic Vay and HigueraCary pushers (presets + exact ExB drift)
+        for sv in (
+                Int32(TestParticleGUI.SOLVER_VAY),
+                Int32(TestParticleGUI.SOLVER_HIGUERA_CARY),
+            )
+            p_dip = SimParams(; scenario = Int32(TestParticleGUI.SCENARIO_DIPOLE))
+            p_dip.solver = sv
+            p_dip.p4 = 2.0
+            d_fix = TrajectoryData()
+            run_simulation!(d_fix, p_dip, bc)
+            @test isempty(d_fix.error_msg)
+            @test d_fix.rel_energy_err < 1.0e-3
+            @test d_fix.exit_fate == TestParticleGUI.FATE_ACTIVE
+
+            d_vad = TrajectoryData()
+            run_simulation!(d_vad, p_dip, bc; solver_cfg = sc_ad)
+            @test isempty(d_vad.error_msg)
+            @test d_vad.was_adaptive
+            @test d_vad.rel_energy_err < 1.0e-3
+            @test d_vad.exit_fate == TestParticleGUI.FATE_ACTIVE
+
+            for sc_id in (
+                    Int32(TestParticleGUI.SCENARIO_EXB),
+                    Int32(TestParticleGUI.SCENARIO_CURVATURE),
+                )
+                p_sc = SimParams(; scenario = sc_id)
+                p_sc.solver = sv
+                p_sc.p4 = 10.0
+                d_sc = TrajectoryData()
+                run_simulation!(d_sc, p_sc, bc)
+                @test isempty(d_sc.error_msg)
+                @test d_sc.rel_energy_err < 1.0e-4
+                @test d_sc.exit_fate == TestParticleGUI.FATE_ACTIVE
+            end
+
+            # Exact relativistic ExB drift preservation (v_d = 0.8 c along +x)
+            c0 = TestParticleGUI.C_SI
+            b0 = 1.0e-2
+            v_exb = 0.8 * c0
+            ey = v_exb * b0
+            fm_exb = compile_analytical_fields("Bz = $(b0)\nEy = $(ey)")
+            @test isempty(fm_exb.error_msg)
+            p_exb = SimParams(; scenario = Int32(TestParticleGUI.SCENARIO_EXB))
+            p_exb.solver = sv
+            c_on = CustomConfig()
+            c_on.relativistic = true
+            c_on.species_idx = Int32(2)
+            c_on.x0 = 0.0; c_on.y0 = 0.0; c_on.z0 = 0.0
+            c_on.vx0 = v_exb; c_on.vy0 = 0.0; c_on.vz0 = 0.0
+            c_on.t_end = 1.0e-8
+            c_off = TestParticleGUI.copy_custom_config(c_on)
+            c_off.relativistic = false
+            sc_exb = SolverConfig()
+            sc_exb.step_mode = Int32(TestParticleGUI.STEP_FIXED)
+            sc_exb.fixed_dt_mode = Int32(TestParticleGUI.DT_AUTO_GYRO)
+            sc_exb.steps_per_gyro = Int32(8)
+            d_on = TrajectoryData()
+            d_off = TrajectoryData()
+            run_custom_simulation!(d_on, p_exb, c_on, bc, fm_exb; solver_cfg = sc_exb)
+            run_custom_simulation!(d_off, p_exb, c_off, bc, fm_exb; solver_cfg = sc_exb)
+            @test isempty(d_on.error_msg)
+            @test isempty(d_off.error_msg)
+            @test d_on.vxs[end] ≈ v_exb atol = 1.0e-3 * c0
+            @test abs(d_on.vys[end]) < 1.0e-3 * c0
+            @test abs(d_on.vzs[end]) < 1.0e-3 * c0
+            @test d_off.xs == d_on.xs
+            @test d_off.vxs == d_on.vxs
+            @test d_off.energy == d_on.energy
+        end
     end
 
     @testset "BorisPushersCore delegation" begin
@@ -457,6 +527,26 @@ end
                         Int32(TestParticleGUI.SOLVER_MB6), true,
                         TestParticleGUI.update_velocity_multistep(
                             vt, et, bt, qdt2m, inv_c2, 4, Val(6),
+                        ),
+                    ),
+                    (
+                        Int32(TestParticleGUI.SOLVER_VAY), false,
+                        TestParticleGUI.update_velocity_vay(vt, et, bt, qdt2m, inv_c2),
+                    ),
+                    (
+                        Int32(TestParticleGUI.SOLVER_VAY), true,
+                        TestParticleGUI.update_velocity_vay(vt, et, bt, qdt2m, inv_c2),
+                    ),
+                    (
+                        Int32(TestParticleGUI.SOLVER_HIGUERA_CARY), false,
+                        TestParticleGUI.update_velocity_higuera_cary(
+                            vt, et, bt, qdt2m, inv_c2,
+                        ),
+                    ),
+                    (
+                        Int32(TestParticleGUI.SOLVER_HIGUERA_CARY), true,
+                        TestParticleGUI.update_velocity_higuera_cary(
+                            vt, et, bt, qdt2m, inv_c2,
                         ),
                     ),
                 )
@@ -1065,6 +1155,64 @@ end
             @test !is_err
             @test app.params.solver == Int32(TestParticleGUI.SOLVER_MB4)
 
+            # Vay and HigueraCary via MCP (aliases, flags, and invalid rejections)
+            for (p_arg, exp_sv, exp_name) in (
+                    ("Vay", Int32(TestParticleGUI.SOLVER_VAY), "Vay"),
+                    (
+                        "HigueraCary",
+                        Int32(TestParticleGUI.SOLVER_HIGUERA_CARY),
+                        "HigueraCary",
+                    ),
+                    (
+                        "higuera-cary",
+                        Int32(TestParticleGUI.SOLVER_HIGUERA_CARY),
+                        "HigueraCary",
+                    ),
+                    ("HC", Int32(TestParticleGUI.SOLVER_HIGUERA_CARY), "HigueraCary"),
+                )
+                is_e_p, _ = TestParticleGUI.dispatch_agent_tool!(
+                    app,
+                    "set_solver",
+                    TestParticleGUI.j_obj("pusher" => TestParticleGUI.j_str(p_arg)),
+                )
+                @test !is_e_p
+                @test app.params.solver == exp_sv
+                is_e_s, c_s = TestParticleGUI.dispatch_agent_tool!(
+                    app, "get_state", TestParticleGUI.j_obj(),
+                )
+                @test !is_e_s
+                ok_ps, _, ps_val = TestParticleGUI.json_parse(
+                    TestParticleGUI.j_str_field(c_s.arr[1], "text"),
+                )
+                @test ok_ps
+                sol_obj = TestParticleGUI.j_get(ps_val, "solver")
+                cust_obj = TestParticleGUI.j_get(ps_val, "custom")
+                @test TestParticleGUI.j_str_field(sol_obj, "pusher") == exp_name
+                @test TestParticleGUI.j_bool_field(sol_obj, "relativistic_only", false)
+                @test TestParticleGUI.j_bool_field(
+                    cust_obj, "effective_relativistic", false,
+                )
+            end
+
+            undo_bad_p = length(app.agent_undo_stack)
+            prev_sv_p = app.params.solver
+            for bad_p in ("", "NoSuchPusher")
+                is_e_bp, _ = TestParticleGUI.dispatch_agent_tool!(
+                    app,
+                    "set_solver",
+                    TestParticleGUI.j_obj("pusher" => TestParticleGUI.j_str(bad_p)),
+                )
+                @test is_e_bp
+                @test app.params.solver == prev_sv_p
+                @test length(app.agent_undo_stack) == undo_bad_p
+            end
+
+            for _ in 1:4
+                ok_up, _ = TestParticleGUI.undo_agent_edit!(app)
+                @test ok_up
+            end
+            @test app.params.solver == Int32(TestParticleGUI.SOLVER_MB4)
+
             undo_bc = length(app.agent_undo_stack)
             prev_bc_kind = app.bc.kind
             is_err_bc, _ = TestParticleGUI.dispatch_agent_tool!(
@@ -1415,6 +1563,7 @@ end
                             "get_state", "set_preset", "set_field", "set_particles",
                             "set_solver", "set_boundary", "analyze_trajectories",
                             "eval_field", "set_view", "capture_screenshot", "export_outputs",
+                            "Vay", "HigueraCary",
                         )
                         @test occursin(tname, b_list)
                     end
@@ -2067,6 +2216,19 @@ end
         for tab in Int32(1):Int32(4)
             app.sidebar_tab = tab
             @test _bench_steady_frame!(list, app, ui, metrics) <= 256
+        end
+        app_rel = AppState(; scenario = Int32(2), setup_mode = Int32(2))
+        app_rel.custom.relativistic = false
+        for sv in (
+                Int32(TestParticleGUI.SOLVER_VAY),
+                Int32(TestParticleGUI.SOLVER_HIGUERA_CARY),
+            )
+            app_rel.params.solver = sv
+            TestParticleGUI._rebuild_solver_summary!(app_rel)
+            for tab in (Int32(1), Int32(2))
+                app_rel.sidebar_tab = tab
+                @test _bench_steady_frame!(list, app_rel, ui, metrics) <= 256
+            end
         end
         app.sidebar_tab = Int32(1)
 
