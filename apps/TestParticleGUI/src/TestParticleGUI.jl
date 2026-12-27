@@ -1,5 +1,6 @@
 module TestParticleGUI
 
+using BorisPushersCore: update_velocity_boris, update_velocity_multistep
 using Inflate: inflate_zlib
 using Strata
 

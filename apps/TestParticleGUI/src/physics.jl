@@ -545,91 +545,6 @@ end
     return r, v, false
 end
 
-@inline function _boris_rotate(u_minus::Vec3, t_rot::Vec3)::Vec3
-    t_mag2 = norm2(t_rot)
-    s_rot = (2.0 / (1.0 + t_mag2)) * t_rot
-    u_prime = u_minus + cross3(u_minus, t_rot)
-    return u_minus + cross3(u_prime, s_rot)
-end
-
-@inline function _update_vel_boris(
-        u::Vec3, e_val::Vec3, b_val::Vec3, qdt2m::Float64, inv_c2::Float64,
-        relativistic::Bool,
-    )::Vec3
-    qe2m = qdt2m * e_val
-    u_minus = u + qe2m
-    if relativistic
-        gamma_minus = sqrt(1.0 + norm2(u_minus) * inv_c2)
-        return _boris_rotate(u_minus, (qdt2m / gamma_minus) * b_val) + qe2m
-    end
-    return _boris_rotate(u_minus, qdt2m * b_val) + qe2m
-end
-
-@inline function _hyper_boris_factors(
-        t_mag2::Float64, order_n::Int,
-    )::Tuple{Float64, Float64}
-    if order_n == 4
-        return 1.0 + t_mag2 / 3.0, -1.0 / 3.0
-    elseif order_n == 6
-        return 1.0 + t_mag2 / 3.0 + 2.0 * t_mag2 * t_mag2 / 15.0,
-            -1.0 / 3.0 - 2.0 * t_mag2 / 15.0
-    end
-    return 1.0, 0.0
-end
-
-@inline function _multistep_rotation_coeffs(
-        t_n::Vec3, n::Int,
-    )::NTuple{4, Float64}
-    t_n_mag2 = norm2(t_n)
-    if t_n_mag2 < 1.0e-8
-        nn = Float64(n)
-        c1 = 1.0 - (2.0 * nn * nn) * t_n_mag2
-        nt1 = 2.0 * nn
-        nt3 = 4.0 * nn * nn * nn
-        c6 = (nt1 + nt3) / 3.0
-        c2 = nt1 - c6 * t_n_mag2
-        c3 = 2.0 * nn * nn - (4.0 * nn * nn + 2.0 * nn * nn * nn * nn) / 3.0 * t_n_mag2
-        return c1, c2, c3, c6
-    end
-    t_n_mag = sqrt(t_n_mag2)
-    alpha_n = atan(t_n_mag)
-    sin_na, cos_na = sincos(Float64(n) * alpha_n)
-    sin_2na = 2.0 * sin_na * cos_na
-    cos_2na = cos_na * cos_na - sin_na * sin_na
-    c1 = cos_2na
-    c2 = sin_2na / t_n_mag
-    c3 = 2.0 * sin_na * sin_na / t_n_mag2
-    c6 = (Float64(2 * n) - c2) / t_n_mag2
-    return c1, c2, c3, c6
-end
-
-@inline function _update_vel_multistep(
-        v::Vec3, e_val::Vec3, b_val::Vec3, q2m::Float64, dt::Float64,
-        n::Int, order_n::Int, relativistic::Bool, inv_c2::Float64,
-    )::Vec3
-    if !relativistic
-        factor = q2m * dt / Float64(2 * n)
-        t_n = factor * b_val
-        e_n = factor * e_val
-        f_n, e_corr = _hyper_boris_factors(norm2(t_n), order_n)
-        e_n = f_n * e_n + (e_corr * dot3(e_n, t_n)) * t_n
-        t_n = f_n * t_n
-        c1, c2, c3, c6 = _multistep_rotation_coeffs(t_n, n)
-        t_coeff = muladd(c3, dot3(v, t_n), c6 * dot3(e_n, t_n))
-        return c1 * v + c2 * (cross3(v, t_n) + e_n) + c3 * cross3(e_n, t_n) + t_coeff * t_n
-    end
-    half_qdt2m = 0.5 * q2m * dt
-    qe2m = half_qdt2m * e_val
-    u_minus = v + qe2m
-    gamma_minus = sqrt(1.0 + norm2(u_minus) * inv_c2)
-    t_n = (half_qdt2m / (Float64(n) * gamma_minus)) * b_val
-    f_n, _ = _hyper_boris_factors(norm2(t_n), order_n)
-    t_n = f_n * t_n
-    c1, c2, c3, _ = _multistep_rotation_coeffs(t_n, n)
-    u_plus = c1 * u_minus + c2 * cross3(u_minus, t_n) + (c3 * dot3(u_minus, t_n)) * t_n
-    return u_plus + qe2m
-end
-
 @inline function _update_vel(
         v::Vec3, r::Vec3, dt::Float64, t::Float64, q2m::Float64,
         fm::FieldModel, solver::Int32, relativistic::Bool, inv_c2::Float64,
@@ -638,12 +553,24 @@ end
     if fm.kind == FIELD_KIND_EXPR && fm.expr.domain_err
         return Vec3(NaN, NaN, NaN)
     end
-    if solver == Int32(SOLVER_MB4)
-        return _update_vel_multistep(v, e_val, b_val, q2m, dt, 2, 4, relativistic, inv_c2)
+    vt = _to_tup3(v)
+    et = _to_tup3(e_val)
+    bt = _to_tup3(b_val)
+    qdt2m = 0.5 * q2m * dt
+    res = if solver == Int32(SOLVER_MB4)
+        relativistic ?
+            update_velocity_multistep(vt, et, bt, qdt2m, inv_c2, 2, Val(4)) :
+            update_velocity_multistep(vt, et, bt, qdt2m, 2, Val(4))
     elseif solver == Int32(SOLVER_MB6)
-        return _update_vel_multistep(v, e_val, b_val, q2m, dt, 4, 6, relativistic, inv_c2)
+        relativistic ?
+            update_velocity_multistep(vt, et, bt, qdt2m, inv_c2, 4, Val(6)) :
+            update_velocity_multistep(vt, et, bt, qdt2m, 4, Val(6))
+    else
+        relativistic ?
+            update_velocity_boris(vt, et, bt, qdt2m, inv_c2) :
+            update_velocity_boris(vt, et, bt, qdt2m)
     end
-    return _update_vel_boris(v, e_val, b_val, 0.5 * q2m * dt, inv_c2, relativistic)
+    return _from_tup3(res)
 end
 
 @inline function _advance_boris(

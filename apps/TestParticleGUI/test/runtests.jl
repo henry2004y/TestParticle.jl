@@ -403,6 +403,72 @@ end
         @test d_el.energy[end] <= 5.0
     end
 
+    @testset "BorisPushersCore delegation" begin
+        function _check_vel_alloc(
+                v::Vec3, r::Vec3, dt::Float64, q2m::Float64, fm::FieldModel,
+                solver::Int32, rel::Bool, inv_c2::Float64,
+            )::Int
+            TestParticleGUI._update_vel(v, r, dt, 0.0, q2m, fm, solver, rel, inv_c2)
+            return @allocated TestParticleGUI._update_vel(
+                v, r, dt, 0.0, q2m, fm, solver, rel, inv_c2,
+            )
+        end
+
+        let fm = compile_analytical_fields("Bz = 1.0e-8\nEx = 2.0e-9"),
+                r = Vec3(0.5, -0.2, 0.1),
+                v = Vec3(1.2e5, -3.4e4, 5.6e4),
+                q2m = TestParticleGUI.Q_PROTON / TestParticleGUI.M_PROTON,
+                dt = 0.05,
+                inv_c2 = inv(TestParticleGUI.C_SI^2)
+            e_val, b_val = eval_eb!(fm, r, 0.0)
+            vt = TestParticleGUI._to_tup3(v)
+            et = TestParticleGUI._to_tup3(e_val)
+            bt = TestParticleGUI._to_tup3(b_val)
+            qdt2m = 0.5 * q2m * dt
+
+            for (solver, rel, ref) in (
+                    (
+                        Int32(TestParticleGUI.SOLVER_BORIS), false,
+                        TestParticleGUI.update_velocity_boris(vt, et, bt, qdt2m),
+                    ),
+                    (
+                        Int32(TestParticleGUI.SOLVER_BORIS), true,
+                        TestParticleGUI.update_velocity_boris(vt, et, bt, qdt2m, inv_c2),
+                    ),
+                    (
+                        Int32(TestParticleGUI.SOLVER_MB4), false,
+                        TestParticleGUI.update_velocity_multistep(
+                            vt, et, bt, qdt2m, 2, Val(4),
+                        ),
+                    ),
+                    (
+                        Int32(TestParticleGUI.SOLVER_MB4), true,
+                        TestParticleGUI.update_velocity_multistep(
+                            vt, et, bt, qdt2m, inv_c2, 2, Val(4),
+                        ),
+                    ),
+                    (
+                        Int32(TestParticleGUI.SOLVER_MB6), false,
+                        TestParticleGUI.update_velocity_multistep(
+                            vt, et, bt, qdt2m, 4, Val(6),
+                        ),
+                    ),
+                    (
+                        Int32(TestParticleGUI.SOLVER_MB6), true,
+                        TestParticleGUI.update_velocity_multistep(
+                            vt, et, bt, qdt2m, inv_c2, 4, Val(6),
+                        ),
+                    ),
+                )
+                got = TestParticleGUI._update_vel(
+                    v, r, dt, 0.0, q2m, fm, solver, rel, inv_c2,
+                )
+                @test got === Vec3(ref[1], ref[2], ref[3])
+                @test _check_vel_alloc(v, r, dt, q2m, fm, solver, rel, inv_c2) == 0
+            end
+        end
+    end
+
     @testset "Multi-particle ensemble and batch generator" begin
         base = ParticleSpec()
         batch_p = generate_particle_batch(
@@ -1948,6 +2014,7 @@ end
         deps = proj["deps"]
         compat = proj["compat"]
         @test haskey(compat, "julia")
+        @test haskey(deps, "BorisPushersCore")
         @test !haskey(deps, "SciMLBase")
         for dep in keys(deps)
             @test haskey(compat, dep)

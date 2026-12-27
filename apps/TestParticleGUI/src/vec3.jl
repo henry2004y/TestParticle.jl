@@ -42,6 +42,9 @@ const MU0_OVER_4PI = 1.0e-7
 @inline Base.:*(a::Vec3, s::Float64)::Vec3 = Vec3(a.x * s, a.y * s, a.z * s)
 @inline Base.:/(a::Vec3, s::Float64)::Vec3 = Vec3(a.x / s, a.y / s, a.z / s)
 
+@inline _to_tup3(v::Vec3)::NTuple{3, Float64} = (v.x, v.y, v.z)
+@inline _from_tup3(t::NTuple{3, Float64})::Vec3 = Vec3(t[1], t[2], t[3])
+
 @inline function Base.:+(a::GCState5, b::GCState5)::GCState5
     return GCState5(
         a.x + b.x, a.y + b.y, a.z + b.z, a.upar + b.upar, a.mu + b.mu,

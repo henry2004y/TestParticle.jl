@@ -1,6 +1,6 @@
 # TestParticleGUI (Strata.jl App)
 
-Standalone pure-Julia interactive desktop GUI for charged particle tracing, built on [Strata.jl](https://dustinthomas.github.io/Strata.jl/stable/) with zero runtime `eval` or SciML dependencies so the core app is `juliac --trim=safe` friendly.
+Standalone pure-Julia interactive desktop GUI for charged particle tracing, built on [Strata.jl](https://dustinthomas.github.io/Strata.jl/stable/) and zero-dependency `BorisPushersCore.jl` with zero runtime `eval` or SciML dependencies so the core app is `juliac --trim=safe` friendly.
 
 ## Features
 
