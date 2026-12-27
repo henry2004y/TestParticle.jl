@@ -69,7 +69,7 @@ julia --project=apps/TestParticleGUI apps/TestParticleGUI/run.jl
 
 ### Building a Standalone Bundle Locally
 
-`apps/TestParticleGUI/` depends solely on `Strata.jl` and `Inflate.jl` (zero runtime `eval` or SciML dependencies) and defines a package-level `@main` entrypoint in `apps/TestParticleGUI/src/TestParticleGUI.jl`, so it compiles with `JuliaC.jl --trim=safe` into a standalone native bundle:
+`apps/TestParticleGUI/` depends only on `Strata.jl`, `Inflate.jl`, and zero-dependency `BorisPushersCore.jl` (zero runtime `eval` or SciML dependencies) and defines a package-level `@main` entrypoint in `apps/TestParticleGUI/src/TestParticleGUI.jl`, so it compiles with `JuliaC.jl --trim=safe` into a standalone native bundle:
 
 ```bash
 julia --startup-file=no --project=apps/TestParticleGUI/scripts -e 'using Pkg; Pkg.instantiate()'
