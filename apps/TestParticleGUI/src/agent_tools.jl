@@ -1543,9 +1543,12 @@ function agent_tool_schemas()::JsonVal
             "Configure pusher (Boris, MB4, MB6, Vay, HigueraCary), " *
                 "fixed/adaptive stepping, and stopping criteria.",
             j_obj(
-                "pusher" => _schema_enum(
-                    SOLVER_NAMES,
-                    "Time integration scheme (Vay and HigueraCary are relativistic)",
+                "pusher" => _schema_prop(
+                    "string",
+                    "Time integration scheme: Boris, MB4, MB6, Vay, or HigueraCary. " *
+                        "Accepts HC, MultistepBoris4, and MultistepBoris6 aliases; " *
+                        "names are case-insensitive and ignore spaces, hyphens, " *
+                        "and underscores. Vay and HigueraCary are relativistic.",
                 ),
                 "step_mode" => _schema_enum(STEP_MODE_NAMES, "Fixed or Adaptive gyroperiod stepping"),
                 "fixed_dt_mode" => _schema_enum(FIXED_DT_MODE_NAMES, "Auto steps/gyro or manual dt"),
