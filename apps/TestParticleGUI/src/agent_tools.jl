@@ -198,6 +198,7 @@ function _solver_to_json(app::AppState)::JsonVal
     fm_idx = clamp(Int(sc.fixed_dt_mode), 1, length(FIXED_DT_MODE_NAMES))
     return j_obj(
         "pusher" => j_str(SOLVER_NAMES[p_idx]),
+        "relativistic_only" => j_bool(_is_relativistic_pusher(app.params.solver)),
         "step_mode" => j_str(STEP_MODE_NAMES[sm_idx]),
         "fixed_dt_mode" => j_str(FIXED_DT_MODE_NAMES[fm_idx]),
         "steps_per_gyro" => j_int(sc.steps_per_gyro),
@@ -320,6 +321,9 @@ function _state_summary_json(app::AppState)::JsonVal
         ),
         "custom" => j_obj(
             "relativistic" => j_bool(app.custom.relativistic),
+            "effective_relativistic" => j_bool(
+                app.custom.relativistic || _is_relativistic_pusher(app.params.solver),
+            ),
             "t_end_s" => j_num(app.custom.t_end),
             "selected_particle" => j_int(app.selected_particle),
             "particles" => j_arr(parts_arr),
@@ -611,6 +615,22 @@ function _parse_particle_obj(obj::JsonVal, base::ParticleSpec)::Tuple{Bool, Stri
     return true, "", p
 end
 
+function _match_pusher_choice(v::JsonVal)::Int32
+    v.kind == J_NUM && return _match_named_choice(v, SOLVER_NAMES, Int32(0))
+    if v.kind == J_STR
+        key = lowercase(String(strip(v.s)))
+        isempty(key) && return Int32(0)
+        norm = replace(key, ' ' => "", '-' => "", '_' => "")
+        norm == "boris" && return Int32(SOLVER_BORIS)
+        (norm == "mb4" || norm == "multistepboris4") && return Int32(SOLVER_MB4)
+        (norm == "mb6" || norm == "multistepboris6") && return Int32(SOLVER_MB6)
+        norm == "vay" && return Int32(SOLVER_VAY)
+        (norm == "higueracary" || norm == "hc") && return Int32(SOLVER_HIGUERA_CARY)
+        return _match_named_choice(v, SOLVER_NAMES, Int32(0))
+    end
+    return Int32(0)
+end
+
 function _match_batch_param(v::JsonVal)::Int32
     if v.kind == J_NUM
         ok_i, iv = _json_to_i64_checked(v)
@@ -761,9 +781,10 @@ function _tool_set_solver(app::AppState, args::JsonVal)::Tuple{Bool, JsonVal}
 
     new_pusher = app.params.solver
     if j_has(args, "pusher")
-        sv = _match_named_choice(j_get(args, "pusher"), SOLVER_NAMES, Int32(0))
+        sv = _match_pusher_choice(j_get(args, "pusher"))
         sv == Int32(0) && return _tool_text_result(
-            "Invalid pusher (expected Boris, MB4, or MB6)."; is_error = true,
+            "Invalid pusher (expected Boris, MB4, MB6, Vay, or HigueraCary).";
+            is_error = true,
         )
         new_pusher = sv
     end
@@ -1501,7 +1522,10 @@ function agent_tool_schemas()::JsonVal
             "Configure Custom mode relativity, duration t_end, and either an explicit " *
                 "list of up to 32 particles or a parametric batch sweep.",
             j_obj(
-                "relativistic" => _schema_prop("boolean", "Use relativistic Boris pusher"),
+                "relativistic" => _schema_prop(
+                    "boolean",
+                    "Use relativistic kinematics (always enabled for Vay and HigueraCary)",
+                ),
                 "t_end" => _schema_prop("number", "Simulation duration [s]"),
                 "selected_particle" => _schema_prop("integer", "1-based selected particle index"),
                 "particles" => j_obj(
@@ -1516,9 +1540,16 @@ function agent_tool_schemas()::JsonVal
         ),
         _schema_tool(
             "set_solver",
-            "Configure pusher (Boris, MB4, MB6), fixed/adaptive stepping, and stopping criteria.",
+            "Configure pusher (Boris, MB4, MB6, Vay, HigueraCary), " *
+                "fixed/adaptive stepping, and stopping criteria.",
             j_obj(
-                "pusher" => _schema_enum(SOLVER_NAMES, "Time integration scheme"),
+                "pusher" => _schema_prop(
+                    "string",
+                    "Time integration scheme: Boris, MB4, MB6, Vay, or HigueraCary. " *
+                        "Accepts HC, MultistepBoris4, and MultistepBoris6 aliases; " *
+                        "names are case-insensitive and ignore spaces, hyphens, " *
+                        "and underscores. Vay and HigueraCary are relativistic.",
+                ),
                 "step_mode" => _schema_enum(STEP_MODE_NAMES, "Fixed or Adaptive gyroperiod stepping"),
                 "fixed_dt_mode" => _schema_enum(FIXED_DT_MODE_NAMES, "Auto steps/gyro or manual dt"),
                 "steps_per_gyro" => _schema_prop("integer", "Steps per gyroperiod (4..2000)"),
