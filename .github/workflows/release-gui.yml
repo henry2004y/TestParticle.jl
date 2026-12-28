@@ -244,18 +244,6 @@ jobs:
             echo "::error::Expected 3 bundle archives in dist/, found ${#archives[@]}."
             exit 1
           fi
-          obj_type=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" --jq '.object.type')
-          target_sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" --jq '.object.sha')
-          if [ "${obj_type}" = "tag" ]; then
-            target_sha=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${target_sha}" --jq '.object.sha')
-          fi
-          if gh api --silent "repos/${GITHUB_REPOSITORY}/git/ref/tags/TestParticleGUI-latest" >/dev/null 2>&1; then
-            gh api --method PATCH "repos/${GITHUB_REPOSITORY}/git/refs/tags/TestParticleGUI-latest" \
-              -f sha="${target_sha}" -F force=true >/dev/null
-          else
-            gh api --method POST "repos/${GITHUB_REPOSITORY}/git/refs" \
-              -f ref="refs/tags/TestParticleGUI-latest" -f sha="${target_sha}" >/dev/null
-          fi
           notes="Rolling mirror of [${RELEASE_TAG}](https://github.com/${GITHUB_REPOSITORY}/releases/tag/${RELEASE_TAG}). See [all TestParticleGUI releases](https://github.com/${GITHUB_REPOSITORY}/releases?q=TestParticleGUI-v&expanded=true) for versioned release notes and older builds."
           if gh release view TestParticleGUI-latest --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release edit TestParticleGUI-latest --repo "${GITHUB_REPOSITORY}" \
