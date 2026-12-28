@@ -27,10 +27,6 @@ include("test_gc.jl")
 include("test_gc_relativistic.jl")
 include("test_work_rates.jl")
 
-if "makie" in ARGS
-    include("test_Makie.jl")
-end
-
 if "enzyme" in ARGS
     include("test_enzyme.jl")
 end

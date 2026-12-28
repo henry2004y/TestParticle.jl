@@ -28,4 +28,16 @@ import TestParticle as TP
     end
 end
 
+@testset "Deprecated plotting stubs" begin
+    for fn in (TP.orbit, TP.monitor)
+        @test Base.isexported(TP, nameof(fn))
+        @test_logs (:warn, r"deprecated") try
+            fn(nothing)
+            @test false
+        catch err
+            @test err isa ErrorException
+        end
+    end
+end
+
 end

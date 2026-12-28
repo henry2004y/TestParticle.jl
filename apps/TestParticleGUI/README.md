@@ -54,19 +54,19 @@ julia --project=apps/TestParticleGUI apps/TestParticleGUI/run.jl
 
 ### For non-Julia users (Standalone Bundles)
 
-Prebuilt native bundles (compiled with `JuliaC.jl --trim=safe`, no Julia installation required) are attached to `TestParticleGUI-v*` entries on [GitHub Releases](https://github.com/henry2004y/TestParticle.jl/releases):
+Prebuilt native bundles (compiled with `JuliaC.jl --trim=safe`, no Julia installation required) are published directly under the rolling `TestParticleGUI-latest` release; browse [all versioned `TestParticleGUI-v*` releases](https://github.com/henry2004y/TestParticle.jl/releases?q=TestParticleGUI-v&expanded=true) for release notes and older builds:
 
-- **Windows (`x86_64`)**: extract `testparticle-gui-windows-x86_64.zip` and double-click `TestParticleGUI.exe` (if SmartScreen prompts on first launch, choose **More info → Run anyway**; CLI flags also work via `bin\testparticle-gui.exe`).
-- **macOS (`arm64`)**: open `testparticle-gui-macos-aarch64.dmg`, drag `TestParticleGUI.app` to **Applications**, and launch it. Because the release is currently unsigned/unnotarized, click **Open Anyway** in **System Settings → Privacy & Security** or run `xattr -cr /Applications/TestParticleGUI.app` (CLI path: `/Applications/TestParticleGUI.app/Contents/MacOS/testparticle-gui`). To install without browser quarantine prompts, download and copy via Terminal (replace `<TAG>` with the desired `TestParticleGUI-v*` release tag):
+- **Windows (`x86_64`)**: download and extract [testparticle-gui-windows-x86_64.zip](https://github.com/henry2004y/TestParticle.jl/releases/download/TestParticleGUI-latest/testparticle-gui-windows-x86_64.zip) and double-click `TestParticleGUI.exe` (if SmartScreen prompts on first launch, choose **More info → Run anyway**; CLI flags also work via `bin\testparticle-gui.exe`).
+- **macOS (`arm64`)**: download [testparticle-gui-macos-aarch64.dmg](https://github.com/henry2004y/TestParticle.jl/releases/download/TestParticleGUI-latest/testparticle-gui-macos-aarch64.dmg), drag `TestParticleGUI.app` to **Applications**, and launch it. Because the release is currently unsigned/unnotarized, click **Open Anyway** in **System Settings → Privacy & Security** or run `xattr -cr /Applications/TestParticleGUI.app` (CLI path: `/Applications/TestParticleGUI.app/Contents/MacOS/testparticle-gui`). To install without browser quarantine prompts, download and copy via Terminal:
 
   ```bash
-  curl -fLO https://github.com/henry2004y/TestParticle.jl/releases/download/<TAG>/testparticle-gui-macos-aarch64.dmg
+  curl -fLO https://github.com/henry2004y/TestParticle.jl/releases/download/TestParticleGUI-latest/testparticle-gui-macos-aarch64.dmg
   hdiutil attach testparticle-gui-macos-aarch64.dmg
   cp -R /Volumes/TestParticleGUI/TestParticleGUI.app /Applications/
   hdiutil detach /Volumes/TestParticleGUI
   ```
 
-- **Linux (`x86_64`)**: install system SDL2 (`sudo apt install libsdl2-2.0-0`; fonts are pre-baked via `Strata.bake_atlas` with no runtime FreeType dependency), extract `testparticle-gui-linux-x86_64.tar.gz`, and run `./TestParticleGUI` (run `./TestParticleGUI --install-desktop` to register an application menu entry and icon).
+- **Linux (`x86_64`)**: install system SDL2 (`sudo apt install libsdl2-2.0-0`; fonts are pre-baked via `Strata.bake_atlas` with no runtime FreeType dependency), download and extract [testparticle-gui-linux-x86_64.tar.gz](https://github.com/henry2004y/TestParticle.jl/releases/download/TestParticleGUI-latest/testparticle-gui-linux-x86_64.tar.gz), and run `./TestParticleGUI` (run `./TestParticleGUI --install-desktop` to register an application menu entry and icon).
 
 ### Building a Standalone Bundle Locally
 

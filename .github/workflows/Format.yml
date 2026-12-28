@@ -6,7 +6,7 @@ on:
       - 'master'
     tags:
       - '*'
-      - '!TestParticleGUI-v*'
+      - '!TestParticleGUI-*'
       - '!py-v*'
   pull_request:
 

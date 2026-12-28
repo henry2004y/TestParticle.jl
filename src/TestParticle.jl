@@ -41,7 +41,7 @@ export trace!, trace_relativistic!, trace, trace_relativistic,
     trace_gc_drifts!, trace_gc_flr!, trace_gc_exb!
 export AdaptiveHybrid, OpticalDepthBoris
 export vdf_backward_trace, vdf_forward_trace
-export orbit, monitor, save_trajectory
+export save_trajectory
 export get_fields, get_work_rates
 export build_interpolator
 export EnsembleProblem, EnsembleSerial, EnsembleThreads, EnsembleDistributed,
@@ -121,10 +121,6 @@ include("canonical.jl")
 include("problem.jl")
 include("hybrid.jl")
 include("deprecated.jl")
-
-function orbit end
-
-function monitor end
 
 """
     trace_first_crossing(
