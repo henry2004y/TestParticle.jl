@@ -50,13 +50,15 @@ Pass a `Vector` `u0` for in-place RHS evaluation or an `SVector` for out-of-plac
 
 ## Models and Solvers
 
-| Model | Setup & Problem | State `u0` | Solvers | Guide |
-| :--- | :--- | :--- | :--- | :--- |
-| `FullOrbit` (default) | `p = prepare(; E, B, F)`; `TraceProblem(u0, tspan, p)` | `[x..., v...]` | `Boris`, `MultistepBoris6`, `AdaptiveBoris`, SciML ODE | [Boris Pusher](@ref Boris-Pusher) |
-| `RelativisticOrbit` | `p = prepare(; E, B, F)`; `TraceProblem{RelativisticOrbit}(u0, tspan, p)` | `[x..., γv...]` | `HigueraCary`, `Vay`, `Boris`, `MultistepBoris6`, `Adaptive*`, SciML ODE | [Numerical Methods](@ref) |
-| `GuidingCenter` / `RelativisticGuidingCenter` | `p = prepare(; E, B)`; `TraceGCProblem(u0, tspan, p)` / `TraceProblem{RelativisticGuidingCenter}(u0, tspan, p)` | `[X..., v∥, μ]`, `[X..., γv∥, μ]`, or full-orbit state | SciML ODE (`Vern7`, `RK4`, ...) | [Guiding Center](@ref) |
-| Hybrid GC–FO | `p = prepare(; E, B)`; `TraceProblem(u0, tspan, p)` | `[x..., v...]` | `AdaptiveHybrid(; dtmax)` | [Hybrid GC-FO Solver](@ref) |
-| `Canonical` / `RelativisticCanonical` | `p = prepare_canonical(; phi, A)`; `TraceCanonicalProblem(u0, tspan, p)` | `[x..., p...]` | SciML ODE / symplectic | [Canonical Tracing Form](@ref) |
+Construct problems with `TraceProblem{Model}(u0, tspan, p)` (default `FullOrbit`), using `TraceGCProblem` and `TraceCanonicalProblem` as aliases for `GuidingCenter` and `Canonical`.
+
+| Model | Parameters `p` | State `u0` | Solvers |
+| :--- | :--- | :--- | :--- |
+| [Full orbit](@ref Boris-Pusher) (`FullOrbit`, default) | `prepare(; E, B, F)` | `[x..., v...]` | `Boris`, `MultistepBoris6`, `AdaptiveBoris`, SciML ODE |
+| [Relativistic orbit](@ref Numerical-Methods) (`RelativisticOrbit`) | `prepare(; E, B, F)` | `[x..., γv...]` | `HigueraCary`, `Vay`, `Boris`, `MultistepBoris6`, `Adaptive*`, SciML ODE |
+| [Guiding center](@ref Guiding-Center) (`GuidingCenter` / `RelativisticGuidingCenter`) | `prepare(; E, B)` | `[X..., v∥, μ]`, `[X..., γv∥, μ]`, or full-orbit | SciML ODE (`Vern7`, `RK4`, ...) |
+| [Hybrid GC–FO](@ref Hybrid-GC-FO-Solver) (`FullOrbit`) | `prepare(; E, B)` | `[x..., v...]` | `AdaptiveHybrid(; dtmax)` |
+| [Canonical](@ref Canonical-Tracing-Form) (`Canonical` / `RelativisticCanonical`) | `prepare_canonical(; phi, A)` | `[x..., p...]` | SciML ODE / symplectic |
 
 - **Numerical grids**: interpolate array fields with [`build_interpolator`](@ref) before [`prepare`](@ref).
 - **Ensembles & GPUs**: pass `EnsembleThreads()`, `EnsembleDistributed()`, or a `KernelAbstractions` GPU backend to `solve`.

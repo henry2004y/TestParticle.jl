@@ -52,13 +52,15 @@ plot(sol; idxs = (1, 2, 3))
 
 ## Models and Solvers
 
-| Model | Setup & Problem | State `u0` | Solvers | Guide |
-| :--- | :--- | :--- | :--- | :--- |
-| `FullOrbit` (default) | `p = prepare(; E, B, F)`<br>`TraceProblem(u0, tspan, p)` | `[x..., v...]` | `Boris`, `MultistepBoris6`, `AdaptiveBoris`, SciML ODE | [Boris Pusher](https://henry2004y.github.io/TestParticle.jl/dev/tutorial/boris) |
-| `RelativisticOrbit` | `p = prepare(; E, B, F)`<br>`TraceProblem{RelativisticOrbit}(u0, tspan, p)` | `[x..., γv...]` | `HigueraCary`, `Vay`, `Boris`, `MultistepBoris6`, `Adaptive*`, SciML ODE | [Numerical Methods](https://henry2004y.github.io/TestParticle.jl/dev/tutorial/numerical_methods) |
-| `GuidingCenter` / `RelativisticGuidingCenter` | `p = prepare(; E, B)`<br>`TraceGCProblem(u0, tspan, p)` / `TraceProblem{RelativisticGuidingCenter}(u0, tspan, p)` | `[X..., v∥, μ]`, `[X..., γv∥, μ]`, or full-orbit state | SciML ODE (`Vern7`, `RK4`, ...) | [Guiding Center](https://henry2004y.github.io/TestParticle.jl/dev/tutorial/guiding_center) |
-| Hybrid GC–FO | `p = prepare(; E, B)`<br>`TraceProblem(u0, tspan, p)` | `[x..., v...]` | `AdaptiveHybrid(; dtmax)` | [Hybrid Solver](https://henry2004y.github.io/TestParticle.jl/dev/features/demo_hybrid) |
-| `Canonical` / `RelativisticCanonical` | `p = prepare_canonical(; phi, A)`<br>`TraceCanonicalProblem(u0, tspan, p)` | `[x..., p...]` | SciML ODE / symplectic | [Canonical Form](https://henry2004y.github.io/TestParticle.jl/dev/features/demo_canonical) |
+Construct problems with `TraceProblem{Model}(u0, tspan, p)` (default `FullOrbit`), using `TraceGCProblem` and `TraceCanonicalProblem` as aliases for `GuidingCenter` and `Canonical`.
+
+| Model | Parameters `p` | State `u0` | Solvers |
+| :--- | :--- | :--- | :--- |
+| [Full orbit](https://henry2004y.github.io/TestParticle.jl/dev/tutorial/boris)<br>`FullOrbit` *(default)* | `prepare(; E, B, F)` | `[x..., v...]` | `Boris`, `MultistepBoris6`, `AdaptiveBoris`, SciML ODE |
+| [Relativistic orbit](https://henry2004y.github.io/TestParticle.jl/dev/tutorial/numerical_methods)<br>`RelativisticOrbit` | `prepare(; E, B, F)` | `[x..., γv...]` | `HigueraCary`, `Vay`, `Boris`, `MultistepBoris6`, `Adaptive*`, SciML ODE |
+| [Guiding center](https://henry2004y.github.io/TestParticle.jl/dev/tutorial/guiding_center)<br>`GuidingCenter`<br>`RelativisticGuidingCenter` | `prepare(; E, B)` | `[X..., v∥, μ]`<br>`[X..., γv∥, μ]`<br>or full-orbit | SciML ODE (`Vern7`, `RK4`, ...) |
+| [Hybrid GC–FO](https://henry2004y.github.io/TestParticle.jl/dev/features/demo_hybrid)<br>`FullOrbit` | `prepare(; E, B)` | `[x..., v...]` | `AdaptiveHybrid(; dtmax)` |
+| [Canonical](https://henry2004y.github.io/TestParticle.jl/dev/features/demo_canonical)<br>`Canonical`<br>`RelativisticCanonical` | `prepare_canonical(; phi, A)` | `[x..., p...]` | SciML ODE / symplectic |
 
 - **Numerical grids**: interpolate array fields with `build_interpolator(A, grids; bc)` before `prepare`.
 - **Ensembles & GPUs**: pass `EnsembleThreads()`, `EnsembleDistributed()`, or a `KernelAbstractions` GPU backend to `solve`.
