@@ -24,7 +24,7 @@ on:
       - master
     tags:
       - '*'
-      - '!TestParticleGUI-v*'
+      - '!TestParticleGUI-*'
       - '!py-v*'
     paths-ignore:
       - 'README.md'

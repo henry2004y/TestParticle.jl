@@ -1,6 +1,6 @@
 # [Visualization](@id visualization-guide)
 
-`TestParticle.jl` provides both an interactive desktop GUI application (`TestParticleGUI`, built with [Strata.jl](https://dustinthomas.github.io/Strata.jl/stable/)) and programmatic plotting recipes for [Makie.jl](https://docs.makie.org/stable/) and [Plots.jl](https://docs.juliaplots.org/stable/).
+`TestParticle.jl` offers two visualization workflows: the interactive desktop GUI (`TestParticleGUI`, built with [Strata.jl](https://dustinthomas.github.io/Strata.jl/stable/)) and programmatic plotting in Julia with [Makie.jl](https://docs.makie.org/stable/) or [Plots.jl](https://docs.juliaplots.org/stable/) using the standard [SciML plotting recipes](https://docs.sciml.ai/DiffEqDocs/stable/basics/plot/).
 
 ## Interactive Desktop GUI (`TestParticleGUI`)
 
@@ -12,19 +12,19 @@ The standalone GUI project under `apps/TestParticleGUI/` lets you configure, int
 
 ### Prebuilt Standalone Apps (No Julia Required)
 
-Download the archive for your platform from the latest `TestParticleGUI-v*` entry on [GitHub Releases](https://github.com/henry2004y/TestParticle.jl/releases):
+Download the latest prebuilt archive directly from the rolling `TestParticleGUI-latest` release, or browse [all versioned `TestParticleGUI-v*` releases](https://github.com/henry2004y/TestParticle.jl/releases?q=TestParticleGUI-v&expanded=true):
 
-- **macOS (`arm64`)**: open `testparticle-gui-macos-aarch64.dmg`, drag `TestParticleGUI.app` to **Applications**, and launch it. Because the release is currently unsigned/unnotarized, macOS Gatekeeper will prompt on first launch — bypass it via **System Settings → Privacy & Security → Open Anyway**, or run `xattr -cr /Applications/TestParticleGUI.app` in Terminal (CLI flags work via `/Applications/TestParticleGUI.app/Contents/MacOS/testparticle-gui`). To install without browser quarantine prompts, download and copy via Terminal (replace `<TAG>` with the desired `TestParticleGUI-v*` release tag):
+- **macOS (`arm64`)**: download [testparticle-gui-macos-aarch64.dmg](https://github.com/henry2004y/TestParticle.jl/releases/download/TestParticleGUI-latest/testparticle-gui-macos-aarch64.dmg), drag `TestParticleGUI.app` to **Applications**, and launch it. Because the release is currently unsigned/unnotarized, macOS Gatekeeper will prompt on first launch — bypass it via **System Settings → Privacy & Security → Open Anyway**, or run `xattr -cr /Applications/TestParticleGUI.app` in Terminal (CLI flags work via `/Applications/TestParticleGUI.app/Contents/MacOS/testparticle-gui`). To install without browser quarantine prompts, download and copy via Terminal:
 
   ```bash
-  curl -fLO https://github.com/henry2004y/TestParticle.jl/releases/download/<TAG>/testparticle-gui-macos-aarch64.dmg
+  curl -fLO https://github.com/henry2004y/TestParticle.jl/releases/download/TestParticleGUI-latest/testparticle-gui-macos-aarch64.dmg
   hdiutil attach testparticle-gui-macos-aarch64.dmg
   cp -R /Volumes/TestParticleGUI/TestParticleGUI.app /Applications/
   hdiutil detach /Volumes/TestParticleGUI
   ```
 
-- **Windows (`x86_64`)**: extract the entire `testparticle-gui-windows-x86_64.zip` archive and double-click `TestParticleGUI.exe` (if SmartScreen prompts, choose **More info → Run anyway**; CLI flags also work via `bin\testparticle-gui.exe`).
-- **Linux (`x86_64`)**: install system SDL2 (`sudo apt install libsdl2-2.0-0`; fonts are pre-baked with no runtime FreeType dependency), extract `testparticle-gui-linux-x86_64.tar.gz`, and run `./TestParticleGUI` (run `./TestParticleGUI --install-desktop` to add a desktop menu entry and icon).
+- **Windows (`x86_64`)**: download and extract the entire [testparticle-gui-windows-x86_64.zip](https://github.com/henry2004y/TestParticle.jl/releases/download/TestParticleGUI-latest/testparticle-gui-windows-x86_64.zip) archive and double-click `TestParticleGUI.exe` (if SmartScreen prompts, choose **More info → Run anyway**; CLI flags also work via `bin\testparticle-gui.exe`).
+- **Linux (`x86_64`)**: install system SDL2 (`sudo apt install libsdl2-2.0-0`; fonts are pre-baked with no runtime FreeType dependency), download and extract [testparticle-gui-linux-x86_64.tar.gz](https://github.com/henry2004y/TestParticle.jl/releases/download/TestParticleGUI-latest/testparticle-gui-linux-x86_64.tar.gz), and run `./TestParticleGUI` (run `./TestParticleGUI --install-desktop` to add a desktop menu entry and icon).
 
 ### Installing & Launching (Julia 1.12+)
 
@@ -96,91 +96,129 @@ The bundle and archive are written to `apps/TestParticleGUI/build/dist/` (`.zip`
 
 See [apps/TestParticleGUI/README.md](https://github.com/henry2004y/TestParticle.jl/blob/master/apps/TestParticleGUI/README.md#ai-agent-integration-mcp) for all JSON config variants, example prompts, troubleshooting, and the 11-tool reference.
 
-## Plotting Recipes (Makie & Plots.jl)
+## Programmatic Plotting (Makie.jl & Plots.jl)
 
-`TestParticle.jl` wraps types of `AbstractODESolution` from DifferentialEquations.jl. The plotting recipes for Plots.jl and Makie.jl work automatically for the particle tracing solutions.
+`TestParticle.jl` does not define its own plotting recipes. Both SciML ODE solvers (`OrdinaryDiffEq.jl` / `OrdinaryDiffEqVerner.jl`) and native solvers (`BorisPushers.jl`, `AdaptiveHybrid`) return standard `SciMLBase.ODESolution` and `EnsembleSolution` objects, so the plotting recipes implemented in `SciMLBase.jl` (via its Makie extension and `RecipesBase`) work out of the box.
 
-Before using the plot recipes of `TestParticle.jl`, you need to import a `Makie` backend via `using GLMakie` or `using CairoMakie`, depending on your choice of backend. All interactive/3D plot recipes depend on `Makie.jl`.
+Choose a plotting backend to suit your workflow:
 
-### Convention
+| Backend | Package | Best for |
+| :--- | :--- | :--- |
+| Interactive 3D | `GLMakie` | Local exploratory windows with pan/zoom/rotate |
+| Static / publication | `CairoMakie` | PNG, SVG, and PDF output (used in the documentation examples) |
+| Browser / notebook | `WGLMakie` | Interactive WebGL plots in notebooks and web pages |
+| `Plots.jl` | `Plots` | Existing `Plots.jl` workflows using the same SciML recipe keywords |
 
-By convention, we use integers to represent the 7 dimensions in the input argument `idxs` for all plotting methods:
+For interactive sliders, playback controls, 2D field slices, and VTK/ParaView export, use [`TestParticleGUI`](#interactive-desktop-gui-testparticlegui) above rather than custom Makie widget recipes.
 
-| Component | Meaning |
-|:----------|:--------|
-| `0`       | time    |
-| `1`       | `x`     |
-| `2`       | `y`     |
-| `3`       | `z`     |
-| `4`       | `vx`    |
-| `5`       | `vy`    |
-| `6`       | `vz`    |
+### State Index Convention (`idxs`)
 
-### Basic recipe
+Use integer indices in `idxs` to select time and phase-space components across all tracing models:
 
-The simplest usage is directly calling the `plot` or `lines` function provided by `Makie`. For example,
+| Component | `FullOrbit` | `RelativisticOrbit` | `Canonical` / `RelativisticCanonical` | `GuidingCenter` / `RelativisticGuidingCenter` |
+| :--- | :--- | :--- | :--- | :--- |
+| `0` | `t` | `t` | `t` | `t` |
+| `1, 2, 3` | `x, y, z` | `x, y, z` | `x, y, z` | `X, Y, Z` |
+| `4, 5, 6` | `vx, vy, vz` | `γvx, γvy, γvz` | `px, py, pz` | — |
+| `4, 5` | — | — | — | `v∥, μ` / `γv∥, μ` |
 
-```julia
-plot(sol, idxs = (1, 2, 3))
-```
+### Plotting Single Trajectories (Makie.jl)
 
-The keyword argument `idxs` selects the variables to be plotted; if not specified, it plots the time series of `x`, `y`, `z`, `vx`, `vy`, `vz`. Please refer to [Choose Variables](https://docs.sciml.ai/DiffEqDocs/stable/basics/plot/#plot_vars) for details.
-
-If you want to plot a function of time, position or velocity, you can first define the function. For example,
+Load a Makie backend and pass the solution directly to any point-based Makie plot function (`plot`, `lines`, `scatter`, `scatterlines`):
 
 ```julia
-Eₖ(t, vx, vy, vz) = (t, Electron.m * (vx^2 + vy^2 + vz^2) / 2)
-lines(sol, idxs = (Eₖ, 0, 4, 5, 6))
+using GLMakie # or CairoMakie
+
+# 3D spatial orbit
+lines(sol; idxs = (1, 2, 3))
+
+# 2D projection over a time sub-interval
+lines(sol; idxs = (1, 2), tspan = (0.0, 5.0))
+
+# All state components vs. time (when idxs is omitted)
+plot(sol)
 ```
 
-will plot the kinetic energy as a function of time.
-
-You can choose the plotting time span via the keyword argument `tspan`. For example,
-
-```julia
-lines(sol, tspan = (0, 1))
-```
-
-The plots can be customized further:
+For full control over axes, labels, and styling, create a `Figure` and axis first and call the mutating form (`lines!`, `plot!`, etc.):
 
 ```julia
 f = Figure(size = (1200, 800), fontsize = 18)
 ax = Axis3(
-    f[1, 1],
+    f[1, 1];
     title = "Particle trajectory",
-    xlabel = "X",
-    ylabel = "Y",
-    zlabel = "Z",
+    xlabel = "x [m]",
+    ylabel = "y [m]",
+    zlabel = "z [m]",
+    aspect = :data,
 )
 
-plot!(sol, idxs = (1, 2, 3))
+lines!(ax, sol; idxs = (1, 2, 3))
+f
 ```
 
-Multiple particle trajectories saved as `EnsembleSolution` are also supported by the Makie recipe.
+Useful SciML Makie recipe keywords include:
 
-### Advanced recipe
+- `idxs`: integer, tuple of indices, or `(f, idx1, ...)` transformation tuple.
+- `tspan = (t1, t2)`: restrict the plotted time range.
+- `denseplot = false`: plot the saved solver steps directly instead of interpolating (`BorisPushers` solutions use linear interpolation, whereas SciML ODE solvers use high-order dense output when `dense = true`).
+- `plotdensity` / `plotat`: control the number or exact locations of dense sample points.
 
-!!! note
-    We currently rely on the Makie recipe implemented in DiffEqBase.jl. This recipe depends on an experimental API introduced in [Makie v0.20](https://blog.makie.org/blogposts/v0.20/), which may be unstable and contains [bugs](https://github.com/MakieOrg/Makie.jl/issues/3623). Once it becomes more stabilized with bug fixes, we will recover the interactive widgets support, e.g. `orbit` and `monitor`.
+You can transform components on the fly by passing a function as the first element of `idxs` (it receives the selected components and returns a tuple of coordinates to plot). For example, to plot non-relativistic kinetic energy against time:
 
-#### `orbit`
-
-![](figures/orbit_example.png)
-
-The slider can control the time span, and the maximum of time span will be displayed on the right of the slider.
-
-The `reset` button can reset the scale of lines when the axis limits change. When you drag the slider, clicking the `reset` button will reset the axis limits to fit the data.
-
-#### `monitor`
-
-```@raw html
-<video width="75%" height="auto" controls loop>
-<source src="https://raw.githubusercontent.com/TCLiuu/TestParticleResource/master/videos/monitor.mp4?raw=true" type="video/mp4">
-</video>
+```julia
+Eₖ(t, vx, vy, vz) = (t, Electron.m * (vx^2 + vy^2 + vz^2) / 2)
+lines(sol; idxs = (Eₖ, 0, 4, 5, 6))
 ```
 
-![](figures/monitor_example.png)
+### Derived Diagnostics and Rescaled Coordinates
 
-After the first click of the `run` button, the evolution of the orbit will be displayed from the beginning. For subsequent clicks, it will start from the time set by the time slider. The functionality of the `reset` button is the same as above.
+For physics quantities that depend on the tracing model, particle species, or electromagnetic fields, pair `TestParticle.jl`'s solution helpers directly with Makie or `Plots.jl`:
 
-The time slider controls the time span. The speed slider controls the speed of the animation.
+- `TestParticle.get_energy(sol)`: kinetic energy per unit charge [eV for `|q| = e`], automatically dispatching on `FullOrbit`, `RelativisticOrbit`, `GuidingCenter`, and `RelativisticGuidingCenter`.
+- `get_fields(sol)` and `get_work_rates(sol)`: electric/magnetic fields and work-rate terms along the saved states.
+- `TestParticle.get_gc(u, param)`: guiding-center position for a full-orbit state `u`.
+- Rescaled coordinates: evaluate `sol(ts; idxs = 1) ./ TestParticle.Rₑ` (or `sol[1, :] ./ TestParticle.Rₑ`) when normalizing positions by planetary radii, gyroradii, or other length scales.
+
+```julia
+Ek = TestParticle.get_energy(sol)
+
+f = Figure(; fontsize = 18)
+ax = Axis(f[1, 1]; xlabel = "t [s]", ylabel = "Energy [eV]")
+lines!(ax, sol.t, Ek)
+f
+```
+
+### Ensemble Solutions
+
+`EnsembleSolution` objects returned by `solve` with `EnsembleSerial`, `EnsembleThreads`, `EnsembleDistributed`, or `EnsembleSplitThreads` are also supported directly by the SciML recipe. Use `trajectories` to select a subset:
+
+```julia
+lines(sols; idxs = (1, 2, 3), trajectories = 1:10)
+```
+
+When you need per-trajectory colors, labels, or rescaled coordinates, iterate over `sols.u`:
+
+```julia
+f = Figure(; fontsize = 18)
+ax = Axis3(f[1, 1]; xlabel = "x [m]", ylabel = "y [m]", zlabel = "z [m]", aspect = :data)
+for (i, s) in enumerate(sols.u)
+    lines!(ax, s; idxs = (1, 2, 3), label = "Particle $i")
+end
+axislegend(ax)
+f
+```
+
+Note that GPU kernel solves with `raw_output = true` return a `NamedTuple` of raw arrays rather than `ODESolution` objects; slice those arrays directly when passing them to `lines!` or `plot!`.
+
+### Plotting with Plots.jl
+
+`Plots.jl` uses the same SciML recipe keywords (`idxs`, `tspan`, `denseplot`, `plotdensity`, `trajectories`):
+
+```julia
+using Plots
+
+plot(sol; idxs = (1, 2, 3), xlabel = "x [m]", ylabel = "y [m]", zlabel = "z [m]")
+plot(sols; idxs = (1, 2, 3), trajectories = 1:10)
+```
+
+See the [SciML Plotting documentation](https://docs.sciml.ai/DiffEqDocs/stable/basics/plot/) for the full list of recipe options, including `EnsembleSummary` plots.

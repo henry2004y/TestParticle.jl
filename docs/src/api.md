@@ -1,7 +1,7 @@
 # Internal
 
 `using TestParticle` imports the tracing setup and execution APIs, end-to-end VDF
-tracers, main result accessors, and plotting entry points. Diagnostics, conversions,
+tracers, and main result accessors. Diagnostics, conversions,
 sampling and distribution APIs, interpolation policies, and storage types are public
 but not exported. Access them through the module or an explicit import:
 

@@ -1010,8 +1010,7 @@ end
             E_cm = T(0.5) * μ * (g * g)
             ν_tot = _mcc_total_rate(mcc.channels, n_n, g, E_cm)
             ν_tot > ν_max && error(
-                "MCCCollision sampled total collision rate exceeded ν_max; " *
-                    "increase ν_max or use ν_max = nothing."
+                "MCCCollision sampled total collision rate exceeded ν_max; increase ν_max or use ν_max = nothing."
             )
             u2, rng = _rand_open(T, rng)
             r_target = u2 * ν_max
@@ -1182,8 +1181,7 @@ end
             sampled, rng = _atmo_sample_species(natm.species, r, t, v_cur, m, rng)
             ν_tot = _sum_species_rates(sampled)
             ν_tot > ν_max && error(
-                "NeutralAtmosphere sampled total collision rate exceeded ν_max; " *
-                    "increase ν_max or use ν_max = nothing."
+                "NeutralAtmosphere sampled total collision rate exceeded ν_max; increase ν_max or use ν_max = nothing."
             )
             u2, rng = _rand_open(T, rng)
             r_target = u2 * ν_max
@@ -1514,8 +1512,7 @@ end
         ν = max(zero(T), T(_eval_scalar(st.rate, r, t)))
         ν <= zero(T) && return v, rng, Int32(0), state, zero(T)
         ν > ν_max && error(
-            "SpontaneousTransition sampled transition rate exceeded ν_max; " *
-                "increase ν_max or use ν_max = nothing."
+            "SpontaneousTransition sampled transition rate exceeded ν_max; increase ν_max or use ν_max = nothing."
         )
         while τ < dt_T
             u2, rng = _rand_open(T, rng)

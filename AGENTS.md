@@ -3,7 +3,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for Runic formatting (92-char limit), A
 # Code and commits
 - Avoid `Any` in function signatures, and use an explicit `;` before keyword arguments in calls.
 - Add comments or docstrings only when behavior is not obvious from names and types.
-- Commit titles follow `component: Brief summary` with a brief prose body; link external issues/PRs as `owner/repo#123`.
+- Commit titles follow `component: Brief summary`; keep the extended description concise (1–2 short sentences on what changed and why, or omit it for small follow-up commits), and link external issues/PRs as `owner/repo#123`.
 - Respect manual user edits to code you wrote; explain concerns and ask before reintroducing modified or deleted code.
 
 # Dependencies
