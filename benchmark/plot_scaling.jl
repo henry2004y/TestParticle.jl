@@ -627,7 +627,7 @@ function _panel_note!(ax, text_str::AbstractString)
     return text!(
         ax, 0.96, 0.06;
         text = text_str, space = :relative,
-        align = (:right, :bottom), fontsize = 14, color = :gray15
+        align = (:right, :bottom), fontsize = 18, color = :gray15
     )
 end
 
@@ -666,7 +666,7 @@ function plot_overview(;
     c_spl = colorant"#1b9e77"
     c_gpu = colorant"#e69f00"
 
-    fig = Figure(; size = (1280, 760), fontsize = 15, figure_padding = (14, 18, 14, 14))
+    fig = Figure(; size = (1320, 860), fontsize = 20, figure_padding = (14, 18, 14, 14))
     grid = fig[2, 1] = GridLayout()
 
     # --- Top row: strong scaling ---
@@ -677,7 +677,9 @@ function plot_overview(;
         subtitle = "strong · $(format_particles(threads.particles)) particles",
         xlabel = "cores", ylabel = "speedup T₁ / Tₙ",
         xticks = threads.count, yticks = threads.count,
-        titlesize = 16, subtitlesize = 14, subtitlecolor = :gray35,
+        titlesize = 21, subtitlesize = 18, subtitlecolor = :gray35,
+        xlabelsize = 21, ylabelsize = 20,
+        xticklabelsize = 19, yticklabelsize = 19,
     )
     s_thr = threads.median_s[1] ./ threads.median_s
     s_dst = dist.median_s[1] ./ dist.median_s
@@ -717,7 +719,9 @@ function plot_overview(;
         subtitle = "strong · $(format_particles(multi.particles)) particles",
         xlabel = "nodes",
         xticks = multi.count, yticks = multi.count,
-        titlesize = 16, subtitlesize = 14, subtitlecolor = :gray35,
+        titlesize = 21, subtitlesize = 18, subtitlecolor = :gray35,
+        xlabelsize = 21, ylabelsize = 20,
+        xticklabelsize = 19, yticklabelsize = 19,
     )
     s_mul = multi.median_s[1] ./ multi.median_s
     ideal_b = Float64.([minimum(multi.count), maximum(multi.count)])
@@ -745,7 +749,9 @@ function plot_overview(;
         subtitle = "strong · $(format_particles(mgpu.particles)) particles",
         xlabel = "GPUs",
         xticks = mgpu.count, yticks = mgpu.count,
-        titlesize = 16, subtitlesize = 14, subtitlecolor = :gray35,
+        titlesize = 21, subtitlesize = 18, subtitlecolor = :gray35,
+        xlabelsize = 21, ylabelsize = 20,
+        xticklabelsize = 19, yticklabelsize = 19,
     )
     s_gpu = mgpu.median_s[1] ./ mgpu.median_s
     ideal_c = Float64.([minimum(mgpu.count), maximum(mgpu.count)])
@@ -775,7 +781,9 @@ function plot_overview(;
         subtitle = "weak · $(format_particles(ppc)) particles per core",
         xlabel = "cores", ylabel = "weak-scaling efficiency T₁ / Tₙ",
         xticks = threads_w.count, yticks = [0.25, 0.5, 0.75, 1.0],
-        titlesize = 16, subtitlesize = 14, subtitlecolor = :gray35,
+        titlesize = 21, subtitlesize = 18, subtitlecolor = :gray35,
+        xlabelsize = 21, ylabelsize = 20,
+        xticklabelsize = 19, yticklabelsize = 19,
     )
     e_thr = threads_w.median_s[1] ./ threads_w.median_s
     hlines!(ax_d, [1.0]; color = :gray50, linestyle = :dot, linewidth = 2)
@@ -801,7 +809,9 @@ function plot_overview(;
         subtitle = "weak · $(format_particles(ppn)) particles per node",
         xlabel = "nodes",
         xticks = multi_w.count, yticks = [0.25, 0.5, 0.75, 1.0],
-        titlesize = 16, subtitlesize = 14, subtitlecolor = :gray35,
+        titlesize = 21, subtitlesize = 18, subtitlecolor = :gray35,
+        xlabelsize = 21, ylabelsize = 20,
+        xticklabelsize = 19, yticklabelsize = 19,
     )
     e_mul = multi_w.median_s[1] ./ multi_w.median_s
     hlines!(ax_e, [1.0]; color = :gray50, linestyle = :dot, linewidth = 2)
@@ -827,7 +837,9 @@ function plot_overview(;
         subtitle = "weak · $(format_particles(ppg)) particles per GPU",
         xlabel = "GPUs",
         xticks = mgpu_w.count, yticks = [0.25, 0.5, 0.75, 1.0],
-        titlesize = 16, subtitlesize = 14, subtitlecolor = :gray35,
+        titlesize = 21, subtitlesize = 18, subtitlecolor = :gray35,
+        xlabelsize = 21, ylabelsize = 20,
+        xticklabelsize = 19, yticklabelsize = 19,
     )
     e_gpu = mgpu_w.median_s[1] ./ mgpu_w.median_s
     hlines!(ax_f, [1.0]; color = :gray50, linestyle = :dot, linewidth = 2)
@@ -870,11 +882,11 @@ function plot_overview(;
     ]
     Legend(
         fig[1, 1], leg_elems, leg_labels;
-        orientation = :horizontal, framevisible = false, labelsize = 15, colgap = 20
+        orientation = :horizontal, framevisible = false, labelsize = 19, colgap = 18
     )
-    rowgap!(fig.layout, 8)
-    colgap!(grid, 22)
-    rowgap!(grid, 26)
+    rowgap!(fig.layout, 10)
+    colgap!(grid, 20)
+    rowgap!(grid, 28)
 
     mkpath(dirname(out_path))
     save(out_path, fig; px_per_unit = 3)
