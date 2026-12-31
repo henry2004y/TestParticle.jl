@@ -182,8 +182,9 @@ end
 function __solve(
         eprob::EnsembleProblem{<:TraceProblem}, alg::AbstractBoris, ens::EnsembleKernel;
         collisions::AbstractCollisionModel = NoCollision(),
+        isoutside::F = ODE_DEFAULT_ISOUTOFDOMAIN,
         kwargs...
-    )
+    ) where {F}
     collisions isa NoCollision || throw(
         ArgumentError(
             "EnsembleKernel does not accept `collisions`; use `trace_boris_collisional!` " *
@@ -235,7 +236,8 @@ function __solve(
     return invoke(
         __solve,
         Tuple{AbstractEnsembleProblem, AbstractBoris, EnsembleKernel},
-        eprob_adapted, alg, ens; kwargs...
+        eprob_adapted, alg, ens;
+        isoutside = _normalize_boris_isoutside(isoutside), kwargs...
     )
 end
 
@@ -314,6 +316,10 @@ function _boris_check_limits(prob::BorisProblem, dt, adaptive::Bool, maxiters)
     return
 end
 
+@inline _normalize_boris_isoutside(isoutside::F) where {F} =
+    isoutside === ODE_DEFAULT_ISOUTOFDOMAIN ?
+    BorisPushers.ODE_DEFAULT_ISOUTOFDOMAIN : isoutside
+
 @inline _isoutside_callback(isoutside::F, ::Nothing) where {F} = _isoutside_callback(isoutside)
 
 function _isoutside_callback(isoutside::F, fate::Base.RefValue{ExitFate}) where {F}
@@ -389,7 +395,8 @@ Base.@constprop :aggressive function solve(
             ode_prob, alg;
             dt = step_dir, adaptive, saveat, save_start, save_end,
             save_everystep = isempty(saveat) && save_everystep,
-            save_on, dense = false, dtmin, dtmax, maxiters, isoutside
+            save_on, dense = false, dtmin, dtmax, maxiters,
+            isoutside = _normalize_boris_isoutside(isoutside)
         )
         if fate !== nothing && sol.retcode == ReturnCode.Terminated
             fate[] = FATE_OUTSIDE
