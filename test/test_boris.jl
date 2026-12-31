@@ -910,6 +910,29 @@ end
         )
         @test occursin("NO_KA_SUBPROCESS_OK", out_subproc)
     end
+
+    @testset "Direct Boris preallocation" begin
+        let
+            param = prepare(; B = unit_Bz, q = 1.0, m = 1.0)
+            u0 = SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0]
+            T = 2π
+            dt = T / 12
+            prob = TraceProblem(u0, (0.0, 400 * T), param)
+
+            sol_all = solve(prob, Boris(); dt)
+            alloc_all = @allocated solve(prob, Boris(); dt)
+            sol_end = solve(prob, Boris(); dt, save_everystep = false)
+            alloc_end = @allocated solve(prob, Boris(); dt, save_everystep = false)
+
+            @test length(sol_all.t) == 4801
+            @test length(sol_end.t) == 2
+            @test alloc_all < 320_000
+            @test alloc_end < 4_096
+
+            sol_custom = solve(prob, Boris(); dt, isoutside = (u, p, t) -> false)
+            @test sol_custom.u[end] == sol_all.u[end]
+        end
+    end
 end
 
 end # module test_boris
