@@ -451,14 +451,14 @@ Plot GPU pusher throughput on uniform and 3D grid fields against particle count.
 # Keywords
 - `file`: markdown file holding benchmark output, relative to the benchmark directory.
 - `out_path`: file to save the figure to.
-- `machine`: machine name shown in the title.
+- `machine`: accepted for CLI compatibility (no figure suptitle is drawn).
 """
 function plot_gpu(;
         file = INPUT_FILES[:gpu], out_path = OUTPUT_FILES[:gpu],
         machine = DEFAULT_MACHINE, dir = BENCH_DIR
     )
     data = read_gpu_benchmark(file; dir)
-    fig = Figure(; size = (1000, 450), fontsize = 18)
+    fig = Figure(; size = (1000, 415), fontsize = 18)
 
     a = data.analytical
     lg = data.large
@@ -571,11 +571,6 @@ function plot_gpu(;
     ylims!(ax2, 70, 25000)
     axislegend(ax2; position = :lt, labelsize = 12, backgroundcolor = (:white, 0.85))
 
-    Label(
-        fig[0, :], "GPU Throughput on $(machine) ($(data.gpu_device))";
-        fontsize = 20, font = :bold
-    )
-
     mkpath(dirname(out_path))
     save(out_path, fig)
     println("GPU throughput plot saved to: ", out_path)
@@ -666,7 +661,7 @@ function plot_overview(;
     c_spl = colorant"#1b9e77"
     c_gpu = colorant"#e69f00"
 
-    fig = Figure(; size = (1320, 860), fontsize = 20, figure_padding = (14, 18, 14, 14))
+    fig = Figure(; size = (1320, 750), fontsize = 20, figure_padding = (12, 16, 12, 12))
     grid = fig[2, 1] = GridLayout()
 
     # --- Top row: strong scaling ---
@@ -884,9 +879,9 @@ function plot_overview(;
         fig[1, 1], leg_elems, leg_labels;
         orientation = :horizontal, framevisible = false, labelsize = 19, colgap = 18
     )
-    rowgap!(fig.layout, 10)
+    rowgap!(fig.layout, 6)
     colgap!(grid, 20)
-    rowgap!(grid, 28)
+    rowgap!(grid, 14)
 
     mkpath(dirname(out_path))
     save(out_path, fig; px_per_unit = 3)
