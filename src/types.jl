@@ -125,7 +125,9 @@ abstract type RectilinearGrid end
 """
     StructuredGrid
 
-Dispatch tag for structured curvilinear grids in [`build_interpolator`](@ref), forwarded
-from `Meshes.StructuredGrid` when `Meshes.jl` is loaded.
+Dispatch tag for spherical `(r, θ, ϕ)` grids in [`build_interpolator`](@ref) (with
+`r >= 0`, colatitude `θ ∈ [0, π]`, `2π`-periodic longitude `ϕ ∈ [0, 2π]`, and spherical
+vector components converted to Cartesian on evaluation), forwarded from
+`Meshes.StructuredGrid` when `Meshes.jl` is loaded.
 """
 abstract type StructuredGrid end

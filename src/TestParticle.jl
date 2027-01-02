@@ -203,8 +203,16 @@ function trace_boris_collisional! end
     save_trajectory(t_vec, u_vec, filepath; states_matrix = true)
 
 Save a trajectory, `EnsembleSolution`, or `(; u, t)` raw-output `NamedTuple` to a JLD2
-file at `filepath`. When `states_matrix` is `true`, also store the packed `(dim, n)`
-state matrix under `"states"`. Requires `JLD2.jl` to be loaded.
+file at `filepath`, returning `filepath`. Requires `JLD2.jl` to be loaded.
+
+Saved layout when `states_matrix = true`:
+- Single trajectory (`sol`, `(t_vec, u_vec)`, or raw `(; u, t)` with vector `u`): stores
+  `"t"`, component vectors (`"x"`, `"y"`, `"z"`, and `"vx"`, `"vy"`, `"vz"`), and a
+  `(dim, n)` `"states"` matrix at the file root.
+- `EnsembleSolution`: stores `"num_trajectories"` at the root and writes each trajectory
+  (including its `(dim, n)` `"states"` matrix) inside a `"trajectory_i"` group.
+- Raw 3D batch `(; u, t)` (`u::AbstractArray{<:Any, 3}`): stores `"t"`,
+  `"num_trajectories"`, and the 3D `u` array unchanged under `"states"` at the file root.
 """
 function save_trajectory end
 
