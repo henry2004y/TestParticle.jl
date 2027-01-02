@@ -72,6 +72,7 @@ Markdown.parse(String(take!(io))) #hide
 # To simulate realistic applications, we save the solution at fixed intervals for all solvers.
 # For adaptive solvers, the default relative tolerance is `1e-3` and absolute tolerance is `1e-6`.
 
+#!fold Helper utilities
 """
 Helper functions to extract the median execution time and memory allocation.
 """
@@ -79,6 +80,7 @@ function get_median_time_memory(b)
     mb = median(b)
     return mb.time, mb.bytes
 end
+#!endfold
 
 n_solvers = length(solvers)
 results_time = Vector{Float64}(undef, n_solvers)
@@ -120,6 +122,7 @@ Markdown.parse(String(take!(io_base))) #hide
 
 # A relative value of 1.0 therefore means the same cost as the baseline.
 
+#!fold Plotting code
 colors = Makie.wong_colors()
 
 f = Figure(size = (1200, 800), fontsize = 24)
@@ -186,11 +189,13 @@ Legend(
 )
 
 f = DisplayAs.PNG(f) #hide
+#!endfold
 
 # ### Solver Efficiency
 #
 # Next, we evaluate the solver efficiency by plotting relative time versus relative memory.
 
+#!fold Plotting code
 f2 = Figure(size = (1200, 800), fontsize = 24)
 
 ax = Axis(
@@ -279,6 +284,7 @@ xlims!(ax, minimum(results_time_norm) * 0.5, maximum(results_time_norm) * 1.5)
 ylims!(ax, minimum(results_mem_norm) * 0.5, maximum(results_mem_norm) * 1.5)
 
 f2 = DisplayAs.PNG(f2) #hide
+#!endfold
 
 # In practice, it is pretty hard to find an optimal algorithm. The native Boris method is good if you want a fixed time step.
 # Within the native Boris family, `MultistepBoris6(n=4)` is the recommended

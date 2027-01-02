@@ -21,6 +21,7 @@ q_profile(nr::Float64) = nr^2 + 2 * nr + 0.5
 B(xu) = MS.getB_tokamak_profile(xu[1], xu[2], xu[3], q_profile, a, R₀, Bζ0)
 E(xu) = SA[0.0, 0.0, 0.0]
 
+#!fold Local CairoMakie plotting helpers
 """
 Contruct the topology of Tokamak.
 """
@@ -35,6 +36,7 @@ function get_tokamak_topology()
 
     return tor_mesh = GeometryBasics.Mesh(points, faces)
 end
+#!endfold
 
 # Passing proton in a Tokamak
 
@@ -50,6 +52,7 @@ tspan = (0.0, 4.0e-5) # [s]
 prob = TraceProblem(stateinit, tspan, param)
 sol = solve(prob, AdaptiveMultistepBoris{6}(; n = 4, safety = 0.05); saveat = 2.0e-9);
 
+#!fold Local CairoMakie plotting
 tor_mesh = get_tokamak_topology()
 
 fig1 = Figure(fontsize = 18)
@@ -67,6 +70,7 @@ lines!(ax, sol; idxs = (1, 2, 3))
 wireframe!(fig1[1, 1], tor_mesh, color = (:blue, 0.1), linewidth = 0.5, transparency = true)
 
 nothing #hide
+#!endfold
 
 # Interactive 3D & poloidal cross-section demo for the passing proton (`MultistepBoris6` compiled to WebAssembly via `WasmTarget.jl` + `WasmMakie.jl`):
 #
@@ -88,6 +92,7 @@ tspan = (0.0, 4.0e-5)
 prob = TraceProblem(stateinit, tspan, param)
 sol = solve(prob, AdaptiveMultistepBoris{6}(; n = 4, safety = 0.05); saveat = 2.0e-9)
 
+#!fold Local CairoMakie plotting
 fig2 = Figure(fontsize = 18)
 ax = Axis3(
     fig2[1, 1],
@@ -102,6 +107,7 @@ lines!(ax, sol; idxs = (1, 2, 3))
 wireframe!(fig2[1, 1], tor_mesh, color = (:blue, 0.1), linewidth = 0.5, transparency = true)
 
 nothing #hide
+#!endfold
 
 # Trapped banana-orbit regime (switch presets or tune launch velocity and radius live):
 #

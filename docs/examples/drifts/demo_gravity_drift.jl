@@ -7,10 +7,7 @@ using TestParticle: get_gc
 using CairoMakie
 CairoMakie.activate!(type = "png") #hide
 
-# ## Plotting Function
-#
-# We define a function to visualize the results.
-
+#!fold Local CairoMakie plotting helpers
 function plot_drift_case(sol, title)
     fig = Figure(size = (1200, 600), fontsize = 20)
 
@@ -53,6 +50,7 @@ function plot_drift_case(sol, title)
 
     return fig
 end
+#!endfold
 
 # ## Uniform Fields
 #
@@ -75,8 +73,10 @@ param = prepare(; E, B, F, species = Proton)
 prob = TraceProblem(stateinit, tspan, param)
 sol = solve(prob, MultistepBoris6(; n = 4); dt = 0.02)
 
+#!fold Local CairoMakie plotting
 fig = plot_drift_case(sol, "Gravity Drift Case")
 nothing #hide
+#!endfold
 
 # Interactive browser demo powered by `TestParticle.jl` (`BorisPushers` + `get_gc`) compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Vary gravitational acceleration $g$, magnetic field $B_y$, and initial $v_x$:
 #

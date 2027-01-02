@@ -46,7 +46,7 @@ prob = ODEProblem(trace!, stateinit, tspan, param)
 ## though for 2 orbits default tolerances might be acceptable.
 sol = solve(prob, Vern9())
 
-## Visualization
+#!fold Plotting code
 f = Figure(size = (800, 800))
 ax = Axis3(
     f[1, 1],
@@ -71,6 +71,7 @@ lines!(
 )
 
 f = DisplayAs.PNG(f) #hide
+#!endfold
 
 # If we use `lines!(ax, sol, idxs=(1,2,3))`, interpolation will automatically be used.
 # However, there is currently a bug in Makie for `scale!` on the axis.

@@ -109,6 +109,125 @@ if !DOCTEST_ONLY
     )
 end
 
+const EXAMPLES_CACHE_VERSION = "v2-code-fold"
+
+function escape_html_text(s::AbstractString)
+    return replace(
+        s,
+        '&' => "&amp;",
+        '<' => "&lt;",
+        '>' => "&gt;",
+        '"' => "&quot;",
+    )
+end
+
+"""
+    fold_preprocess(content::String)
+
+Convert `#!fold [label]` / `#!endfold` comment markers in Literate example scripts
+into HTML sentinel comments wrapped in `@raw html` blocks so `fold_postprocess`
+can wrap the rendered code blocks in collapsible `<details class="code-fold">` tags.
+"""
+function fold_preprocess(content::String)
+    text = replace(content, "\r\n" => "\n")
+    out = String[]
+    in_fold = false
+
+    for (lineno, line) in enumerate(split(text, '\n'; keepempty = true))
+        m = match(r"^[ \t]*#!fold(?:\s+(.*?))?[ \t]*$", line)
+        if m !== nothing
+            in_fold && error("Nested `#!fold` marker at line $lineno")
+            in_fold = true
+            raw_label = m.captures[1]
+            label = (raw_label === nothing || isempty(strip(raw_label))) ?
+                "Show code" : strip(raw_label)
+            push!(out, "")
+            push!(out, "# ```@raw html")
+            push!(out, "# <!--FOLD_START:$(label)-->")
+            push!(out, "# ```")
+            push!(out, "")
+        elseif occursin(r"^[ \t]*#!endfold[ \t]*$", line)
+            in_fold || error("Unmatched `#!endfold` marker at line $lineno")
+            in_fold = false
+            push!(out, "")
+            push!(out, "# ```@raw html")
+            push!(out, "# <!--FOLD_END-->")
+            push!(out, "# ```")
+            push!(out, "")
+        else
+            push!(out, line)
+        end
+    end
+
+    in_fold && error("Unclosed `#!fold` marker at end of file")
+    return join(out, "\n")
+end
+
+"""
+    fold_postprocess(content::String)
+
+Replace HTML fold sentinels emitted by `fold_preprocess` with Documenter
+`@raw html` `<details class="code-fold">` blocks, hoisting any trailing generated
+figures or Markdown tables outside `</details>` so visual outputs stay visible.
+"""
+function fold_postprocess(content::String)
+    text = replace(content, "\r\n" => "\n")
+    fold_re = r"```@raw html\n<!--FOLD_START:([^\n]*)-->\n```([\s\S]*?)```@raw html\n<!--FOLD_END-->\n```"
+    img_re = r"(?:\n|^)(!\[[^\]]*\]\([^)]+\))[ \t]*$"
+    tbl_re = r"(?:\n|^)(```@raw html\n<div class=\"markdown\">[\s\S]*?</div>\n```)[ \t]*$"
+
+    result = replace(
+        text,
+        fold_re => function (full)
+            m = match(fold_re, full)
+            title = escape_html_text(strip(m.captures[1]))
+            body = strip(m.captures[2])
+            hoisted = String[]
+
+            while true
+                mi = match(img_re, body)
+                if mi !== nothing
+                    pushfirst!(hoisted, mi.captures[1])
+                    body = rstrip(body[1:prevind(body, mi.offset)])
+                    continue
+                end
+                mt = match(tbl_re, body)
+                if mt !== nothing
+                    pushfirst!(hoisted, mt.captures[1])
+                    body = rstrip(body[1:prevind(body, mt.offset)])
+                    continue
+                end
+                break
+            end
+
+            inner = strip(body)
+            parts = String[]
+            if !isempty(inner)
+                push!(
+                    parts,
+                    """```@raw html
+                    <details class="code-fold">
+                    <summary>$(title)</summary>
+                    ```
+
+                    $(inner)
+
+                    ```@raw html
+                    </details>
+                    ```""",
+                )
+            end
+            append!(parts, hoisted)
+            return join(parts, "\n\n")
+        end,
+    )
+
+    if occursin("<!--FOLD_START:", result) || occursin("<!--FOLD_END-->", result)
+        error("Unprocessed fold sentinel remained after `fold_postprocess`")
+    end
+    return result
+end
+
 function process_examples(
         subdir::String, order::Vector{String};
         force_rebuild::Bool = FORCE_REBUILD
@@ -122,7 +241,9 @@ function process_examples(
             name = replace(filename, ".jl" => ".md")
             md_path = joinpath(out_dir, name)
             hash_path = joinpath(out_dir, filename * ".sha256")
-            current_hash = bytes2hex(sha256(read(src_path)))
+            current_hash = bytes2hex(
+                sha256(vcat(Vector{UInt8}(EXAMPLES_CACHE_VERSION * "\0"), read(src_path)))
+            )
 
             is_cached = !force_rebuild &&
                 isfile(md_path) &&
@@ -134,8 +255,10 @@ function process_examples(
                 Literate.markdown(
                     src_path, out_dir;
                     flavor = Literate.DocumenterFlavor(),
+                    preprocess = fold_preprocess,
+                    postprocess = fold_postprocess,
                     execute = true,
-                    credit = false
+                    credit = false,
                 )
                 write(hash_path, current_hash)
             end

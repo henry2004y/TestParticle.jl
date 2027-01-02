@@ -73,7 +73,14 @@ trajectories = 5
 prob_p = ODEProblem(trace!, stateinit_p, tspan_proton, param_proton)
 ensemble_prob = EnsembleProblem(prob_p, prob_func = prob_func)
 sol_p = solve(ensemble_prob, Vern9(), EnsembleThreads(); trajectories)
+```
 
+```@raw html
+<details class="code-fold">
+<summary>Plotting code</summary>
+```
+
+```julia
 ## Visualization
 
 using3D()
@@ -115,6 +122,10 @@ ylabel("y [Rg]")
 zlabel("z [Rg]")
 
 ax.set_box_aspect([1.17, 4, 4])
+```
+
+```@raw html
+</details>
 ```
 
 ![](../figures/proton_ganymede_mhdepic.png)

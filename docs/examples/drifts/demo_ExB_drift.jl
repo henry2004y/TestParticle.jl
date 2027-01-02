@@ -10,10 +10,7 @@ using TestParticle: get_gc
 using CairoMakie
 CairoMakie.activate!(type = "png") #hide
 
-# ## Plotting Function
-#
-# We define a function to visualize the results for different drift cases.
-
+#!fold Local CairoMakie plotting helpers
 function plot_exb_case(sol, sol_gc, title; layout = :three_columns)
     fig_size = layout == :three_columns ? (1600, 600) : (1200, 800)
     fig = Figure(size = fig_size, fontsize = 20)
@@ -81,6 +78,7 @@ function plot_exb_case(sol, sol_gc, title; layout = :three_columns)
 
     return fig
 end
+#!endfold
 
 # ## Small Drift Velocity
 #
@@ -104,11 +102,13 @@ gc_x0_small = gc_small(stateinit_small) |> Vector
 prob_gc_small = ODEProblem(trace_gc_exb!, gc_x0_small, tspan, (; param_small..., sol = sol_small))
 sol_gc_small = solve(prob_gc_small, Vern9(); save_idxs = [1, 2, 3])
 
+#!fold Local CairoMakie plotting
 fig_small = plot_exb_case(
     sol_small, sol_gc_small, "Small Drift Velocity Case";
     layout = :three_columns
 )
 nothing #hide
+#!endfold
 
 # Interactive browser demo powered by `TestParticle.jl` (`BorisPushers` + `get_gc`) compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Drag the 3D panel to orbit, scroll to zoom, or tune `E_x`, `B_z`, and initial `v_y`:
 #
@@ -132,11 +132,13 @@ gc_x0_large = gc_large(stateinit_large) |> Vector
 prob_gc_large = ODEProblem(trace_gc_exb!, gc_x0_large, tspan, (; param_large..., sol = sol_large))
 sol_gc_large = solve(prob_gc_large, Vern9(); save_idxs = [1, 2, 3])
 
+#!fold Local CairoMakie plotting
 fig_large = plot_exb_case(
     sol_large, sol_gc_large, "Large Drift Velocity Case";
     layout = :two_columns
 )
 nothing #hide
+#!endfold
 
 # Interactive cycloid regime (you can also switch presets live):
 #

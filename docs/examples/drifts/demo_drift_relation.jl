@@ -88,6 +88,7 @@ gBp = [-parts[name][1][3] for name in keys(cases_sp)]  # |·| (all along -ẑ)
 cvp = [-parts[name][2][3] for name in keys(cases_sp)]
 totp = gBp .+ cvp
 
+#!fold Plotting code
 fig1 = Figure(size = (800, 500), fontsize = 24)
 axA = Axis(
     fig1[1, 1]; title = "Drift decomposition for three particles",
@@ -102,13 +103,14 @@ scatter!(
     label = "total = sum"
 )
 axislegend(axA, position = :lt)
+fig1 = DisplayAs.PNG(fig1) #hide
+#!endfold
 
 # The two single-particle drifts are one magnetic drift whose components add up to the
 # total: the curvature-dominated particle carries only the curvature bar, the grad-B-
 # dominated one only the grad-B bar, and the isotropic one carries both; in every case
 # ``\mathbf{v}_\mathrm{total} = \mathbf{v}_{\nabla B} + \mathbf{v}_\mathrm{curv}``. Their energy weighting is shown by the pitch-angle fit in
 # [Magnetic Drift and Energy Partition](@ref).
-fig1 = DisplayAs.PNG(fig1) #hide
 
 # ## Fluid average: why only one drift appears
 #
@@ -167,6 +169,7 @@ for name in keys(cases)
     )
 end
 
+#!fold Plotting code
 fig2 = Figure(size = (1600, 500), fontsize = 22)
 
 ax1 = Axis(
@@ -202,13 +205,14 @@ for (lab, v) in [("isotropic", vs_iso[1]), ("bi-Max (T∥>T⊥)", vs_an[1])]
     )
     lines!(ax3, sol; idxs = (1, 2, 3), label = lab)
 end
-axislegend(ax3, framevisible = true, backgroundcolor = (:white, 0.6));
+axislegend(ax3, framevisible = true, backgroundcolor = (:white, 0.6))
+fig2 = DisplayAs.PNG(fig2) #hide
+#!endfold
 
 # The total fluid-level drift depends on ``T_\parallel + T_\perp`` (the pressure), not separately on
 # grad-B or curvature: the two bi-Maxwellian cases have the same measured drift (left),
 # even though their internal curvature/grad-B split is swapped (middle). The averaged
 # magnetic drift is a single quantity at the fluid level.
-fig2 = DisplayAs.PNG(fig2) #hide
 
 # ## The magnetization current: where the grad-B drift goes
 #
@@ -307,6 +311,7 @@ println(
     "   |J_mag| = ", norm(Jm_an), "  (unchanged: tracks T⊥ only)"
 )
 
+#!fold Plotting code
 fig3 = Figure(size = (1400, 500), fontsize = 22)
 
 axA = Axis(
@@ -332,7 +337,9 @@ barplot!(axB, 1 + 0.2, norm(Jm_iso); width = 0.25, color = :green, label = "J_ma
 barplot!(axB, 2 - 0.2, norm(Jg_an); width = 0.25, color = :steelblue)
 barplot!(axB, 2 + 0.0, norm(Jc_an); width = 0.25, color = :red)
 barplot!(axB, 2 + 0.2, norm(Jm_an); width = 0.25, color = :green)
-axislegend(axB, position = :lt, ncols = 3);
+axislegend(axB, position = :lt, ncols = 3)
+fig3 = DisplayAs.PNG(fig3) #hide
+#!endfold
 
 # In the pure grad-B field the three currents coincide — the grad-B drift is the
 # diamagnetic current (left). In the curved field, raising ``T_\parallel`` grows the curvature
@@ -340,7 +347,6 @@ axislegend(axB, position = :lt, ncols = 3);
 # grad-B/``v_\perp^2`` piece); the curvature drift is the surviving residual (right). The grad-B
 # drift is absorbed into the diamagnetic current (it is the magnetization current), while
 # the curvature drift survives as the centrifugal current in the single-fluid momentum balance.
-fig3 = DisplayAs.PNG(fig3) #hide
 
 # ## Complete analysis
 #

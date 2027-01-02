@@ -46,7 +46,7 @@ sol_exb = solve(prob_exb, Vern7())
 prob_flr = ODEProblem(trace_gc_flr!, gc_x0_p, tspan, (; param_p..., sol = sol_p))
 sol_flr = solve(prob_flr, Vern7(); save_idxs = [1, 2, 3])
 
-## numeric result and analytic result
+#!fold Plotting code
 f = Figure(fontsize = 18)
 ax = Axis3(
     f[1, 1],
@@ -87,3 +87,4 @@ lines!(
 axislegend(ax)
 
 f = DisplayAs.PNG(f) #hide
+#!endfold

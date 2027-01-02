@@ -93,6 +93,7 @@ sols_tail = solve(prob, alg, EnsembleSerial(); trajectories, isoutside, dtmax = 
 ### Visualization
 invRE = 1 / Rₑ
 
+#!fold Plotting code
 f = Figure(fontsize = 24, size = (1400, 600))
 ax_inner = Axis3(
     f[1, 1],
@@ -173,3 +174,4 @@ let x = range(-10Rₑ, 10Rₑ, length = 40),
 end
 
 f = DisplayAs.PNG(f) #hide
+#!endfold

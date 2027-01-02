@@ -240,7 +240,7 @@ Markdown.parse(String(take!(io))) #hide
 
 # ## Visualization
 
-## --- Figure 1: orbit, bounce motion and energy ---
+#!fold Plotting code
 f1 = Figure(size = (1100, 650), fontsize = 14)
 
 ax_orbit = Axis(
@@ -268,11 +268,12 @@ ax_K = Axis(
 lines!(ax_K, ts, K ./ eV, color = :darkgreen, linewidth = 2)
 
 f1 = DisplayAs.PNG(f1) #hide
+#!endfold
 
 # The orbit bounces between the two mirror throats while drifting slowly in radius,
 # and ``v_\parallel`` reverses sign once per bounce.
 
-## --- Figure 2: cumulative work per channel ---
+#!fold Plotting code
 f2 = Figure(size = (1000, 800), fontsize = 14)
 
 ax_cum = Axis(
@@ -321,6 +322,7 @@ ax_inst = Axis(
 axislegend(ax_inst; position = :rt)
 
 f2 = DisplayAs.PNG(f2) #hide
+#!endfold
 
 # Betatron and Fermi both grow secularly and end up within ~20 % of each other.
 # The convective part of betatron is *negative*: the azimuthal induced field drives
@@ -354,6 +356,7 @@ f2 = DisplayAs.PNG(f2) #hide
 
 ts_tr, W_tr, ΔK_tr = trace_case([2L, 0.0, -60.0], 10.0, (0.0, 0.004); nout = 4001)
 
+#!fold Plotting code
 f3 = Figure(size = (900, 500), fontsize = 14)
 ax_tr = Axis(
     f3[1, 1], title = "Transiting orbit: cumulative work per channel",
@@ -372,6 +375,7 @@ lines!(
 )
 axislegend(ax_tr; position = :lt)
 f3 = DisplayAs.PNG(f3) #hide
+#!endfold
 
 # Over a single transit the compression has barely acted (``\beta t = 0.002``), so
 # betatron is negligible and the parallel channel dominates: the particle slides
@@ -418,6 +422,7 @@ for (k, βv) in enumerate(β_cases)
     channels[k, 3] = Wv[end, 3] + Wv[end, 4]     # betatron
 end
 
+#!fold Plotting code
 f4 = Figure(size = (850, 500), fontsize = 14)
 ax_scan = Axis(
     f4[1, 1], title = "Channel contributions vs. compression rate",
@@ -437,6 +442,7 @@ scatterlines!(
 )
 axislegend(ax_scan; position = :lt)
 f4 = DisplayAs.PNG(f4) #hide
+#!endfold
 
 # At ``\beta = 0`` the field is static, no electric field is induced, and both
 # betatron and Fermi vanish identically: all that remains is the bounded parallel

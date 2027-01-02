@@ -134,6 +134,7 @@ vpar_list, vperp_list, theory_z, meas_z, sols =
 # computed directly from the field function (should lie on the ``y = x`` line), and
 # the linear dependence on the energy partition ``(v_\parallel^2 + v_\perp^2/2)``.
 
+#!fold Plotting code
 fig = Figure(size = (1500, 500), fontsize = 22)
 
 ax3 = Axis3(
@@ -173,6 +174,7 @@ lines!(ax_part, xs, slope[1] .* xs; color = :blue, label = "linear fit")
 axislegend(ax_part, position = :lt)
 
 fig = DisplayAs.PNG(fig) #hide
+#!endfold
 
 # The fitted slope equals ``m/(q B_0)`` to within the (small) finite-Larmor-radius
 # correction; the grad-B and curvature parts therefore carry the ``v_\perp^2/2`` and ``v_\parallel^2``

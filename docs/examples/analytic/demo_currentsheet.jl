@@ -43,8 +43,7 @@ prob = TraceProblem(stateinit, tspan, param)
 
 sol = solve(prob, AdaptiveMultistepBoris{6}(; n = 4, safety = 0.05); dtmax = 0.5)
 
-### Visualization
-
+#!fold Local CairoMakie plotting
 f = Figure(fontsize = 18)
 ax = Axis3(
     f[1, 1],
@@ -83,6 +82,7 @@ end
 plot_B!(ax)
 
 nothing #hide
+#!endfold
 
 # Interactive 3D browser demo powered by `TestParticle.jl` (`BorisPushers`) and `Magnetostatics.HarrisSheet` compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Adjust `B_n`, sheet thickness `L`, energy `E_k`, and launch angle to explore Speiser meandering vs. adiabatic orbits:
 #

@@ -297,6 +297,7 @@ sols_b = solve(
 # ``|\mathbf{B}|`` and pitch-angle scatters off magnetic fluctuations, ``r_L`` fluctuates
 # around ``r_{L0}`` and ``\mu`` undergoes random reversals.
 
+#!fold Plotting code
 f1 = Figure(; fontsize = 22, size = (860, 680))
 ax1 = Axis3(
     f1[1, 1];
@@ -342,6 +343,7 @@ Legend(
     tellwidth = false
 )
 f1 = DisplayAs.PNG(f1) #hide
+#!endfold
 
 # Next we inspect how the instantaneous gyroradius ``r_L`` and pitch-angle cosine ``\mu``
 # evolve along the first trajectory.
@@ -366,6 +368,7 @@ end
 
 t1, ρ1, μ1 = phase_evolution(sols_b.u[1], Bfunc)
 
+#!fold Plotting code
 f2 = Figure(; fontsize = 22, size = (1000, 680))
 axρ = Axis(f2[1, 1]; ylabel = L"r_L", title = "Single-particle gyroradius and pitch-angle evolution")
 axμ = Axis(f2[2, 1]; xlabel = L"t / (2\pi)", ylabel = L"\mu")
@@ -381,6 +384,7 @@ lines!(axμ, t1 ./ (2π), μ1; color = :seagreen, linewidth = 2.0, label = L"\mu
 axislegend(axρ; position = :rt, framevisible = false)
 axislegend(axμ; position = :rt, framevisible = false)
 f2 = DisplayAs.PNG(f2) #hide
+#!endfold
 
 # ### 3.3 Energy scan: spatial diffusion vs. initial gyroradius
 #
@@ -390,6 +394,7 @@ f2 = DisplayAs.PNG(f2) #hide
 
 rL_list = [0.5, 1.0, 2.0]
 
+#!fold Plotting code
 f3 = Figure(; fontsize = 22, size = (1000, 400))
 ax3 = Axis(
     f3[1, 1];
@@ -419,6 +424,7 @@ for (j, rL) in enumerate(rL_list)
 end
 axislegend(ax3; position = :lt, framevisible = false)
 f3 = DisplayAs.PNG(f3) #hide
+#!endfold
 
 # ## 4. Case 2: Relativistic MHD EM turbulence (`E ≠ 0`)
 #
@@ -512,6 +518,7 @@ t_norm = collect(saveat_em) ./ Tg0
 var_γ_em = vec(mean((γ_em_mat .- γ0) .^ 2; dims = 2))
 var_γ_b = vec(mean((γ_b_mat .- γ0) .^ 2; dims = 2))
 
+#!fold Plotting code
 f4 = Figure(; fontsize = 22, size = (1150, 780))
 
 ax_gam = Axis(
@@ -560,6 +567,7 @@ axislegend(ax_hist; position = :rt, framevisible = false)
 rowgap!(f4.layout, 18)
 colgap!(f4.layout, 24)
 f4 = DisplayAs.PNG(f4) #hide
+#!endfold
 
 # ### 4.3 Acceleration channels and spatial transport
 #
@@ -634,6 +642,7 @@ end
 msd_em = compute_msd(sols_em, nt_em)
 msd_b_rel = compute_msd(sols_b_rel, nt_em)
 
+#!fold Plotting code
 f5 = Figure(; fontsize = 22, size = (1200, 400))
 
 ax_work = Axis(
@@ -664,6 +673,7 @@ axislegend(ax_msd; position = :lt, framevisible = false)
 
 colgap!(f5.layout, 24)
 f5 = DisplayAs.PNG(f5) #hide
+#!endfold
 
 # ## 5. Production notes
 #

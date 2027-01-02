@@ -42,6 +42,7 @@ sol_gc = solve(prob_gc, Tsit5());
 # ## Visualization
 # We show the full proton trajectory and the GC trajectory together with the background dipole field.
 # The GC trajectory is colored by the ratio between the magnetic field curvature and the gyroradius at each location.
+#!fold Local CairoMakie plotting
 f = Figure(fontsize = 18)
 ax = Axis3(
     f[1, 1],
@@ -93,6 +94,7 @@ l_gc = lines!(
 Colorbar(f[1, 2], l_gc, label = "Curvature Radius / Gyroradius")
 
 nothing #hide
+#!endfold
 
 # Interactive 3D browser demo powered by `TestParticle.jl` (`BorisPushers` full orbit + `trace_gc` guiding center + `get_adiabaticity`) compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Drag to orbit, scroll to zoom, and adjust parameters to explore gyromotion, mirroring, drift, and adiabaticity breakdown live:
 #

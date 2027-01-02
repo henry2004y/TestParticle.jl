@@ -12,6 +12,7 @@ import TestParticle as TP
 using CairoMakie
 CairoMakie.activate!(type = "png") #hide
 
+#!fold Plotting helpers
 function plot_trajectory(
         sol_boris, sol1, sol2, sol_boris_2 = nothing, sol_boris_4 = nothing, sol_boris_adaptive = nothing, sol_boris_hyper = nothing;
         alpha = 0.5
@@ -66,6 +67,7 @@ function plot_trajectory(
 
     return f
 end
+#!endfold
 
 const Bmag = 0.01
 uniform_B(x) = SA[0.0, 0.0, Bmag]
@@ -160,6 +162,7 @@ f = DisplayAs.PNG(f) #hide
 
 # Fixed time step `Tsit5()` is ok, but adaptive `Tsit5()` is pretty bad for long time evolutions. The change in radius indicates change in energy, which is known as numerical heating.
 
+#!fold Plotting code
 E_kin(vx, vy, vz) = 1 // 2 * (vx^2 + vy^2 + vz^2)
 f = Figure(size = (800, 400), fontsize = 18)
 ax = Axis(
@@ -188,6 +191,7 @@ end
 axislegend(ax, position = :lt)
 
 f = DisplayAs.PNG(f) #hide
+#!endfold
 
 # ## Advanced Boris Tracing
 #
@@ -243,6 +247,7 @@ prob = TraceProblem(stateinit, tspan, param; prob_func)
 
 sols = solve(prob, Boris(), EnsembleSerial(); dt, isoutside, trajectories)
 
+#!fold Plotting code
 f = Figure(fontsize = 20)
 ax = Axis(
     f[1, 1],
@@ -260,3 +265,4 @@ end
 axislegend(position = :lt, framevisible = false)
 
 f = DisplayAs.PNG(f) #hide
+#!endfold

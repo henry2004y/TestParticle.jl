@@ -173,3 +173,53 @@ mjx-container > svg {
   margin: auto;
   display: inline-block;
 }
+
+/* Collapsible demo plotting & helper code blocks */
+details.code-fold {
+  margin: 0.5rem 0 0.75rem;
+}
+
+details.code-fold > summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  cursor: pointer;
+  list-style: none;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--vp-c-text-2);
+  padding: 0.2rem 0.5rem 0.2rem 0.35rem;
+  border-radius: 6px;
+  user-select: none;
+  transition: color 0.15s ease, background-color 0.15s ease;
+}
+
+details.code-fold > summary::-webkit-details-marker {
+  display: none;
+}
+
+details.code-fold > summary::before {
+  content: "";
+  display: inline-block;
+  width: 0.4em;
+  height: 0.4em;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+  transition: transform 0.15s ease;
+}
+
+details.code-fold > summary:hover {
+  color: var(--vp-c-brand-1);
+  background-color: var(--vp-c-default-soft);
+}
+
+details.code-fold[open] > summary::before {
+  transform: rotate(45deg);
+}
+
+details.code-fold[open] > :not(summary) {
+  border-left: 2px solid var(--vp-c-divider);
+  padding-left: 0.85rem;
+  margin-top: 0.4rem;
+}

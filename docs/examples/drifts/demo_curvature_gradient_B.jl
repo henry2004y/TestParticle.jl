@@ -33,12 +33,7 @@ using LinearAlgebra: ×, ⋅, normalize, norm
 using CairoMakie
 CairoMakie.activate!(type = "png") #hide
 
-# ## Plotting function
-#
-# For a traced orbit `sol` and its analytic GC `sol_gc`, draw the time series on
-# the left and the 3D trajectory (particle, GC from orbit, analytic GC) on the
-# right, into a dedicated figure.
-
+#!fold Local CairoMakie plotting helpers
 function plot_drift_case(sol, sol_gc, title)
     fig = Figure(size = (1200, 640), fontsize = 18)
 
@@ -88,6 +83,7 @@ function plot_drift_case(sol, sol_gc, title)
 
     return fig
 end;
+#!endfold
 
 # ## Curvature B field
 #
@@ -117,8 +113,10 @@ sol_gc_curv = solve(prob_gc_curv, Vern7(); save_idxs = [1, 2, 3]);
 # analytic GC uses only the first-order drift formula and misses the
 # higher-order (FLR) terms that the orbit-derived GC carries.
 
+#!fold Local CairoMakie plotting
 fig_curv = plot_drift_case(sol_curv, sol_gc_curv, "Curvature Drift Case")
 nothing #hide
+#!endfold
 
 # Interactive 3D browser demo (`BorisPushers` full orbit, orbit-derived `get_gc`, and `trace_gc` analytic GC) compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`):
 #
@@ -157,8 +155,10 @@ sol_gc_grad = solve(prob_gc_grad, Vern7(); save_idxs = [1, 2, 3]);
 # orbit-derived GC also carries the higher-order terms beyond the textbook
 # formula.
 
+#!fold Local CairoMakie plotting
 fig_grad = plot_drift_case(sol_grad, sol_gc_grad, "Grad-B Drift Case")
 nothing #hide
+#!endfold
 
 # Interactive Grad-B + ExB regime:
 #

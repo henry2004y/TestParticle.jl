@@ -77,7 +77,7 @@ prob_gc = ODEProblem(trace_gc!, TP.full_to_gc(stateinit, param), tspan, param)
 sol_gc = solve(prob_gc, Vern7(); dt = 1.0e-9) # Adaptivity should work well for GC
 
 
-### Visualization
+#!fold Local CairoMakie plotting
 f = Figure(size = (900, 600), fontsize = 18)
 ax1 = Axis3(
     f[1:3, 1],
@@ -109,6 +109,7 @@ z = fill(-distance / 2, size(x))
 lines!(ax1, x, y, z, color = :red)
 
 nothing #hide
+#!endfold
 
 # Interactive 3D browser demo powered by `TestParticle.jl` (`BorisPushers` + `trace_gc`) and `Magnetostatics.getB_mirror` compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Slide pitch angle $\alpha_0$ across the loss cone or switch presets to compare trapped and escaping trajectories:
 #
@@ -167,7 +168,7 @@ is_trapped = map(sim.u) do sol
     sol.t[end] ≈ tspan[2]
 end
 
-## Visualization of Loss Cone
+#!fold Plotting code
 f2 = Figure(size = (800, 600), fontsize = 18)
 ax = Axis(
     f2[1, 1],
@@ -204,3 +205,4 @@ lines!(
 
 axislegend(ax, position = :rt, backgroundcolor = :transparent)
 f2 = DisplayAs.PNG(f2) #hide
+#!endfold

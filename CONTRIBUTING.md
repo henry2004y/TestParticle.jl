@@ -72,6 +72,25 @@ julia --project=docs docs/make.jl doctest
 
 The generated HTML files will be in `docs/build/`.
 
+### Demo Code Folding
+
+In Literate demo scripts (`docs/examples/**/*.jl`), wrap lengthy plotting code or
+non-essential helper utilities with `#!fold [label]` and `#!endfold` comments:
+
+```julia
+#!fold Plotting code
+f = Figure()
+# ...
+f = DisplayAs.PNG(f) #hide
+#!endfold
+```
+
+These stay valid comments when running a demo directly as a Julia script. During the
+docs build, `docs/make.jl` transforms them into collapsible `<details class="code-fold">`
+toggles while hoisting trailing figures and Markdown tables outside the fold so visual
+outputs remain visible. In static `.md` demos, wrap the fenced code block directly in
+```` ```@raw html ```` `<details class="code-fold"><summary>...</summary>` and `</details>` blocks.
+
 ---
 
 Happy coding!

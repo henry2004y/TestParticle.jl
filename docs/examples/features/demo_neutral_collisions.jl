@@ -110,6 +110,7 @@ sol1 = solve(prob1, Boris(); dt = T_g / 40, collisions = mcc1, seed = 9, recorde
 # pre-/post-collision velocities, lab-frame energy loss `ΔE`, secondary-electron energy
 # `E_sec`, and [`ReactionKind`](@ref TestParticle.ReactionKind).
 
+#!fold Helper utilities
 function summarize_events(events::AbstractVector{<:TP.CollisionEvent})
     kinds = (
         (TP.REACTION_ELASTIC, "Elastic"),
@@ -129,6 +130,7 @@ function summarize_events(events::AbstractVector{<:TP.CollisionEvent})
     end
     return Markdown.parse(String(take!(io)))
 end
+#!endfold
 
 summarize_events(rec1.events) #hide
 
@@ -151,6 +153,7 @@ t1_norm = sol1.t ./ T_g
 E1_eV = [0.5 * Proton.m * (u[4]^2 + u[5]^2 + u[6]^2) / eV for u in sol1.u]
 pitch1 = [rad2deg(acos(clamp(u[6] / norm(u[4:6]), -1.0, 1.0))) for u in sol1.u]
 
+#!fold Plotting code
 f1 = Figure(; size = (1020, 520), fontsize = 16)
 ax1_xy = Axis(
     f1[1:2, 1];
@@ -209,6 +212,7 @@ axislegend(
 colsize!(f1.layout, 1, Relative(0.46))
 
 f1 = DisplayAs.PNG(f1) #hide
+#!endfold
 
 # Notice how every elastic, excitation, and ionization collision shifts the proton's
 # guiding center and pitch angle while cooling it from ``400\,\mathrm{eV}`` down to a few
@@ -382,6 +386,7 @@ y2_min, y2_max = extrema(ys2)
 dx2 = x2_max - x2_min
 dy2 = y2_max - y2_min
 
+#!fold Plotting code
 f2 = Figure(; size = (1040, 520), fontsize = 16)
 ax2_xy = Axis(
     f2[1:2, 1];
@@ -480,6 +485,7 @@ axislegend(ax2_eq; position = :rb, backgroundcolor = (:white, 0.9), labelsize = 
 colsize!(f2.layout, 1, Relative(0.46))
 
 f2 = DisplayAs.PNG(f2) #hide
+#!endfold
 
 # In panel (b), `OpticalDepthBoris` takes ``\sim 12\times`` larger ballistic time steps
 # during neutral `H⁰` flights (`~39 μs`) than during magnetized `H⁺` gyration
@@ -645,6 +651,7 @@ dr_km = inv(hist.inv_dr) / 1.0e3
 dE_per_p_km = hist.energy_loss ./ (eV * N3 * dr_km)
 Esec_per_p_km = hist.secondary_energy ./ (eV * N3 * dr_km)
 
+#!fold Helper utilities
 function summarize_stage3(hist, fates_coll, fates_nocol, alt_km, E0_eV, N)
     imax = argmax(hist.energy_loss)
     dep_frac = 100.0 * sum(hist.energy_loss) / (N * E0_eV * eV)
@@ -666,11 +673,13 @@ function summarize_stage3(hist, fates_coll, fates_nocol, alt_km, E0_eV, N)
     end
     return Markdown.parse(String(take!(io)))
 end
+#!endfold
 
 summarize_stage3(hist, fates_coll, fates_nocol, alt_km, 1000.0, N3) #hide
 
 # Now we plot the altitude profiles of energy deposition, reaction rates, and exit fates.
 
+#!fold Plotting code
 f3 = Figure(; size = (1140, 440), fontsize = 16)
 
 ax3_E = Axis(
@@ -744,6 +753,7 @@ poly!(ax3_F, Point2f[(NaN, NaN)]; color = wc[7], label = "Collisionless")
 axislegend(ax3_F; position = :rt, backgroundcolor = (:white, 0.9), labelsize = 13)
 
 f3 = DisplayAs.PNG(f3) #hide
+#!endfold
 
 # Without collisions, ``100\%`` of incident protons reflect above
 # ``h_{\mathrm{turn}} \approx 235\,\mathrm{km}`` and exit the outer boundary. Charge-state

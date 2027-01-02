@@ -86,6 +86,7 @@ end
 #
 # We plot the field lines and the current loops.
 
+#!fold Plotting helpers
 ## Helper to visualize the loops
 function plot_loop!(ax, center, radius, normal, color)
     ## Generate circle points in 2D
@@ -117,7 +118,9 @@ function plot_loop!(ax, center, radius, normal, color)
         [p[3] for p in points], color = color, linewidth = 3
     )
 end
+#!endfold
 
+#!fold Plotting code
 f = Figure(size = (900, 600), fontsize = 30)
 ax = Axis3(
     f[1, 1], aspect = :data, azimuth = 1.6pi,
@@ -133,3 +136,4 @@ plot_loop!(ax, R1, a1, n1, :red)
 plot_loop!(ax, R2, a2, n2, :blue)
 
 f = DisplayAs.PNG(f) #hide
+#!endfold

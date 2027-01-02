@@ -100,6 +100,7 @@ println("Tangential field jump B_t,down / B_t,up = $(round(r_Bt; digits = 3))")
 # `B_y(x) = -B_jump·tanh(x/w) + B_avg`
 # runs from `B_mag·sind(θ_Bn)` upstream to `r_Bt` times that value downstream.
 
+#!fold Helper utilities
 function compute_tanh_profile_coefficients(θ_Bn, B_mag, r_Bt)
     B_up_y = B_mag * sind(θ_Bn)
     B_down_y = r_Bt * B_up_y
@@ -108,6 +109,7 @@ function compute_tanh_profile_coefficients(θ_Bn, B_mag, r_Bt)
     B_avg = 0.5 * (B_down_y + B_up_y)
     return B_jump, B_avg
 end
+#!endfold
 
 const B_jump, B_avg = compute_tanh_profile_coefficients(θ_Bn, B_mag, r_Bt);
 
@@ -210,13 +212,7 @@ detector_down = Meshes.Plane(
     Meshes.Point(x_downstream, 0.0, 0.0), Meshes.Vec(1.0, 0.0, 0.0)
 );
 
-# ## Visualization helpers
-#
-# A single log-scale colour map is used everywhere.  `compute_common_cr` finds a global
-# `(fmin, fmax)` across a set of 2-D distributions so that the comparison plot uses one
-# shared colour range, making physical differences visible rather than hidden by per-panel
-# scaling.
-
+#!fold Plotting helpers
 """
 Display a 2-D distribution given as an `(x, y, A)` tuple on a log10 colour scale.
 Zeros / NaNs are clamped to `fmin` so empty cells use the bottom of the colour bar.
@@ -311,6 +307,7 @@ function plot_downstream_comparison(h1, h2, h3; vlim = 1000.0)
     end
     return fig
 end
+#!endfold
 
 # ## Reconstructing the phase-space density
 #

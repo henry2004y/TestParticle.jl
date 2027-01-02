@@ -8,10 +8,7 @@ using TestParticle: get_gc
 using CairoMakie
 CairoMakie.activate!(type = "png") #hide
 
-# ## Plotting Function
-#
-# We define a function to visualize the results.
-
+#!fold Local CairoMakie plotting helpers
 function plot_drift_case(sol, title)
     fig = Figure(size = (1200, 700), fontsize = 20)
 
@@ -61,6 +58,7 @@ function plot_drift_case(sol, title)
 
     return fig
 end
+#!endfold
 
 # ## Time-Varying E Field
 #
@@ -82,8 +80,10 @@ param = prepare(; E = time_varying_E, B = uniform_B, species = Proton)
 prob = TraceProblem(stateinit, tspan, param)
 sol = solve(prob, MultistepBoris6(; n = 4); dt = 0.1)
 
+#!fold Local CairoMakie plotting
 fig = plot_drift_case(sol, "Polarization Drift Case")
 nothing #hide
+#!endfold
 
 # Interactive browser demo powered by `TestParticle.jl` (`BorisPushers` + `get_gc(..., use_vE = true)`) compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Adjust the electric-field ramp rate $dE/dt$, $B_z$, and initial $v_y$:
 #

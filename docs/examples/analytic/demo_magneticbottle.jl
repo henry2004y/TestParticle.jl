@@ -62,6 +62,7 @@ sol_non = solve(prob_non, MultistepBoris6(; n = 4); dt = 3.0e-9)
 
 ### Visualization
 
+#!fold Plotting code
 f = Figure(fontsize = 18)
 ax1 = Axis3(
     f[1, 1];
@@ -131,5 +132,6 @@ for i in 0:8
 end
 
 f = DisplayAs.PNG(f) #hide
+#!endfold
 
 # We see that at about 12% of the speed of light, relativistic effects are not significant.

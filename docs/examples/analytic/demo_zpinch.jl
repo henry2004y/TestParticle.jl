@@ -47,8 +47,7 @@ alg = AdaptiveMultistepBoris{6}(; n = 4, safety = 0.05)
 sol_in = solve(prob_in, alg; saveat = 1.0e-8)
 sol_out = solve(prob_out, alg; saveat = 1.0e-8);
 
-# Visualization
-
+#!fold Local CairoMakie plotting
 f = Figure(fontsize = 18)
 ax = Axis3(
     f[1, 1],
@@ -83,6 +82,7 @@ end
 axislegend(ax, backgroundcolor = :transparent)
 
 nothing #hide
+#!endfold
 
 # Interactive 3D browser demo powered by `TestParticle.jl` (`BorisPushers`) and `Magnetostatics.getB_zpinch` compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Vary pinch current $I$, wire radius $a$, and launch velocities:
 #

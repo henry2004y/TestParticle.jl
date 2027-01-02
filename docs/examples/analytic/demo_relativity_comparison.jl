@@ -50,6 +50,7 @@ tspan = (0.0, 4 * T_non);
 
 # ### Simulation and Plotting
 
+#!fold Plotting code
 f1 = Figure(size = (600, 600), fontsize = 20)
 ax1 = Axis(
     f1[1, 1],
@@ -88,6 +89,7 @@ end
 axislegend(ax1; position = :rt, backgroundcolor = :transparent)
 
 f1 = DisplayAs.PNG(f1) #hide
+#!endfold
 
 # Observation:
 # At 0.1c, the dashed and solid lines almost overlap.
@@ -133,6 +135,7 @@ sol_rel_drift = solve(prob_rel_drift, HigueraCary(); dt = dt_cmp);
 
 # Trajectory comparison
 
+#!fold Plotting code
 f2 = Figure(size = (1000, 300), fontsize = 20)
 ax2 = Axis(
     f2[1, 1],
@@ -152,6 +155,7 @@ lines!(
 axislegend(ax2; position = :rb, backgroundcolor = :transparent)
 
 f2 = DisplayAs.PNG(f2) #hide
+#!endfold
 
 # ## Case 3: Relativistic Pusher Comparison (Boris vs Vay vs Higuera-Cary)
 #
@@ -187,6 +191,7 @@ function transverse_speed_error(sol, c)
     end
 end
 
+#!fold Plotting code
 f3 = Figure(size = (800, 400), fontsize = 20)
 ax3 = Axis(
     f3[1, 1];
@@ -212,6 +217,7 @@ lines!(
 axislegend(ax3; position = :rc, backgroundcolor = :transparent)
 
 f3 = DisplayAs.PNG(f3) #hide
+#!endfold
 
 # **Choosing a relativistic solver:**
 #

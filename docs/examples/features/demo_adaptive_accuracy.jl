@@ -46,6 +46,7 @@ function energy_error(sol, E_ref_func)
     return errs
 end
 
+#!fold Helper utilities
 function plot_table(results)
     io = IOBuffer()
     println(io, "| Solver | Max Rel. Error |")
@@ -55,6 +56,7 @@ function plot_table(results)
     end
     return Markdown.parse(String(take!(io)))
 end
+#!endfold
 
 # ## Case 1: Magnetic Mirror — Energy Conservation
 #
@@ -118,6 +120,7 @@ ode_solvers_1 = [
     ),
 ]
 
+#!fold Plotting code
 f1 = Figure(; size = (1200, 500), fontsize = 20)
 
 ax1a = Axis(
@@ -179,6 +182,7 @@ end
 f1[1, 3] = Legend(f1, ax1a; framevisible = false)
 
 f1 = DisplayAs.PNG(f1) #hide
+#!endfold
 
 
 # ### Summary
@@ -272,6 +276,7 @@ end
 
 # ### Visualization
 
+#!fold Plotting code
 f2 = Figure(; size = (700, 500), fontsize = 20)
 
 ax2 = Axis(
@@ -304,6 +309,7 @@ end
 axislegend(ax2; position = :rt, framevisible = false)
 
 f2 = DisplayAs.PNG(f2) #hide
+#!endfold
 
 # ## Case 3: ExB Drift — Long-term Energy Conservation
 #
@@ -358,6 +364,7 @@ ode_solvers_3 = [
     ),
 ]
 
+#!fold Plotting code
 f3 = Figure(; size = (900, 500), fontsize = 20)
 ax3 = Axis(
     f3[1, 1];
@@ -401,6 +408,7 @@ end
 f3[1, 2] = Legend(f3, ax3; framevisible = false)
 
 f3 = DisplayAs.PNG(f3) #hide
+#!endfold
 
 # ### Summary
 

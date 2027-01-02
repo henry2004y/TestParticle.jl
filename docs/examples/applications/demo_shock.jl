@@ -89,6 +89,7 @@ sols = solve(prob, alg, EnsembleSerial(); trajectories, seed);
 
 # Sample particle trajectories
 
+#!fold Plotting helpers
 function plot_traj(
         sols; azimuth = 1.275pi, elevation = pi / 8,
         limits = ((-4000.0, 4000.0), (-1000.0, 1000.0), (-2000.0, 2000.0)), np = 100
@@ -128,12 +129,14 @@ function plot_traj(
 
     return f
 end
+#!endfold
 
 f = plot_traj(sols)
 f = DisplayAs.PNG(f) #hide
 
 # Phase space distributions
 
+#!fold Plotting helpers
 function plot_dist(x, sols; nxchunks::Int = 2, ntchunks::Int = 20)
     trange = range(sols.u[1].prob.tspan..., length = ntchunks)
 
@@ -192,6 +195,7 @@ function plot_dist(x, sols; nxchunks::Int = 2, ntchunks::Int = 20)
 
     return f
 end
+#!endfold
 
 f = plot_dist(x, sols; nxchunks = 4, ntchunks = 100)
 f = DisplayAs.PNG(f) #hide
@@ -204,6 +208,7 @@ println("Vth₂ = ", round(vth_perp_para(vdf₂, B₂)[1] / 1.0e3, digits = 2), 
 
 # A nice way to present the 3d distributions in 2d is via the pair plots:
 
+#!fold Plotting helpers
 function collect_VDF(x, sols; ntchunks::Int = 20)
     nxchunks = 2
     trange = range(sols.u[1].prob.tspan..., length = ntchunks)
@@ -309,6 +314,7 @@ function plot_dist_pairplot(x, sols; ntchunks::Int = 20)
 
     return f
 end
+#!endfold
 
 f = plot_dist_pairplots(x, sols; ntchunks = 20)
 f = DisplayAs.PNG(f) #hide
