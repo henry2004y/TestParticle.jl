@@ -83,7 +83,42 @@ export default defineConfig({
     search: {
       provider: 'local',
       options: {
-        detailedView: true
+        detailedView: true,
+        async _render(src, env, md) {
+          const lines = src.split('\n')
+          const kept: string[] = []
+          let inFence = false
+          let fenceChar = ''
+          let fenceLen = 0
+          let dropFence = false
+          for (const line of lines) {
+            const trimmed = line.trimStart()
+            if (!inFence) {
+              const m = trimmed.match(/^(`{3,}|~{3,})(.*)$/)
+              if (m) {
+                inFence = true
+                fenceChar = m[1][0]
+                fenceLen = m[1].length
+                dropFence = m[2].trim() === ''
+                if (!dropFence) kept.push(line)
+                continue
+              }
+              kept.push(line)
+            } else {
+              const closeRe = new RegExp(`^${fenceChar}{${fenceLen},}[ \\t]*\\r?$`)
+              if (closeRe.test(trimmed)) {
+                if (!dropFence) kept.push(line)
+                inFence = false
+                dropFence = false
+                continue
+              }
+              if (!dropFence) kept.push(line)
+            }
+          }
+          const html = md.render(kept.join('\n'), env)
+          if (env.frontmatter?.search === false) return ''
+          return html
+        }
       }
     },
     nav,

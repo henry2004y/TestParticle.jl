@@ -97,6 +97,7 @@ jobs:
           JULIA_DEBUG: "Documenter"
           DATADEPS_ALWAYS_ACCEPT: true
           DOCS_FORCE_REBUILD: ${{ github.event_name == 'schedule' }}
+          NODE_OPTIONS: "--max-old-space-size=4096"
       - name: Save Julia depot cache on cancel or failure
         id: julia-cache-save
         if: cancelled() || failure()

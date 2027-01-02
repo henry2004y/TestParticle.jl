@@ -120,7 +120,6 @@ include("equations.jl")
 include("canonical.jl")
 include("problem.jl")
 include("hybrid.jl")
-include("deprecated.jl")
 
 """
     trace_first_crossing(

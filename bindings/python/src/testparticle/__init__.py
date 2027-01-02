@@ -129,8 +129,6 @@ _REEXPORTS = [
     ("adiabaticity_components", "adiabaticity_components"),
     ("sample_unit_sphere", "sample_unit_sphere"),
     ("generate_sphere", "generate_sphere"),
-    ("orbit", "orbit"),
-    ("monitor", "monitor"),
     ("get_fields", "get_fields"),
     ("get_work_rates", "get_work_rates"),
     ("LazyTimeInterpolator", "LazyTimeInterpolator"),
