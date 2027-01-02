@@ -174,7 +174,7 @@ function fold_postprocess(content::String)
     text = replace(content, "\r\n" => "\n")
     fold_re = r"```@raw html\n<!--FOLD_START:([^\n]*)-->\n```([\s\S]*?)```@raw html\n<!--FOLD_END-->\n```"
     img_re = r"(?:\n|^)(!\[[^\]]*\]\([^)]+\))[ \t]*$"
-    tbl_re = r"(?:\n|^)(```@raw html\n<div class=\"markdown\">[\s\S]*?</div>\n```)[ \t]*$"
+    tbl_re = r"(?:\n|^)(```@raw html\n<div class=\"markdown\">(?:(?!\n```(?:\n|$))[\s\S])*?</div>\n```)[ \t]*$"
 
     result = replace(
         text,
