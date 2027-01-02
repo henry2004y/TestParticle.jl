@@ -843,3 +843,27 @@ end
         end
     end
 end
+
+@testset "Ambiguities and WeightedEnsembleProblem" begin
+    ext_ka = Base.get_extension(BorisPushers, :BorisPushersKernelAbstractionsExt)
+    @test ext_ka !== nothing
+    @test isempty(Test.detect_ambiguities(BorisPushers))
+    @test isempty(Test.detect_ambiguities(ext_ka))
+
+    param_w = (;
+        q2m = 1.0,
+        E = (x, t) -> SA[0.0, 1.0, 0.0],
+        B = (x, t) -> SA[0.0, 0.0, 1.0],
+    )
+    prob_w = ODEProblem(
+        (u, p, t) -> u, SA[0.0, 0.0, 0.0, 1.0, 0.0, 0.0], (0.0, 1.0), param_w
+    )
+    eprob_w = EnsembleProblem(
+        prob_w; output_func = (sol, i) -> (sol.u[end][1], false)
+    )
+    wprob = SciMLBase.WeightedEnsembleProblem(eprob_w, [0.4, 0.6])
+    wsol = solve(wprob, Boris(), EnsembleKernel(:cpu); dt = 0.1, trajectories = 2)
+    @test wsol isa SciMLBase.WeightedEnsembleSolution
+    @test length(wsol.ensol.u) == 2
+    @test wsol.weights == [0.4, 0.6]
+end

@@ -310,7 +310,7 @@ makedocs(;
         devurl = "dev",
     ),
     pages,
-    warnonly = [:missing_docs, :linkcheck],
+    warnonly = [:linkcheck],
 )
 
 if !DOCTEST_ONLY

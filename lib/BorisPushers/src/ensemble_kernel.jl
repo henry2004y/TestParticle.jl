@@ -1327,6 +1327,15 @@ function SciMLBase.solve(
 end
 
 function SciMLBase.solve(
+        eprob::SciMLBase.WeightedEnsembleProblem, alg::AbstractBoris, ens::EnsembleKernel;
+        kwargs...
+    )
+    return SciMLBase.WeightedEnsembleSolution(
+        SciMLBase.solve(eprob.ensembleprob, alg, ens; kwargs...), eprob.weights
+    )
+end
+
+function SciMLBase.solve(
         prob::AbstractODEProblem, alg::AbstractBoris, ens::EnsembleKernel;
         trajectories::Int = 1, kwargs...
     )

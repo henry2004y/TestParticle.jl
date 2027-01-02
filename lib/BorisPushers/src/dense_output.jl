@@ -17,13 +17,13 @@
 const BorisCacheTypes = Union{BorisConstantCache, BorisCache}
 
 """
-    default_linear_interpolation(prob, alg::AbstractBoris)
+    default_linear_interpolation(prob::AbstractODEProblem, alg::AbstractBoris)
 
 Boris methods carry no derivative stages, so only linear interpolation is
 available. Reporting that here keeps `dense` off, instead of storing a stage
 history that is never filled.
 """
-default_linear_interpolation(prob, ::AbstractBoris) = true
+default_linear_interpolation(::AbstractODEProblem, ::AbstractBoris) = true
 
 @inline function _ode_addsteps!(
         k, t, uprev, u, dt, f, p, cache::BorisCacheTypes,
