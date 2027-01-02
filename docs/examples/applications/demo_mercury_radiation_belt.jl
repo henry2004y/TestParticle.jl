@@ -32,7 +32,7 @@ import DisplayAs #hide
 using TestParticle, OrdinaryDiffEq, StaticArrays
 import TestParticle as TP
 using TestParticle: c, eV, get_magnetic_properties
-using PlanetaryMagneticFields: load_model
+using PlanetaryMagneticFields: load_model, MercuryFixed
 using LinearAlgebra: norm
 using Random, Statistics, Printf, Markdown
 using CairoMakie
@@ -64,7 +64,7 @@ CairoMakie.activate!(type = "png") #hide
 # $\kappa_{\mathrm{mp}}^3 \mathbf{B}_{\mathrm{dip}}(\kappa_{\mathrm{mp}}\mathbf{r}_{\mathrm{MSM}})$
 # reduces identically to $\mathbf{B}_{\mathrm{dip}}(\mathbf{r}_{\mathrm{MSM}})$. We
 # therefore evaluate Mercury's internal field directly with
-# `PlanetaryMagneticFields.load_model(:mercury, "anderson2012")` (the $n = 1\text{–}4$
+# `PlanetaryMagneticFields.load_model("anderson2012")` (the $n = 1\text{–}4$
 # zonal spherical harmonic representation of the offset dipole, agreeing with KT17's dipole
 # to $< 0.4\%$ at $r = 1.2\,R_M$ and natively differentiable with `ForwardDiff`) and add the
 # KT17 external shielding, tail-disk, and tail-slab currents.
@@ -248,7 +248,7 @@ end
 #!endfold
 
 "Load Mercury's `anderson2012` internal field model from PlanetaryMagneticFields.jl."
-const MERCURY_INTERNAL = load_model(:mercury, "anderson2012")
+const MERCURY_INTERNAL = load_model("anderson2012")
 
 struct MercuryKT17Field{M}
     internal::M
@@ -276,9 +276,7 @@ end
     zm = r[3] * inv_RM
 
     ## Internal field from PlanetaryMagneticFields.jl (evaluated in planet-centered MSO)
-    B_int = SVector{3}(
-        m.internal(xm, ym, zm + Z_OFFSET; from = :cartesian, to = :cartesian)
-    )
+    B_int = SVector{3}(m.internal(MercuryFixed(xm, ym, zm + Z_OFFSET)))
 
     ## KT17 external shielding and tail current fields (evaluated in scaled MSM)
     xs = m.κ_mp * xm
