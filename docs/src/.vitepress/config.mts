@@ -115,7 +115,7 @@ export default defineConfig({
               if (!dropFence) kept.push(line)
             }
           }
-          const html = await md.renderAsync(kept.join('\n'), env)
+          const html = md.render(kept.join('\n'), env)
           if (env.frontmatter?.search === false) return ''
           return html
         }
