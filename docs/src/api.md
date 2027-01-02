@@ -1,4 +1,4 @@
-# Internal
+# API Reference
 
 `using TestParticle` imports the tracing setup and execution APIs, end-to-end VDF
 tracers, and main result accessors. Diagnostics, conversions,

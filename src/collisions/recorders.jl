@@ -19,6 +19,54 @@ Reaction channel category stored in [`CollisionEvent`](@ref):
     REACTION_PHOTOIONIZATION = Int8(7)
 end
 
+@doc """
+    REACTION_OTHER
+
+[`ReactionKind`](@ref) for uncategorized collision events (`0`).
+""" REACTION_OTHER
+
+@doc """
+    REACTION_ELASTIC
+
+[`ReactionKind`](@ref) for elastic scattering events (`1`).
+""" REACTION_ELASTIC
+
+@doc """
+    REACTION_EXCITATION
+
+[`ReactionKind`](@ref) for inelastic excitation events (`2`).
+""" REACTION_EXCITATION
+
+@doc """
+    REACTION_IONIZATION
+
+[`ReactionKind`](@ref) for electron- or ion-impact ionization events (`3`).
+""" REACTION_IONIZATION
+
+@doc """
+    REACTION_CHARGE_EXCHANGE
+
+[`ReactionKind`](@ref) for charge-exchange events (`4`).
+""" REACTION_CHARGE_EXCHANGE
+
+@doc """
+    REACTION_CAPTURE
+
+[`ReactionKind`](@ref) for electron-capture events (`5`).
+""" REACTION_CAPTURE
+
+@doc """
+    REACTION_STRIPPING
+
+[`ReactionKind`](@ref) for electron-stripping events (`6`).
+""" REACTION_STRIPPING
+
+@doc """
+    REACTION_PHOTOIONIZATION
+
+[`ReactionKind`](@ref) for photoionization transition events (`7`).
+""" REACTION_PHOTOIONIZATION
+
 """
     CollisionEvent{T <: AbstractFloat}
 

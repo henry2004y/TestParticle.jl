@@ -1,3 +1,10 @@
+"""
+    ZeroField()
+
+Zero-valued, time-independent `AbstractField` representing an absent field. Returns
+`zero(SVector{3, T})` for floating-point inputs and `ZeroVector()` otherwise so field
+arithmetic drops the term by dispatch.
+"""
 struct ZeroField <: AbstractField{false} end
 
 struct ZeroVector end

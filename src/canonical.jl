@@ -30,9 +30,36 @@ _kinetic_energy(p², ::RelativisticCanonical, p) = √(p.m^2 * p.c^4 + p.c^2 * p
     return vcat(v, dp)
 end
 
+"""
+    trace_canonical(y, p, t)
+
+Out-of-place right-hand side for the non-relativistic [`Canonical`](@ref) equations with
+state `y = [x..., p...]` and parameters `p` from [`prepare_canonical`](@ref).
+"""
 trace_canonical(y, p, t) = _trace_canonical(y, Canonical(), p, t)
+
+"""
+    trace_canonical!(dy, y, p, t)
+
+In-place right-hand side for the non-relativistic [`Canonical`](@ref) equations with state
+`y = [x..., p...]` and parameters `p` from [`prepare_canonical`](@ref).
+"""
 trace_canonical!(dy, y, p, t) = _store!(dy, @inline trace_canonical(y, p, t))
+
+"""
+    trace_canonical_relativistic(y, p, t)
+
+Out-of-place right-hand side for the [`RelativisticCanonical`](@ref) equations with state
+`y = [x..., p...]` and parameters `p` from [`prepare_canonical`](@ref).
+"""
 trace_canonical_relativistic(y, p, t) = _trace_canonical(y, RelativisticCanonical(), p, t)
+
+"""
+    trace_canonical_relativistic!(dy, y, p, t)
+
+In-place right-hand side for the [`RelativisticCanonical`](@ref) equations with state
+`y = [x..., p...]` and parameters `p` from [`prepare_canonical`](@ref).
+"""
 trace_canonical_relativistic!(dy, y, p, t) =
     _store!(dy, @inline trace_canonical_relativistic(y, p, t))
 
@@ -58,6 +85,12 @@ function canonical_to_velocity(u::AbstractVector, p; model = Canonical(), t = 0.
     return vcat(x, _kinetic_to_velocity(_kinetic_momentum(x, get_v(u), p, t), model, p))
 end
 
+"""
+    canonical_hamiltonian(u, p, t = 0.0; model = Canonical())
+
+Evaluate the canonical Hamiltonian `H(x, p, t)` for canonical state `u = [x..., p...]` and
+parameters `p` from [`prepare_canonical`](@ref).
+"""
 function canonical_hamiltonian(u::AbstractVector, p, t = 0.0; model = Canonical())
     x = get_x(u)
     p_kin = _kinetic_momentum(x, get_v(u), p, t)

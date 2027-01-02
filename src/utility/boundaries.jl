@@ -256,6 +256,44 @@ collisional/optical-depth Boris tracers:
     FATE_MAX_SUBSTEPS = Int8(5)
 end
 
+@doc """
+    FATE_ACTIVE
+
+[`ExitFate`](@ref) indicating the particle remained active in the domain above `E_min`
+(`0`).
+""" FATE_ACTIVE
+
+@doc """
+    FATE_INNER_BOUNDARY
+
+[`ExitFate`](@ref) indicating absorption at the inner boundary of an
+[`AbsorbingShell`](@ref) (`1`).
+""" FATE_INNER_BOUNDARY
+
+@doc """
+    FATE_OUTER_BOUNDARY
+
+[`ExitFate`](@ref) indicating absorption at the outer boundary (`2`).
+""" FATE_OUTER_BOUNDARY
+
+@doc """
+    FATE_THERMALIZED
+
+[`ExitFate`](@ref) indicating kinetic energy dropped to or below `E_min` (`3`).
+""" FATE_THERMALIZED
+
+@doc """
+    FATE_OUTSIDE
+
+[`ExitFate`](@ref) indicating termination by a custom `isoutside(u, p, t)` predicate (`4`).
+""" FATE_OUTSIDE
+
+@doc """
+    FATE_MAX_SUBSTEPS
+
+[`ExitFate`](@ref) indicating the adaptive optical-depth substep budget was exhausted (`5`).
+""" FATE_MAX_SUBSTEPS
+
 """
     boundary_fate(r, boundary::AbstractBoundary) -> ExitFate
 

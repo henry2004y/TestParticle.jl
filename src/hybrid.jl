@@ -22,9 +22,37 @@ Concrete subtypes: `CurvatureAdiabaticity`, `GradBAdiabaticity`, `CombinedAdiaba
 and `JacobianAdiabaticity`.
 """
 abstract type AbstractAdiabaticityCriterion end
+
+"""
+    CurvatureAdiabaticity()
+
+Adiabaticity criterion tag (`:curvature`) using `ε_curv = ρ_L / R_c` in
+[`AdaptiveHybrid`](@ref).
+"""
 struct CurvatureAdiabaticity <: AbstractAdiabaticityCriterion end
+
+"""
+    GradBAdiabaticity()
+
+Adiabaticity criterion tag (`:gradB`) using `ε_gradB = ρ_L / L_B` with `L_B = |B| / |∇B|`
+in [`AdaptiveHybrid`](@ref).
+"""
 struct GradBAdiabaticity <: AbstractAdiabaticityCriterion end
+
+"""
+    CombinedAdiabaticity()
+
+Adiabaticity criterion tag (`:both`) using `max(ε_curv, ε_gradB)` in
+[`AdaptiveHybrid`](@ref).
+"""
 struct CombinedAdiabaticity <: AbstractAdiabaticityCriterion end
+
+"""
+    JacobianAdiabaticity()
+
+Adiabaticity criterion tag (`:jacobian`) using `ε_jac = ρ_L ⋅ ‖JB‖_F / |B|` in
+[`AdaptiveHybrid`](@ref).
+"""
 struct JacobianAdiabaticity <: AbstractAdiabaticityCriterion end
 
 _parse_adiabaticity(c::AbstractAdiabaticityCriterion) = c

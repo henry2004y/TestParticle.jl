@@ -196,6 +196,16 @@ deposition profiles into `recorder` ([`CollisionEventRecorder`](@ref) on CPU,
 """
 function trace_boris_collisional! end
 
+"""
+    save_trajectory(filepath, sol; states_matrix = true)
+    save_trajectory(filepath, t_vec, u_vec; states_matrix = true)
+    save_trajectory(sol, filepath; states_matrix = true)
+    save_trajectory(t_vec, u_vec, filepath; states_matrix = true)
+
+Save a trajectory, `EnsembleSolution`, or `(; u, t)` raw-output `NamedTuple` to a JLD2
+file at `filepath`. When `states_matrix` is `true`, also store the packed `(dim, n)`
+state matrix under `"states"`. Requires `JLD2.jl` to be loaded.
+"""
 function save_trajectory end
 
 function save_trajectory(args...; kwargs...)
@@ -223,6 +233,24 @@ function _encode_fate end
 function _trace_first_crossing_device! end
 function _trace_boris_subcycled_device! end
 function _trace_boris_collisional_device! end
+
+@doc """
+    Proton
+
+Standard proton species constant (`Particle`), re-exported from `PlasmaPopulations`.
+""" Proton
+
+@doc """
+    Electron
+
+Standard electron species constant (`Particle`), re-exported from `PlasmaPopulations`.
+""" Electron
+
+@doc """
+    Positron
+
+Standard positron species constant (`Particle`), re-exported from `PlasmaPopulations`.
+""" Positron
 
 include("precompile.jl")
 
