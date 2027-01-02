@@ -74,6 +74,7 @@ sol = solve(prob, MultistepBoris6(; n = 4); dt = 0.05);
 # 2. A time-series plot of the gyroradius $r_g = v_\perp / \Omega_c$ to see it shrinking.
 # Calculate Gyroradius: $r_g = m v_\perp / (|q| B)$. Here m=1, q=1, v_perp = 1. $B(t) = 1.0 + 0.1 t$
 
+#!fold Plotting code
 f = Figure(size = (1000, 400))
 
 ## Plot 1: 3D Trajectory
@@ -107,3 +108,4 @@ lines!(
 axislegend(ax2)
 
 f = DisplayAs.PNG(f) #hide
+#!endfold

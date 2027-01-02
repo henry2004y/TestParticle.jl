@@ -133,6 +133,7 @@ d_perps_demo = (-12.0, 0.0, 12.0, 55.0)
 sols_20 = trace_sample_orbits(20.0; d_perps = d_perps_demo)
 sols_100 = trace_sample_orbits(100.0; d_perps = d_perps_demo)
 
+#!fold Plotting code
 f1 = Figure(size = (1100, 500), fontsize = 14)
 θ_circ = range(0, 2π; length = 200)
 orbit_x = 60.0 .* cos.(θ_circ)
@@ -184,6 +185,7 @@ for (col, (E_label, sols)) in enumerate(
 end
 
 f1 = DisplayAs.PNG(f1) #hide
+#!endfold
 
 # ## 2. Backward Liouville Tracing of the GCR Cavity
 #
@@ -305,6 +307,7 @@ lp_100 = lp_100_raw ./ norm_100
 err_20 = sqrt.(lp_20_raw .* (1.0 .- lp_20_raw) ./ N_DIR_LP) ./ norm_20
 err_100 = sqrt.(lp_100_raw .* (1.0 .- lp_100_raw) ./ N_DIR_LP) ./ norm_100
 
+#!fold Plotting code
 f2 = Figure(size = (1120, 920), fontsize = 14)
 
 for (row, (E_str, map_val, lp_val, lp_err, col_pt)) in enumerate(
@@ -358,6 +361,7 @@ colsize!(f2.layout, 1, Relative(0.44))
 colsize!(f2.layout, 3, Relative(0.46))
 
 f2 = DisplayAs.PNG(f2) #hide
+#!endfold
 
 # As in Fig. 5 of Shang et al. (2026), a two-sided GCR cavity extends along the
 # Parker-spiral IMF direction into both the prenoon ($\mathrm{LP} = 8\text{–}10\,\mathrm{hM}$)
@@ -454,6 +458,7 @@ lp_20_unbounded = sample_connectivity(
 )
 lp_20_unbounded_norm = lp_20_unbounded ./ lp_20_unbounded[end]
 
+#!fold Plotting code
 f3 = Figure(size = (1120, 440), fontsize = 14)
 
 ax_phi = Axis(
@@ -498,3 +503,4 @@ scatterlines!(
 axislegend(ax_liouv; position = :rb, framevisible = false)
 
 f3 = DisplayAs.PNG(f3) #hide
+#!endfold

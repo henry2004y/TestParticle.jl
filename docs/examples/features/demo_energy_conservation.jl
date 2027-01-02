@@ -41,6 +41,7 @@ const E₀ = 1.0
 const Ω = q * B₀ / m
 const T = 2π / Ω
 
+#!fold Helper utilities and plotting harness
 ## Helper function to run tests
 function run_test(
         case_name, param, x0, v0, tspan, expected_energy_func;
@@ -186,6 +187,7 @@ function plot_table(results)
     end
     return Markdown.parse(String(take!(io)))
 end
+#!endfold
 
 ## Solvers to test
 const ode_solvers = [

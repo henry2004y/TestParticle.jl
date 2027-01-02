@@ -209,6 +209,7 @@ idx600 = findfirst(==(600.0), tsave)
     T_mono[end], T_spec[end]
 )
 
+#!fold Plotting code
 f1 = Figure(size = (820, 420), fontsize = 14)
 ax1 = Axis(
     f1[1, 1];
@@ -246,6 +247,7 @@ axislegend(
     position = :rt, framevisible = false,
 )
 f1 = DisplayAs.PNG(f1) #hide
+#!endfold
 
 # Both the monochromatic wave and the 41-mode spectrum closely follow the analytic
 # $\mathbf{E} \times \mathbf{B}$ prediction (the slight overshoot for the monochromatic
@@ -268,6 +270,7 @@ z_spec = [sol.u[idx600][3] for sol in sols_spec.u]
 vx_spec = [sol.u[idx600][4] for sol in sols_spec.u]
 vy_spec = [sol.u[idx600][5] for sol in sols_spec.u]
 
+#!fold Plotting code
 f2 = Figure(size = (1060, 680), fontsize = 13)
 
 z_grid = range(1000.0, 2400.0; length = 600)
@@ -325,6 +328,7 @@ scatter!(ax_vs, vx_spec, vy_spec; color = (:steelblue, 0.2), markersize = 2.5)
 
 colsize!(f2.layout, 1, Relative(0.64))
 f2 = DisplayAs.PNG(f2) #hide
+#!endfold
 
 # ## Spatial Resolution: Global vs. Local Velocity Distributions
 #
@@ -379,6 +383,7 @@ edges_loc = range(-0.55, 0.55; length = 27)
 v_grid = range(-0.6, 0.6; length = 300)
 f_maxw_init = exp.(-(v_grid .^ 2) ./ (2 * v_p^2))
 
+#!fold Plotting code
 f3 = Figure(size = (1140, 390), fontsize = 13)
 
 ax_a = Axis(
@@ -448,6 +453,7 @@ scatter!(
 axislegend(ax_c; position = :lt, framevisible = false, labelsize = 11)
 
 f3 = DisplayAs.PNG(f3) #hide
+#!endfold
 
 # In test-particle tracing, the prescribed Alfvén wave fields do not damp, so the apparent
 # heating is purely reversible pseudoheating. In self-consistent hybrid or PIC simulations,

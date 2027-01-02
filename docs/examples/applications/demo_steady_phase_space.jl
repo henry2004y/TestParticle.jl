@@ -232,6 +232,7 @@ end
 # The three reconstructions are shown next to the analytic reference for each 2-D
 # velocity projection at the downstream detector.
 
+#!fold Plotting helpers
 function plot_validation(h_mc, h_liou, h_bw, h_ana, xloc; vlim = 1000.0, rel = 1.0e-5)
     titles = ["Analytic", "Monte Carlo", "Forward Liouville", "Backward Liouville"]
     hists = (h_ana, h_mc, h_liou, h_bw)
@@ -271,6 +272,7 @@ function plot_validation(h_mc, h_liou, h_bw, h_ana, xloc; vlim = 1000.0, rel = 1
     end
     return fig
 end
+#!endfold
 
 fig_down = plot_validation(hists_down, hists_down_m2, res_down_bw, ana_hists, x_downstream)
 fig_down = DisplayAs.PNG(fig_down) #hide
@@ -310,6 +312,7 @@ xc_f_l, fy_f_l = _logslice(xc_f, fy_f)
 xc_l_l, fy_l_l = _logslice(xc_l, fy_l)
 xc_b_l, fy_b_l = _logslice(xc_b, fy_b)
 
+#!fold Plotting code
 fig_slice = Figure(size = (900, 500), fontsize = 24)
 axs = Axis(
     fig_slice[1, 1], xlabel = L"V_x [\mathrm{km/s}]",
@@ -331,6 +334,7 @@ scatterlines!(
 lines!(axs, xc_b_l, fy_b_l; label = "Backward Liouville", color = wc[4], linewidth = 2.5)
 axislegend(axs; position = :lt, framevisible = false)
 fig_slice = DisplayAs.PNG(fig_slice) #hide
+#!endfold
 
 # ### Deviation report
 # One number per method: the three 2-D projections are pooled and the relative L2 norm is

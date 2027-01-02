@@ -163,6 +163,7 @@ end
 const resolution = 80
 const xgrid, ygrid, outcomes = outcome_map(resolution, tspan, param)
 
+#!fold Plotting code
 const orbit_times = range(0, orbital_period; length = 400)
 const primary_orbits = [[primary_position(i, t) for t in orbit_times] for i in 1:3]
 
@@ -213,6 +214,7 @@ lines!(
 )
 
 fig = DisplayAs.PNG(fig) #hide
+#!endfold
 
 # Each primary owns one coherent lobe wrapped in a long filamentary tail, and the three
 # basins are separated by a boundary that interleaves at every scale. Refining the grid
@@ -309,6 +311,7 @@ end
 
 _, _, _, reference, shifted = separation_curves[2]
 
+#!fold Plotting code
 fig = Figure(size = (1250, 500))
 ax_traj = Axis(
     fig[1, 1];
@@ -341,6 +344,7 @@ end
 axislegend(ax_sep; position = :lt, framevisible = false)
 
 fig = DisplayAs.PNG(fig) #hide
+#!endfold
 
 const separation_rates = map(separation_curves) do (d0, _, distance, _, _)
     (d0, last(distance), last(distance) / d0, growth_rate(d0, distance, final_time))

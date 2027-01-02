@@ -57,8 +57,7 @@ sol_e = solve(
     dtmax = 0.01, saveat = 1.5e-3
 )
 
-### Visualization
-
+#!fold Local CairoMakie plotting
 f = Figure(size = (1000, 500), fontsize = 18)
 
 function plot_trajectory!(fpos, sol, tspan, title, label, color)
@@ -111,6 +110,7 @@ plot_B!(ax1)
 plot_B!(ax2)
 
 nothing #hide
+#!endfold
 
 # Interactive 3D browser demo powered by `TestParticle.jl` (`BorisPushers`) compiled to WebAssembly (`WasmTarget.jl` + `WasmMakie.jl`). Switch between the proton and electron presets or vary $E_y$, $B_n$, and current sheet thickness $L$:
 #

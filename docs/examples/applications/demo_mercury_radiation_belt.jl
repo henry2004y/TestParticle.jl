@@ -32,7 +32,7 @@ import DisplayAs #hide
 using TestParticle, OrdinaryDiffEq, StaticArrays
 import TestParticle as TP
 using TestParticle: c, eV, get_magnetic_properties
-using PlanetaryMagneticFields: load_model
+using PlanetaryMagneticFields: load_model, MercuryFixed
 using LinearAlgebra: norm
 using Random, Statistics, Printf, Markdown
 using CairoMakie
@@ -64,7 +64,7 @@ CairoMakie.activate!(type = "png") #hide
 # $\kappa_{\mathrm{mp}}^3 \mathbf{B}_{\mathrm{dip}}(\kappa_{\mathrm{mp}}\mathbf{r}_{\mathrm{MSM}})$
 # reduces identically to $\mathbf{B}_{\mathrm{dip}}(\mathbf{r}_{\mathrm{MSM}})$. We
 # therefore evaluate Mercury's internal field directly with
-# `PlanetaryMagneticFields.load_model(:mercury, "anderson2012")` (the $n = 1\text{–}4$
+# `PlanetaryMagneticFields.load_model("anderson2012")` (the $n = 1\text{–}4$
 # zonal spherical harmonic representation of the offset dipole, agreeing with KT17's dipole
 # to $< 0.4\%$ at $r = 1.2\,R_M$ and natively differentiable with `ForwardDiff`) and add the
 # KT17 external shielding, tail-disk, and tail-slab currents.
@@ -80,6 +80,7 @@ const SCALEX_CS = 1.5         # [R_M] sunward expansion scale length
 const SCALEY_CS = 9.0         # [R_M] flankward expansion scale length
 const ZSHIFT_CS = 3.5         # [R_M] image-sheet offset
 
+#!fold KT17 field coefficients and evaluation utilities
 ## KT17 model coefficients (Korth et al., 2015, 2017)
 const F_TAILDISK = SA[
     59048.35734, -135664.4246, -913.4507339, 209989.1008, -213142.937,
@@ -244,9 +245,10 @@ end
     bz = (zmsm * tz - 0.5 * (zm * tzm + zp * tzp)) * dddx * inv_d^2
     return SA[bx, zero(bx), bz]
 end
+#!endfold
 
 "Load Mercury's `anderson2012` internal field model from PlanetaryMagneticFields.jl."
-const MERCURY_INTERNAL = load_model(:mercury, "anderson2012")
+const MERCURY_INTERNAL = load_model("anderson2012")
 
 struct MercuryKT17Field{M}
     internal::M
@@ -274,9 +276,7 @@ end
     zm = r[3] * inv_RM
 
     ## Internal field from PlanetaryMagneticFields.jl (evaluated in planet-centered MSO)
-    B_int = SVector{3}(
-        m.internal(xm, ym, zm + Z_OFFSET; from = :cartesian, to = :cartesian)
-    )
+    B_int = SVector{3}(m.internal(MercuryFixed(xm, ym, zm + Z_OFFSET)))
 
     ## KT17 external shielding and tail current fields (evaluated in scaled MSM)
     xs = m.κ_mp * xm
@@ -352,6 +352,7 @@ function trace_dayside_fieldline(Bmodel::MercuryKT17Field, x0_RM::Float64)
     return s_vals, B_nT, pts
 end
 
+#!fold Plotting code
 f1 = Figure(size = (1260, 430), fontsize = 14)
 
 xs_grid = range(-2.0, 2.0; length = 140)
@@ -435,6 +436,7 @@ colsize!(f1.layout, 2, Relative(0.28))
 colsize!(f1.layout, 4, Relative(0.36))
 
 f1 = DisplayAs.PNG(f1) #hide
+#!endfold
 
 # ## Relativistic Guiding-Center Tracing: Conventional vs. Bifurcated Orbits
 #
@@ -581,6 +583,7 @@ sol_bifu, loss_bifu = trace_single_orbit(
     B_perihelion; E_keV = 300.0, α_deg = 65.0, tspan = (0.0, 18.0)
 )
 
+#!fold Plotting code
 f2 = Figure(size = (1120, 520), fontsize = 14)
 
 ## Sphere mesh for Mercury (centered at (0, 0, -Z_OFFSET) in MSM)
@@ -641,6 +644,7 @@ for (col, (sol, Bmodel, title_str, col_line)) in enumerate(
 end
 
 f2 = DisplayAs.PNG(f2) #hide
+#!endfold
 
 # At aphelion (left), the $300\,\mathrm{keV}$ electron bounces symmetrically across the
 # magnetic equator between northern and southern mirror points and drifts around Mercury on
@@ -708,6 +712,7 @@ regimes = [
     ("Advection\n(0.387 au, α = 85°)", B_itp_mid, B_mid.rss, 85.0, :crimson),
 ]
 
+#!fold Plotting code
 f3 = Figure(size = (1180, 400), fontsize = 14)
 
 for (col, (title_str, Bfield, rss, α_deg, col_pt)) in enumerate(regimes)
@@ -734,6 +739,7 @@ for (col, (title_str, Bfield, rss, α_deg, col_pt)) in enumerate(regimes)
 end
 
 f3 = DisplayAs.PNG(f3) #hide
+#!endfold
 
 # ## Radiation-Belt Survival vs. Solar Wind Driving and Pitch Angle
 #
@@ -832,6 +838,7 @@ rhel_results = [
         for (k, α_bin) in enumerate(α_bins)
 ]
 
+#!fold Plotting code
 f4 = Figure(size = (1120, 500), fontsize = 14)
 colors_5 = [:navy, :dodgerblue3, :mediumseagreen, :darkorange, :crimson]
 
@@ -866,6 +873,7 @@ end
 Legend(f4[2, 2], ax_alpha; nbanks = 3, orientation = :horizontal, framevisible = false)
 
 f4 = DisplayAs.PNG(f4) #hide
+#!endfold
 
 # ### Loss-Channel Breakdown vs. Heliocentric Distance
 #

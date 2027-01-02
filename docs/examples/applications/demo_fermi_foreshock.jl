@@ -104,6 +104,7 @@ Kinetic energy.
 """
 get_kinetic_energy(dx, dy, dz) = 1 // 2 * (dx^2 + dy^2 + dz^2)
 
+#!fold Plotting helpers
 function plot_multiple(sol)
     energy = map(x -> get_kinetic_energy(x[4:6]...), sol.u) .* Electron.m ./ abs(Electron.q)
     ## Obtain the EM fields along the particle trajectory
@@ -219,6 +220,7 @@ function plot_dist(sols; t = 0, case = 1, slice = :xy)
 
     return f
 end
+#!endfold
 
 function find_max_acceleration_index(sols; countall = true, tend = 40)
     if countall

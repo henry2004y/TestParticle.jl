@@ -48,6 +48,7 @@ sol = solve(prob, MultistepBoris6(; n = 4); dt = 2.0e-11, saveat = 2.0e-10)
 
 ### Visualization
 
+#!fold Plotting code
 f = Figure(fontsize = 18)
 ax = Axis3(
     f[1, 1],
@@ -83,3 +84,4 @@ Z = @. (a - 0.05) * sin(U)
 wireframe!(ax, X, Y, Z, color = (:blue, 0.1), linewidth = 0.5, transparency = true)
 
 f = DisplayAs.PNG(f) #hide
+#!endfold

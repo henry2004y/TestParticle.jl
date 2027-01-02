@@ -166,6 +166,7 @@ end
 
 # Visualize the compressing multi-transient magnetic profile and the three wave bands:
 
+#!fold Plotting code
 f1 = Figure(size = (1050, 420), fontsize = 14)
 
 ax_B = Axis(
@@ -215,6 +216,7 @@ let
 end
 
 f1 = DisplayAs.PNG(f1) #hide
+#!endfold
 
 # ## Relativistic Guiding-Center Tracing with Pitch-Angle Scattering
 #
@@ -356,6 +358,7 @@ best_traj, L_init_3 = let
     best_data, L_init
 end
 
+#!fold Plotting code
 f2 = Figure(size = (950, 740), fontsize = 14)
 
 ax_x = Axis(
@@ -391,6 +394,7 @@ linkxaxes!(ax_x, ax_K, ax_α, ax_Bm)
 hidexdecorations!.((ax_x, ax_K, ax_α); grid = false)
 
 f2 = DisplayAs.PNG(f2) #hide
+#!endfold
 
 # As the first transient collapses into the bow shock, the electron is caught by the
 # subsequent approaching transients; boundary-localized wave scattering keeps its pitch
@@ -545,6 +549,7 @@ edges_eV = 10.0 .^ range(1.3, 5.2; length = 38)
 c_sw, psd_sw = energy_psd(E_sw; edges_eV)
 norm_fac = maximum(filter(!isnan, psd_sw))
 
+#!fold Plotting code
 f3 = Figure(size = (1120, 500), fontsize = 14)
 
 ax_spec = Axis(
@@ -590,6 +595,7 @@ end
 axislegend(ax_nt; position = :lb, framevisible = false)
 
 f3 = DisplayAs.PNG(f3) #hide
+#!endfold
 
 # Both panels mirror the findings of Shi et al. (2025):
 #

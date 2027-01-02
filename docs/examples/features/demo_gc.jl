@@ -104,7 +104,7 @@ for dz in -0.2:0.1:0.2
     push!(b_lines, solve(prob_fl[2], Tsit5()))
 end
 
-## Visualization
+#!fold Plotting code
 f = Figure(size = (1000, 800), fontsize = 18)
 
 ## Left Panel: 3D Trajectory
@@ -203,6 +203,7 @@ axislegend(ax3, position = :rt, backgroundcolor = :transparent)
 rowsize!(f.layout, 1, Relative(3 / 4))
 
 f = DisplayAs.PNG(f) #hide
+#!endfold
 
 # ## Scale Comparison (Grad-B Drift)
 #
@@ -246,7 +247,7 @@ grad_B_small(x) = SA[0, 0, 1.0e-7 + 1.0e-8 * x[2]]
 tspan_small = (0, 10)
 results_small = run_grad_B_sim(grad_B_small, tspan_small)
 
-## Visualization
+#!fold Plotting code
 f2 = Figure(size = (1000, 500), fontsize = 18)
 
 function plot_results!(ax, res, title_str)
@@ -279,6 +280,7 @@ plot_results!(ax_right, results_small, "Strong B")
 axislegend(ax_left, backgroundcolor = :transparent)
 
 f2 = DisplayAs.PNG(f2) #hide
+#!endfold
 
 # ## Performance Comparison
 #
@@ -314,7 +316,7 @@ b_gc = @be solve(prob_gc, Vern9())
 b_gc_rk4 = @be solve(prob_trace_gc, RK4(); dt = 1.0, adaptive = false)
 b_gc_vern7 = @be solve(prob_trace_gc, Vern7())
 
-## Visualization of Benchmark Results
+#!fold Plotting code
 f3 = Figure(size = (1000, 500), fontsize = 20)
 
 ## Left Panel: Trajectories (X-Y plane)
@@ -348,6 +350,7 @@ lines!(
 )
 
 f3 = DisplayAs.PNG(f3) #hide
+#!endfold
 
 # ## Performance
 

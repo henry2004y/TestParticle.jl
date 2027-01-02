@@ -42,6 +42,7 @@ ode_solvers = [
     ("Vern6", Vern6()),
 ]
 
+#!fold Plotting helpers
 ## Generic reference line plotting function
 function plot_ref_line!(ax, dts, errors, order; offset = 1.5, color = :black, idxt = 1)
     suffix = order == 2 ? "nd" : order == 3 ? "rd" : "th"
@@ -62,6 +63,7 @@ function plot_ref_line!(ax, dts, errors, order; offset = 1.5, color = :black, id
     )
     return l
 end
+#!endfold
 
 # ## Section 1: Phase Error Analysis
 # In a uniform magnetic field with no electric field, a particle undergoes circular
@@ -198,6 +200,7 @@ for dt in dts2
 end
 
 # ## Visualization
+#!fold Plotting code
 f = Figure(size = (1200, 500), fontsize = 20);
 
 ## Phase Error Plot
@@ -265,6 +268,7 @@ plot_ref_line!(ax2, dts2 ./ T_period2, results2["Hyper Boris (n=4, N=6)"], 6, co
 f[1, 3] = Legend(f, ax2, framevisible = false)
 
 f = DisplayAs.PNG(f) #hide
+#!endfold
 
 # ## Order of Accuracy Estimation
 function estimate_order(dts, errors)
@@ -311,6 +315,7 @@ dts3 = [π / 6, π / 20]
 t_exact_plot = range(0.0, t_end3, length = 5000)
 x_drift_exact = exact_x_drift.(t_exact_plot)
 
+#!fold Plotting code
 f3 = Figure(size = (1000, 1200), fontsize = 20)
 
 for (row, (name, type, config)) in enumerate(drift_solvers_all)
@@ -370,3 +375,4 @@ Legend(
 )
 
 f3 = DisplayAs.PNG(f3) #hide
+#!endfold

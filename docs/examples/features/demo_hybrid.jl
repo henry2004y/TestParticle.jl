@@ -137,6 +137,7 @@ sol = solve(prob_fo, alg; verbose = false, seed = 42).u[1];
 const ε_clamp_lo = 3.0e-3
 clims = (log10(ε_clamp_lo), log10(0.35))
 
+#!fold Helper utilities
 function cubic_eval(t::AbstractVector{Float64}, y::AbstractVector{Float64}, ts)
     n = length(t)
     h = diff(t)
@@ -192,7 +193,9 @@ function shade_modes!(ax, t, mode; alpha = 0.18)
     end
     return nothing
 end
+#!endfold
 
+#!fold Plotting code
 all_u = vcat(sol_fo.u, sol_gc.u, sol.u)
 pad(lu, f = 0.06) = (lu[1] - f * (lu[2] - lu[1]), lu[2] + f * (lu[2] - lu[1]))
 lims3d = (
@@ -314,6 +317,7 @@ colsize!(gl_bot, 1, Relative(0.35))
 rowsize!(f.layout, 1, Relative(0.56))
 
 f = DisplayAs.PNG(f) #hide
+#!endfold
 
 # ## Accuracy and Performance Comparison
 #
@@ -431,6 +435,7 @@ Markdown.parse(String(take!(io2))) #hide
 # `:jacobian` remain stricter in the converging strong-field legs while all four criteria
 # trigger full-orbit integration across every apex crossing:
 
+#!fold Plotting code
 f_comp = Figure(; size = (980, 440), fontsize = 20)
 ax_comp = Axis(
     f_comp[1, 1];
@@ -459,3 +464,4 @@ hlines!(
 axislegend(ax_comp; position = :rb, nbanks = 3, backgroundcolor = (:white, 0.9))
 
 f_comp = DisplayAs.PNG(f_comp) #hide
+#!endfold

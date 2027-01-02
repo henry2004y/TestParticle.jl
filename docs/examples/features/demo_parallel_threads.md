@@ -133,6 +133,11 @@ println("Boris speedup: $(round(speedup_boris, digits = 2))x")
 The bar chart shows the elapsed time for each solver in serial vs. threaded mode.
 With more than one thread, the threaded bars should be noticeably shorter.
 
+```@raw html
+<details class="code-fold">
+<summary>Plotting code</summary>
+```
+
 ```julia
 colors = Makie.wong_colors()
 mode_color = Dict("Serial" => colors[1], "Threads" => colors[2])
@@ -168,6 +173,10 @@ Legend(
     framevisible = false, halign = :right, valign = :top,
     tellwidth = false, tellheight = false
 )
+```
+
+```@raw html
+</details>
 ```
 
 When scaling beyond a single machine (or a single NUMA node) the same interface

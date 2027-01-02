@@ -188,6 +188,7 @@ println( #hide
 
 # ## Visualization
 
+#!fold Plotting code
 f = Figure(size = (1400, 1400), fontsize = 28)
 wc = Makie.wong_colors()    # default discrete (Wong) palette
 
@@ -293,6 +294,7 @@ rowsize!(f.layout, 2, Relative(0.2))
 rowsize!(f.layout, 3, Relative(0.2))
 
 f = DisplayAs.PNG(f) #hide
+#!endfold
 
 # The proton is carried into the red shock front by the normal ExB drift, reflected by the
 # cross-shock potential, and meets the front repeatedly. Each encounter adds energy from

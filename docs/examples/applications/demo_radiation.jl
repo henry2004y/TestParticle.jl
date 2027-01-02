@@ -109,6 +109,7 @@ end
 
 # Visualization
 
+#!fold Plotting code
 function main()
     fig = Figure(size = (1200, 900), fontsize = 18)
 
@@ -210,6 +211,7 @@ end
 f = main()
 
 f = DisplayAs.PNG(f) #hide
+#!endfold
 
 # We need to consider radiation effects when the timescale of energy loss (the "cooling time")
 # becomes comparable to or shorter than the characteristic timescale of our system

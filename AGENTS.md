@@ -17,3 +17,4 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for Runic formatting (92-char limit), A
 - Doctests: `julia --project=docs docs/make.jl doctest`
 - Write new tests as standalone `module test_<name>` files included from [`test/runtests.jl`](./test/runtests.jl), placing imports and `struct` definitions at module top level and isolating cases in `let` blocks.
 - Update [`test/test_api_surface.jl`](./test/test_api_surface.jl) whenever `export` or `public` names change.
+- In `docs/examples/**/*.jl`, fold lengthy plotting code and non-essential helper utilities with `#!fold <label>` / `#!endfold` (in static `.md` demos, use `<details class="code-fold">` inside ```` ```@raw html ```` blocks); see [`CONTRIBUTING.md`](./CONTRIBUTING.md#demo-code-folding).
