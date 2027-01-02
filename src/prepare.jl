@@ -61,6 +61,13 @@ end
     return value_and_jacobian(f.field_function, x, t)
 end
 
+"""
+    jacobian(f, x[, t])
+
+Compute the spatial Jacobian `J[i, j] = ∂fᵢ/∂xⱼ` of field `f` at position `x` (and time `t`
+for time-dependent fields). Uses analytical derivatives for field interpolators and
+`ForwardDiff.jacobian` otherwise.
+"""
 function jacobian(f::Field{true}, xu, t)
     return jacobian(f.field_function, xu, t)
 end
@@ -73,6 +80,13 @@ function jacobian(f, xu, t)
     return ForwardDiff.jacobian(r -> f(r, t), xu)
 end
 
+"""
+    derivative_t(f, x, t)
+
+Compute the partial time derivative `∂f/∂t` of field `f` at position `x` and time `t`.
+Returns `zero(x)` for time-independent fields, and uses analytical interpolation or
+`ForwardDiff.derivative` otherwise.
+"""
 function derivative_t(f::Field{true}, xu, t)
     return derivative_t(f.field_function, xu, t)
 end

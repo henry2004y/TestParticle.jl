@@ -196,6 +196,24 @@ deposition profiles into `recorder` ([`CollisionEventRecorder`](@ref) on CPU,
 """
 function trace_boris_collisional! end
 
+"""
+    save_trajectory(filepath, sol; states_matrix = true)
+    save_trajectory(filepath, t_vec, u_vec; states_matrix = true)
+    save_trajectory(sol, filepath; states_matrix = true)
+    save_trajectory(t_vec, u_vec, filepath; states_matrix = true)
+
+Save a trajectory, `EnsembleSolution`, or `(; u, t)` raw-output `NamedTuple` to a JLD2
+file at `filepath`, returning `filepath`. Requires `JLD2.jl` to be loaded.
+
+Saved layout when `states_matrix = true`:
+- Single trajectory (`sol`, `(t_vec, u_vec)`, or raw `(; u, t)` with vector `u`): stores
+  `"t"`, component vectors (`"x"`, `"y"`, `"z"`, and `"vx"`, `"vy"`, `"vz"`), and a
+  `(dim, n)` `"states"` matrix at the file root.
+- `EnsembleSolution`: stores `"num_trajectories"` at the root and writes each trajectory
+  (including its `(dim, n)` `"states"` matrix) inside a `"trajectory_i"` group.
+- Raw 3D batch `(; u, t)` (`u::AbstractArray{<:Any, 3}`): stores `"t"`,
+  `"num_trajectories"`, and the 3D `u` array unchanged under `"states"` at the file root.
+"""
 function save_trajectory end
 
 function save_trajectory(args...; kwargs...)
@@ -223,6 +241,24 @@ function _encode_fate end
 function _trace_first_crossing_device! end
 function _trace_boris_subcycled_device! end
 function _trace_boris_collisional_device! end
+
+@doc """
+    Proton
+
+Standard proton species constant (`Particle`), re-exported from `PlasmaPopulations`.
+""" Proton
+
+@doc """
+    Electron
+
+Standard electron species constant (`Particle`), re-exported from `PlasmaPopulations`.
+""" Electron
+
+@doc """
+    Positron
+
+Standard positron species constant (`Particle`), re-exported from `PlasmaPopulations`.
+""" Positron
 
 include("precompile.jl")
 

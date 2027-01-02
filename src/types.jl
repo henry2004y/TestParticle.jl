@@ -10,10 +10,48 @@ states hold `γv` in place of `v`, and `RelativisticGuidingCenter` states hold `
 place of `v∥`.
 """
 struct FullOrbit end
+
+"""
+    RelativisticOrbit
+
+Relativistic full-orbit model for [`TraceProblem`](@ref) with state `[x..., (γv)...]` and
+parameters from [`prepare`](@ref). See [`FullOrbit`](@ref) for the non-relativistic model.
+"""
 struct RelativisticOrbit end
+
+"""
+    Canonical
+
+Non-relativistic canonical Hamiltonian model for [`TraceProblem`](@ref) (aliased as
+[`TraceCanonicalProblem`](@ref)) with state `[x..., p...]` and parameters from
+[`prepare_canonical`](@ref).
+"""
 struct Canonical end
+
+"""
+    RelativisticCanonical
+
+Relativistic canonical Hamiltonian model for [`TraceProblem`](@ref) with state
+`[x..., p...]` and parameters from [`prepare_canonical`](@ref).
+"""
 struct RelativisticCanonical end
+
+"""
+    GuidingCenter
+
+Non-relativistic guiding-center model for [`TraceProblem`](@ref) (aliased as
+[`TraceGCProblem`](@ref)) with state `[X..., v∥, μ]` (or a full-orbit state converted at
+`tspan[1]`) and parameters from [`prepare`](@ref).
+"""
 struct GuidingCenter end
+
+"""
+    RelativisticGuidingCenter
+
+Relativistic guiding-center model for [`TraceProblem`](@ref) with state `[X..., γv∥, μ]`
+(or a full-orbit relativistic state converted at `tspan[1]`) and parameters from
+[`prepare`](@ref).
+"""
 struct RelativisticGuidingCenter end
 
 struct TraceProblem{M, uType, tType, isinplace, P, F <: AbstractODEFunction, PF} <:
@@ -68,6 +106,28 @@ struct PotentialField{TP, TA, TGP, TGA}
 end
 
 # Meshes.jl grid types dummy stubs used at API boundary
+"""
+    CartesianGrid
+
+Dispatch tag for uniform Cartesian grids in [`build_interpolator`](@ref), forwarded from
+`Meshes.CartesianGrid` when `Meshes.jl` is loaded.
+"""
 abstract type CartesianGrid end
+
+"""
+    RectilinearGrid
+
+Dispatch tag for rectilinear grids in [`build_interpolator`](@ref), forwarded from
+`Meshes.RectilinearGrid` when `Meshes.jl` is loaded.
+"""
 abstract type RectilinearGrid end
+
+"""
+    StructuredGrid
+
+Dispatch tag for spherical `(r, θ, ϕ)` grids in [`build_interpolator`](@ref) (with
+`r >= 0`, colatitude `θ ∈ [0, π]`, `2π`-periodic longitude `ϕ ∈ [0, 2π]`, and spherical
+vector components converted to Cartesian on evaluation), forwarded from
+`Meshes.StructuredGrid` when `Meshes.jl` is loaded.
+"""
 abstract type StructuredGrid end

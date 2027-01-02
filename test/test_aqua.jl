@@ -7,7 +7,7 @@ using BorisPushers
 using KernelAbstractions
 
 @testset "Aqua.jl" begin
-    Aqua.test_all(TestParticle)
+    Aqua.test_all(TestParticle; undocumented_names = true)
 end
 
 @testset "Extension ambiguities" begin

@@ -265,6 +265,12 @@ end
     return clamp(unsafe_trunc(Int32, floor(f)) + Int32(1), Int32(1), nbins)
 end
 
+"""
+    energy_bin(h::EnergyHistogram, E::Real) -> Int32
+
+Return the 1-based bin index for kinetic energy `E` in `h`, or `Int32(0)` if `E` falls
+outside `[emin, emax)` (or `E <= 0` when `h.log_scale` is `true`).
+"""
 @inline function energy_bin(h::EnergyHistogram{T}, E::Real) where {T}
     return _energy_bin_raw(h.emin, h.inv_de, h.nbins, h.log_scale, E)
 end
@@ -362,6 +368,12 @@ end
     return Int32(0)
 end
 
+"""
+    vdf_bin(h::VDFHistogram, v) -> Int32
+
+Return the 1-based linear bin index in `h.counts` for 3-velocity `v`, or `Int32(0)` if `v`
+lies outside `[h.v0, vmax)`.
+"""
 @inline function vdf_bin(h::VDFHistogram{T}, v) where {T}
     return _vdf_bin_raw(h.v0, h.inv_dv, h.nbins, v)
 end
