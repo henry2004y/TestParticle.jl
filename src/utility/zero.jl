@@ -11,9 +11,11 @@ struct ZeroVector end
 (-)(::ZeroVector, ::ZeroVector) = ZeroVector()
 (*)(::ZeroVector, _) = ZeroVector()
 (*)(_, ::ZeroVector) = ZeroVector()
+(*)(::ZeroVector, ::ZeroVector) = ZeroVector()
 (/)(::ZeroVector, _) = ZeroVector()
 (×)(::ZeroVector, _) = ZeroVector()
 (×)(_, ::ZeroVector) = ZeroVector()
+(×)(::ZeroVector, ::ZeroVector) = ZeroVector()
 
 # Convert ZeroVector to SVector{3} when needed
 (::Type{T})(::ZeroVector) where {T <: StaticArray} = T(0, 0, 0)

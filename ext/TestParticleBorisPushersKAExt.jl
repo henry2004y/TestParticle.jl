@@ -364,8 +364,6 @@ function BorisPushers.adapt_field_to_gpu(field::Field, backend::Backend)
     return Field{is_time_dependent(field), typeof(adapted_func)}(adapted_func)
 end
 
-BorisPushers.adapt_field_to_gpu(f::Function, backend::Backend) = Adapt.adapt(backend, f)
-
 function BorisPushers.adapt_field_to_gpu(
         fi::Union{
             FieldInterpolator, FieldInterpolator2D, FieldInterpolator1D,

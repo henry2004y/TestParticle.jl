@@ -55,6 +55,9 @@ using ..test_common: uniform_B, uniform_Ex
 
         @test sol_boris.t[end] ≈ tspan[2]
         @test length(sol_boris.u) > 1
+
+        prob_gc = TraceGCProblem(stateinit_vec, tspan, param)
+        @test_throws ArgumentError solve(prob_gc, Boris(); dt)
     end
 
     @testset "Custom ODE function" begin
