@@ -333,6 +333,12 @@ function _isoutside_callback(isoutside::F, fate::Base.RefValue{ExitFate}) where 
     return DiscreteCallback(condition, affect!)
 end
 
+function solve(
+        prob::TraceProblem{M}, alg::AbstractBoris; kwargs...
+    ) where {M <: Union{GuidingCenter, RelativisticGuidingCenter}}
+    return _check_boris_problem(prob, alg)
+end
+
 Base.@constprop :aggressive function solve(
         prob::TraceProblem, alg::AbstractBoris;
         saveat = (),

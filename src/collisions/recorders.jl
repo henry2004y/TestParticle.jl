@@ -61,6 +61,11 @@ Zero-overhead no-op collision recorder (default).
 struct NoRecorder <: AbstractCollisionRecorder end
 
 @inline _record_event!(::NoRecorder, args...) = nothing
+@inline _record_event!(
+    ::NoRecorder, t, r::SVector{3}, v_before::SVector{3}, v_after::SVector{3},
+    ΔE, E_sec, kind::ReactionKind, species_idx::Int16, channel_idx::Int16,
+    state_before::Int8, state_after::Int8, ::SVector{3}, ::Real, ::Int16,
+) = nothing
 @inline function _record_event!(
         rec::AbstractCollisionRecorder, t, r::SVector{3}, v_before::SVector{3},
         v_after::SVector{3}, ΔE, E_sec, kind::ReactionKind,

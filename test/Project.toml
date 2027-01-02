@@ -1,4 +1,5 @@
 [deps]
+Aqua = "4c88cf16-eb10-579e-8560-4a9242c79595"
 BorisPushers = "1e8b2ed2-ea1c-4b6e-b3f5-67c29d6bd197"
 Distributed = "8ba89e20-285c-5b6f-9357-94700520ee1b"
 Exosphere = "47cd2838-a960-420f-862c-bf8cfebb7396"
@@ -28,6 +29,7 @@ BorisPushers = {path = "../lib/BorisPushers"}
 TestParticle = {path = ".."}
 
 [compat]
+Aqua = "0.8"
 BorisPushers = "0.4"
 Magnetostatics = "0.1.15, 0.2, 0.4"
 OrdinaryDiffEq = "6, 7"

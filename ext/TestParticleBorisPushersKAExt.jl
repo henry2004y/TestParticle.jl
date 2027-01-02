@@ -364,18 +364,14 @@ function BorisPushers.adapt_field_to_gpu(field::Field, backend::Backend)
     return Field{is_time_dependent(field), typeof(adapted_func)}(adapted_func)
 end
 
-BorisPushers.adapt_field_to_gpu(f::Function, backend::Backend) = Adapt.adapt(backend, f)
+const _InterpolatorField = Union{
+    FieldInterpolator, FieldInterpolator2D, FieldInterpolator1D,
+    SphericalFieldInterpolator,
+}
 
-function BorisPushers.adapt_field_to_gpu(
-        fi::Union{
-            FieldInterpolator, FieldInterpolator2D, FieldInterpolator1D,
-            SphericalFieldInterpolator,
-        },
-        backend::Backend
-    )
-    backend isa CPU && return fi
-    return _to_gpu_grid(fi, backend)
-end
+BorisPushers.adapt_field_to_gpu(fi::_InterpolatorField, ::CPU) = fi
+BorisPushers.adapt_field_to_gpu(fi::_InterpolatorField, backend::Backend) =
+    _to_gpu_grid(fi, backend)
 
 BorisPushers.adapt_field_to_gpu(ef::PerpField, ::CPU) = ef
 function BorisPushers.adapt_field_to_gpu(ef::PerpField, backend::Backend)
